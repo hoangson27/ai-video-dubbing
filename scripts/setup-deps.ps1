@@ -2,7 +2,7 @@
 param(
     [string]$PythonPath,
     [string]$DataDir,
-    [ValidatePattern('^[a-z0-9][a-z0-9.-]{0,59}$')][string]$WhisperModel = 'small',
+    [ValidatePattern('^[a-z0-9][a-z0-9.-]{0,59}$')][string]$WhisperModel = 'large-v3-turbo',
     [ValidatePattern('^qwen[a-zA-Z0-9._:-]*$')][string]$OllamaModel = 'qwen2.5:3b',
     [string]$FFmpegPath,
     [string]$FFprobePath,
@@ -14,6 +14,7 @@ param(
 
 $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot 'dependency-inventory.ps1')
+. (Join-Path $PSScriptRoot 'gpu-runtime.ps1')
 if ($ReleaseProfile -and $env:AIVD_DEV_MODE -eq '1') { throw '-ReleaseProfile cannot be combined with AIVD_DEV_MODE=1. Start a normal PowerShell process for release setup.' }
 if (-not $DataDir) { $DataDir = if ($ReleaseProfile) { Join-Path $env:LOCALAPPDATA 'com.aivideodubbing.desktop' } else { Join-Path (Split-Path -Parent $PSScriptRoot) '.dev' } }
 $profile = $null
@@ -85,6 +86,9 @@ if ($LASTEXITCODE -ne 0) { throw "The virtual environment at $venvPath must use 
 
 Write-Host "Installing Python packages only inside $venvPath"
 Invoke-Checked $venvPython @('-m', 'pip', 'install', '--requirement', $requirements)
+Write-Host 'Preparing the project-local Whisper GPU runtime.'
+$asrMode = if ($Gpu) { 'gpu' } else { 'auto' }
+Invoke-AivdWhisperGpuSetup -Python $venvPython -DataDir $DataDir -Mode $asrMode -EngineDir $engine -RunCommand ${function:Invoke-Checked}
 if ($Gpu) {
     Invoke-Checked $venvPython @('-m', 'pip', 'install', '--upgrade', '--index-url', 'https://download.pytorch.org/whl/cu128', 'torch==2.8.0', 'torchaudio==2.8.0')
     Invoke-Checked $venvPython @('-m', 'pip', 'install', 'transformers==4.57.6')

@@ -19,7 +19,7 @@ cd ai-video-dubbing
 
 Nếu tải ZIP, mở thư mục vừa giải nén bằng VS Code rồi chạy hai lệnh `setup.cmd` và `dev.cmd` ở terminal PowerShell trong thư mục có `package.json`. Đường dẫn thư mục có khoảng trắng vẫn được hỗ trợ. Không cần kích hoạt venv hoặc nhập đường dẫn công cụ bằng tay.
 
-`setup.cmd` chuẩn bị Node/npm, Python portable, Rust/MSVC/Windows SDK cục bộ, cài các package frontend và thư viện AI, rồi tải Whisper `small`, Qwen `qwen2.5:3b` và VieNeu-TTS mặc định. Script kiểm tra phiên bản, hash hoặc chữ ký của các gói tải trước khi dùng; SDK được giải nén tại project, không chạy bộ cài MSI của SDK. Nếu Windows đã có WebView2, setup dùng runtime đó; nếu thiếu, setup tải trình cài Microsoft có chữ ký và cài WebView2 cho tài khoản hiện tại. WebView2 là thành phần Windows dùng chung, được xử lý riêng với các công cụ cục bộ của project.
+`setup.cmd` chuẩn bị Node/npm, Python portable, Rust/MSVC/Windows SDK cục bộ, cài các package frontend và thư viện AI, rồi tải Whisper `large-v3-turbo`, Qwen `qwen2.5:3b` và VieNeu-TTS mặc định. Script kiểm tra phiên bản, hash hoặc chữ ký của các gói tải trước khi dùng; SDK được giải nén tại project, không chạy bộ cài MSI của SDK. Nếu Windows đã có WebView2, setup dùng runtime đó; nếu thiếu, setup tải trình cài Microsoft có chữ ký và cài WebView2 cho tài khoản hiện tại. WebView2 là thành phần Windows dùng chung, được xử lý riêng với các công cụ cục bộ của project.
 
 Khi thiết lập hoàn tất, `dev.cmd` tự chạy Vite và mở cửa sổ Tauri. Mỗi lần dùng sau chỉ cần:
 
@@ -38,7 +38,9 @@ Nếu muốn mở giao diện trước khi tải model:
 .\dev.cmd
 ```
 
-Vào **Hệ thống → Thiết lập tự động** để cài thư viện AI/model còn thiếu. Trong **Cài đặt**, có thể chọn Qwen 3B hoặc 7B trước khi bấm Setup; cấu hình mới mặc định 3B. AUTO dùng CPU cho các bước hỗ trợ khi máy chưa có CUDA; việc cài driver/CUDA để dùng GPU toàn pipeline là bước riêng.
+Vào **Hệ thống → Thiết lập tự động** để cài thư viện AI/model còn thiếu. Trong **Cài đặt**, có thể chọn Qwen 3B hoặc 7B trước khi bấm Setup; cấu hình mới mặc định 3B. Với Whisper ở chế độ AUTO hoặc GPU, Setup tự tải runtime GPU riêng khi máy có NVIDIA tương thích. Driver NVIDIA vẫn cần có sẵn trên máy; AUTO dùng CPU khi GPU chưa dùng được.
+
+Nhận dạng dùng `faster-whisper` với model mặc định `large-v3-turbo`. Sau cập nhật, mở lại app để áp dụng mặc định mới; cấu hình cũ đang dùng `small` được chuyển sang Turbo một lần. Các dự án đã lưu có cấu hình riêng: chọn **Bàn dựng → Mô hình và thiết bị của dự án → Mô hình nhận dạng**, chọn Turbo rồi **Lưu tùy chọn dự án** nếu muốn nhận dạng lại. Thao tác này đánh dấu nhận dạng và các bước sau cần cập nhật. Turbo dùng CPU INT8 hoặc CUDA INT8/FP16 khi GPU hỗ trợ; model cũ vẫn có thể chọn để so sánh.
 
 ### Kiểm tra hoặc chạy lại thiết lập
 
@@ -65,6 +67,7 @@ Thư mục dữ liệu ứng dụng là `<repo>/.dev`:
 | Đường dẫn trong `.dev` | Nội dung |
 | --- | --- |
 | `runtime/python311-nuget`, `venv` | Python 3.11.9 portable và thư viện AI |
+| `runtime/whisper-cuda` | DLL CUDA/cuBLAS/cuDNN riêng cho Whisper, giấy phép và receipt kiểm tra |
 | `tools/node`, `tools/ffmpeg/bin`, `tools/ollama` | Node/npm, FFmpeg/FFprobe và Ollama portable |
 | `models/whisper`, `models/vieneu`, `models/ollama` | Model nhận dạng, giọng đọc và dịch |
 | `projects`, `output`, `jobs` | Dự án video, kết quả và checkpoint cũ |
@@ -101,7 +104,7 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\scripts\check-deps.ps1
 
 `setup-deps.ps1` tạo venv riêng, cài thư viện vào venv và tải model khi có `-DownloadModels`. Các đường dẫn công cụ trong dev luôn được ghim vào `.dev`; không tìm Python qua `py` hoặc FFmpeg/Ollama qua PATH. Đóng app trước khi chạy kiểm tra/thiết lập độc lập: script tự khởi động rồi dừng Ollama tại cổng 11435 và báo lỗi nếu cổng đang bị tiến trình khác chiếm. `-ReleaseProfile` dành cho hồ sơ phát hành cũ, không dùng trong lượt test dev này.
 
-Khi chọn model khác, chạy lại setup với `-WhisperModel` hoặc `-OllamaModel` rồi chọn cùng tên trong ứng dụng. Mặc định mới là Whisper `small` và Qwen `qwen2.5:3b`; 7B vẫn có thể chọn để so sánh chất lượng và thời gian trên cùng video. [faster-whisper](https://github.com/SYSTRAN/faster-whisper) · [Qwen 3B](https://ollama.com/library/qwen2.5:3b) · [Qwen 7B](https://ollama.com/library/qwen2.5:7b)
+Khi chọn model khác, chạy lại setup với `-WhisperModel` hoặc `-OllamaModel` rồi chọn cùng tên trong ứng dụng. Mặc định mới là Whisper `large-v3-turbo` chạy bằng `faster-whisper` và Qwen `qwen2.5:3b`; vẫn có thể chọn `small` để giảm tài nguyên hoặc Qwen 7B để so sánh chất lượng và thời gian trên cùng video. [faster-whisper](https://github.com/SYSTRAN/faster-whisper) · [Qwen 3B](https://ollama.com/library/qwen2.5:3b) · [Qwen 7B](https://ollama.com/library/qwen2.5:7b)
 
 Trong **Kiểm tra hệ thống**, chọn **Kiểm tra lại**. **Bắt đầu xử lý** khả dụng khi môi trường sẵn sàng, video có audio và đã chọn một giọng. `check-deps.ps1 -Json` xuất báo cáo JSON và trả mã `1` nếu môi trường chưa sẵn sàng. Node.js, npm, Rust và MSVC dùng để phát triển hoặc build.
 
@@ -111,15 +114,17 @@ Trong **Kiểm tra hệ thống**, chọn **Kiểm tra lại**. **Bắt đầu x
 | --- | --- | --- | --- |
 | AUTO | CUDA khi đủ runtime, CPU khi CUDA không khả dụng | Ollama tự chọn CPU hoặc GPU | PyTorch/CUDA khi đã cài đủ runtime và weights, hoặc ONNX/CPU |
 | CPU | CTranslate2 INT8 | Yêu cầu `num_gpu=0` | ONNX FP32 |
-| GPU | CUDA FP16, yêu cầu NVIDIA tương thích | Kiểm tra model dùng VRAM trong `/api/ps` | Yêu cầu NVIDIA và PyTorch CUDA |
+| GPU | CUDA INT8/FP16, yêu cầu NVIDIA tương thích | Kiểm tra model dùng VRAM trong `/api/ps` | Yêu cầu NVIDIA và PyTorch CUDA |
 
-Để bật GPU cho toàn pipeline, chuẩn bị driver NVIDIA và CUDA 12/cuBLAS/cuDNN 9 cho CTranslate2. Chạy `setup-deps.ps1 -Gpu -DownloadModels` để cài thêm PyTorch CUDA và tải weights tương ứng. Ollama có thể hỗ trợ GPU AMD theo runtime riêng của nó. Chế độ GPU toàn pipeline vẫn cần CUDA cho Whisper và VieNeu-TTS. Lỗi hết VRAM được hiển thị để người dùng có thể đổi model hoặc chọn CPU. [faster-whisper GPU requirements](https://github.com/SYSTRAN/faster-whisper#gpu) · [VieNeu-TTS 3.8.3](https://pypi.org/project/vieneu/3.8.3/) · [Ollama Windows](https://docs.ollama.com/windows)
+**GPU cho Whisper:** chọn thiết bị nhận dạng **Tự động** hoặc **GPU** trong Cài đặt, lưu rồi bấm **Hệ thống → Thiết lập tự động**. Nếu môi trường đã sẵn sàng nhưng còn thiếu runtime GPU, bấm **Chuẩn bị GPU cho Whisper**. Setup tải khoảng **1,56 GB** archive chính thức của NVIDIA, kiểm tra kích thước/SHA-256 rồi giải nén DLL cần dùng vào `.dev/runtime/whisper-cuda`; archive hợp lệ được giữ trong `.dev/downloads/whisper-cuda` để dùng lại. Phiên bản và hash được ghim trong [manifest runtime](engine/dubbing/gpu_runtime_manifest.json). Ứng dụng tự nạp DLL từ thư mục này, không cài CUDA Toolkit, đổi PATH hệ thống hay cài/thay driver. Máy vẫn phải có GPU NVIDIA và driver phù hợp. Chế độ **Chỉ CPU** không tải/nạp runtime GPU; **Tự động** có thể chuyển sang CPU kèm lý do, còn **GPU** báo lỗi rõ nếu không dùng được.
+
+**GPU cho TTS:** là tùy chọn độc lập, cần PyTorch CUDA và weights tương ứng. Chọn riêng thiết bị TTS là **GPU** rồi chạy Setup để chuẩn bị chúng; chỉ bật GPU cho Whisper không kéo theo bộ PyTorch CUDA. Lệnh `setup-deps.ps1 -Gpu -DownloadModels` dành cho người phát triển muốn yêu cầu GPU cho toàn pipeline. Ollama quản lý GPU qua runtime riêng và có thể hỗ trợ AMD. Lỗi hết VRAM được hiển thị để người dùng đổi model hoặc chọn CPU. [faster-whisper GPU requirements](https://github.com/SYSTRAN/faster-whisper#gpu) · [VieNeu-TTS 3.8.3](https://pypi.org/project/vieneu/3.8.3/) · [Ollama Windows](https://docs.ollama.com/windows)
 
 ### Phiên bản và model
 
 | Thành phần | Cấu hình mặc định | Nguồn |
 | --- | --- | --- |
-| Nhận dạng | `faster-whisper==1.2.1`, CTranslate2 `4.8.5`, PyAV `18.1.0`, Whisper `small` đa ngôn ngữ | [faster-whisper](https://github.com/SYSTRAN/faster-whisper) · [CTranslate2](https://github.com/OpenNMT/CTranslate2) · [PyAV](https://github.com/PyAV-Org/PyAV/releases/tag/v18.1.0) |
+| Nhận dạng | `faster-whisper==1.2.1`, CTranslate2 `4.8.5`, PyAV `18.1.0`, Whisper `large-v3-turbo` đa ngôn ngữ | [faster-whisper](https://github.com/SYSTRAN/faster-whisper) · [CTranslate2](https://github.com/OpenNMT/CTranslate2) · [PyAV](https://github.com/PyAV-Org/PyAV/releases/tag/v18.1.0) |
 | Dịch | Qwen 2.5 3B hoặc 7B, JSON schema qua Ollama loopback | [3B và giấy phép Qwen](https://ollama.com/library/qwen2.5:3b) · [7B Apache 2.0](https://ollama.com/library/qwen2.5:7b) · [Structured outputs](https://docs.ollama.com/capabilities/structured-outputs) |
 | Giọng đọc | SDK `vieneu==3.8.3`, VieNeu-TTS v3 Turbo 48 kHz với revision model cố định | [SDK Apache 2.0](https://github.com/pnnbao97/VieNeu-TTS) · [Weights Apache 2.0](https://huggingface.co/pnnbao-ump/VieNeu-TTS-v3-Turbo) |
 | Codec TTS | OpenMOSS Nano ONNX cho CPU, OpenMOSS Nano cho CUDA, revision cố định | [ONNX và giấy phép](https://huggingface.co/OpenMOSS-Team/MOSS-Audio-Tokenizer-Nano-ONNX) · [PyTorch và giấy phép](https://huggingface.co/OpenMOSS-Team/MOSS-Audio-Tokenizer-Nano) |
@@ -127,6 +132,21 @@ Trong **Kiểm tra hệ thống**, chọn **Kiểm tra lại**. **Bắt đầu x
 Giọng hiển thị lấy từ preset của VieNeu-TTS. Engine dùng model local và bật chế độ offline của Hugging Face. Các lượt tải package và model chỉ diễn ra khi người dùng bấm nút thiết lập hoặc chạy script thiết lập; build có thể tải dependency phát triển. Ollama nhận bản dịch qua loopback.
 
 ## Sử dụng
+
+### Chọn cách dùng giọng đọc
+
+Trong **Bàn dựng → Chế độ giọng đọc**, chọn một trong hai cách:
+
+- **Một giọng cho toàn bộ video:** chọn preset và nghe thử; mọi đoạn dùng giọng đó.
+- **Hai giọng theo nam/nữ trong video:** chọn một preset nam, một preset nữ và giọng dự phòng. App ước lượng giọng nguồn của từng đoạn audio trước khi tạo tiếng Việt; đoạn quá ngắn, im lặng hoặc không đủ chắc dùng giọng dự phòng. Có thể nghe thử riêng từng preset.
+
+Trong **Lời thoại**, mỗi đoạn của chế độ hai giọng có nhãn ước lượng và lựa chọn **Tự động / Giọng nam / Giọng nữ / Dùng giọng dự phòng**. Sửa nhãn được lưu ngay; bấm **Tạo lại giọng** để nghe kết quả mới. Đổi một giọng chỉ tạo lại những WAV bị ảnh hưởng, không chạy lại nhận dạng hoặc dịch. Các dự án cũ mặc định dùng một giọng; chọn chế độ mới rồi **Lưu tùy chọn dự án** nếu muốn chuyển.
+
+Model phân loại ONNX khoảng 95 MB được chuẩn bị khi chạy Setup. Nếu chưa có, vào **Hệ thống → Cài mô hình giọng nam/nữ**; thiếu model này vẫn dùng được chế độ một giọng. Nhận dạng và phân loại chạy trên máy, không tải audio lên dịch vụ bên ngoài. Phân loại là ước lượng đặc tính giọng, có thể sai khi âm thanh nhiễu hoặc có nhiều người nói trong cùng đoạn; không tách danh tính từng nhân vật hay sao chép giọng gốc. [Model và giấy phép Apache-2.0](https://huggingface.co/prithivMLmods/Common-Voice-Gender-Detection-ONNX)
+
+### Xử lý và chỉnh sửa dự án
+
+Màn hình **Dự án** và **Lời thoại** có thẻ **Thời gian xử lý video**: tổng thời gian đã xử lý, thời gian lượt hiện tại/gần nhất, mốc bắt đầu và kết thúc. Đồng hồ cập nhật mỗi giây khi chạy. Tổng cộng dồn các lượt tự động, từng bước và xuất video; không cộng thời gian tạm dừng, chỉnh sửa, nhập dữ liệu hoặc tạo lại một câu riêng. Mỗi bước vẫn có thời gian riêng trong phần kết quả. Thời gian được lưu cùng dự án; dự án cũ chưa có số liệu sẽ bắt đầu ghi từ lượt chạy tiếp theo. Nếu tiến trình bị tắt đột ngột, app giữ thời gian đã kịp lưu và không tính thời gian máy nghỉ thành thời gian xử lý.
 
 1. Chọn hoặc thả video ở **Bàn dựng**. App tạo hoặc mở lại thư mục dự án. Mặc định tham chiếu video gốc; bật sao chép nguồn nếu muốn giữ nguyên bộ trong dự án. Chọn track, ngôn ngữ, giọng, tốc độ, thuật ngữ và văn phong rồi lưu thiết lập.
 2. Trong **Dự án**, chọn **Tự động** để chạy xuyên suốt hoặc **Từng bước** để chạy/xem kết quả riêng. Có thể dừng sau một bước; nút **Tạm dừng sau nhóm hiện tại** lưu kết quả trước khi trả quyền chỉnh sửa.

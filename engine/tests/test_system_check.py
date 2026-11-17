@@ -8,6 +8,23 @@ from dubbing import providers, system_check
 
 
 class SystemCheckTests(unittest.TestCase):
+    def test_missing_local_gpu_runtime_is_an_optional_setup_target_in_auto(self):
+        with tempfile.TemporaryDirectory() as temp, patch.object(system_check, 'whisper_cuda', return_value=(1, 'Thiếu runtime GPU')), \
+             patch.object(system_check, 'whisper_gpu_runtime_status', return_value={'ready': False, 'status': 'missing', 'detail': 'Chạy Setup', 'path': ''}, create=True), \
+             patch.object(providers, 'ollama_models', return_value=[]):
+            report = system_check.check({'asr_device': 'auto', 'tts_device': 'cpu'}, Path(temp))
+        rows = {item['name']: item for item in report['checks']}
+        self.assertIn('Whisper GPU runtime', rows)
+        self.assertFalse(rows['Whisper GPU runtime']['required'])
+        self.assertEqual(rows['Whisper GPU runtime']['status'], 'missing')
+
+    def test_forced_cpu_does_not_load_gpu_runtime(self):
+        with tempfile.TemporaryDirectory() as temp, patch.object(system_check, 'whisper_cuda', side_effect=AssertionError('CPU must not load GPU libraries')), \
+             patch.object(providers, 'ollama_models', return_value=[]):
+            report = system_check.check({'asr_device': 'cpu', 'tts_device': 'cpu'}, Path(temp))
+        rows = {item['name']: item for item in report['checks']}
+        self.assertEqual(rows['Whisper CUDA']['status'], 'installed')
+
     def _device_check(self, settings):
         with tempfile.TemporaryDirectory() as temp, ExitStack() as patches:
             data = Path(temp)
@@ -78,7 +95,7 @@ class SystemCheckTests(unittest.TestCase):
             weights.mkdir(parents=True)
             for name in ("config.json", "model.bin", "tokenizer.json"):
                 (weights / name).write_bytes(b"fixture")
-            result = system_check.check({}, data)
+            result = system_check.check({"whisper_model": "small"}, data)
         status = {item["name"]: item["status"] for item in result["checks"]}
         self.assertEqual(status["Whisper model"], "missing")
 

@@ -15,8 +15,10 @@ from pathlib import Path
 
 from . import providers
 from .media import resolve_tool
+from .gpu_runtime import status as whisper_gpu_runtime_status
 from .providers import whisper_cuda
 from .profile import is_dev_mode, ollama_endpoint, sanitize_dev_settings
+from .voice_gender import model_status as voice_gender_model_status
 
 
 def _command(arguments: list[str], timeout: int = 6) -> str:
@@ -169,13 +171,25 @@ def check(settings: dict, data_dir: Path) -> dict:
         add("Whisper model", "missing", str(exc))
     except (OSError, ValueError) as exc:
         add("Whisper model", "incompatible", str(exc))
-    count, reason = whisper_cuda()
+    count, reason = (0, '') if modes["asr"] == "cpu" else whisper_cuda(data_dir)
     if modes["asr"] == "gpu" and (reason or not count):
         add("Whisper CUDA", "incompatible", reason or "Whisper không tìm thấy GPU CUDA.")
     elif modes["asr"] == "cpu":
         add("Whisper CUDA", "installed", "Whisper được đặt chạy CPU.")
     else:
         add("Whisper CUDA", "installed", f"AUTO dùng CPU. {reason}" if reason else f"{count} GPU CUDA khả dụng.")
+
+    gpu_runtime = whisper_gpu_runtime_status(data_dir)
+    checks.append({
+        'id': 'whisper_gpu_runtime', 'name': 'Whisper GPU runtime',
+        'status': gpu_runtime['status'], 'detail': gpu_runtime['detail'], 'required': False,
+    })
+
+    gender_model = voice_gender_model_status(data_dir)
+    checks.append({
+        'id': 'voice_gender', 'name': 'Mô hình phân loại giọng nam/nữ',
+        'status': gender_model['status'], 'detail': gender_model['detail'], 'required': False,
+    })
 
     voices = []
     try:
@@ -243,6 +257,6 @@ def check(settings: dict, data_dir: Path) -> dict:
             add("Qwen", "incompatible", str(exc))
 
     return {
-        "ready": all(item["status"] == "installed" for item in checks),
+        "ready": all(item["status"] == "installed" for item in checks if item.get("required", True)),
         "checks": checks, "hardware": _inventory(count), "voices": voices,
     }

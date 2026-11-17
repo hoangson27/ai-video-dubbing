@@ -6,6 +6,7 @@ import { compileScript, parse } from '@vue/compiler-sfc'
 import ts from 'typescript'
 import * as vue from 'vue'
 import * as workflow from '../src/workflow.ts'
+import { processingTime } from '../src/timing.ts'
 
 // Exercise the actual App handlers without mounting a WebView or touching real projects.
 const require = createRequire(import.meta.url)
@@ -14,12 +15,12 @@ const compiled = ts.transpileModule(compileScript(descriptor, { id: 'project-act
   compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
 }).outputText
 
-function appState(failure) {
+function appState(failure, response = {}) {
   const calls = []
   const native = { engine: async (_settings, action, args) => {
     calls.push({ action, ...args })
     if (failure) throw new Error(failure)
-    return {}
+    return response
   } }
   const module = { exports: {} }
   const imports = (name) => {
@@ -50,6 +51,93 @@ function appState(failure) {
 }
 
 const settled = () => new Promise(setImmediate)
+
+test('starting a new processing request freezes a stale old running timer until a fresh event arrives', async () => {
+  for (const method of ['processVideo', 'runStage', 'exportJob']) {
+    const { app, calls, first } = appState(undefined, new Promise(() => {}))
+    first.options = { ...app.options.value, voice: 'preset' }
+    first.settings = { ...app.settings.value }
+    first.timing = { started_at: 100, finished_at: null, elapsed_ms: 12000, active_since: 112,
+      run_started_at: 100, run_elapsed_ms: 12000, run_count: 1, status: 'running', interrupted: false }
+    app.options.value = { ...first.options }
+    app.projectSettings.value = { ...first.settings }
+    app.report.value = { ready: true, checks: [], voices: [{ id: 'preset', label: 'Preset' }], hardware: { gpus: [] } }
+    if (method === 'runStage') app.runStage('probe')
+    else app[method]()
+    await settled()
+    assert.equal(calls.length, 1, method)
+    assert.equal(processingTime(app.currentJob.value.timing, true, 500000).totalMs, 12000, method)
+  }
+})
+
+test('legacy option normalization does not create a false draft or discard real option edits', () => {
+  const { app, first } = appState()
+  first.options = { voice: 'preset', glossary: '', source_language: 'auto', speed: 1, style: '' }
+  app.options.value = { ...first.options }
+  app.projectSettings.value = { ...app.settings.value }
+  assert.equal(app.projectDirty.value, false)
+  const normalized = { ...first, options: { voice_mode: 'single', male_voice: '', female_voice: '', ...first.options } }
+  app.storeJob(normalized)
+  assert.equal(app.projectDirty.value, false)
+  app.options.value.glossary = 'An unsaved glossary'
+  app.storeJob({ ...normalized, options: { ...normalized.options } })
+  assert.equal(app.options.value.glossary, 'An unsaved glossary')
+  assert.equal(app.projectDirty.value, true)
+})
+
+test('saved two-voice projects cannot bypass missing classifier readiness from project controls', async () => {
+  const { app, calls, first } = appState()
+  first.options = { ...app.options.value, voice: 'm', voice_mode: 'gender', male_voice: 'm', female_voice: 'f' }
+  first.settings = { ...app.settings.value }
+  first.stages = { synthesize: { status: 'pending' }, translate: { status: 'ready' } }
+  app.options.value = { ...first.options }
+  app.projectSettings.value = { ...first.settings }
+  app.report.value = { ready: true, checks: [{ id: 'voice_gender', status: 'missing' }], voices: [{ id: 'm', label: 'Male' }, { id: 'f', label: 'Female' }], hardware: { gpus: [] } }
+  app.processVideo()
+  await settled()
+  assert.deepEqual(calls, [])
+  assert.match(app.hint.value, /Hệ thống/)
+  app.runStage('synthesize')
+  await settled()
+  assert.deepEqual(calls, [])
+})
+
+test('correcting a voice label saves only the override and preserves translation drafts', async () => {
+  const updated = {}
+  const { app, calls, first } = appState(undefined, updated)
+  const segment = { id: 'cue', start: 0, end: 1, text: 'Hello', translation: 'Xin chào', voice_gender: 'male' }
+  first.segments = [segment]
+  first.options = { ...app.options.value, voice_mode: 'gender', male_voice: 'm', female_voice: 'f' }
+  Object.assign(updated, first, { segments: [{ ...segment, voice_gender_override: 'female' }] })
+  app.setSegmentVoice(segment, 'female')
+  await settled()
+  assert.deepEqual(calls, [{ action: 'update_project', job_id: first.id, voice_overrides: { cue: 'female' } }])
+  assert.equal(app.currentJob.value.segments[0].voice_gender_override, 'female')
+  assert.equal(app.drafts.value.cue, 'An unsaved translation')
+  assert.equal(app.segmentAudio.value, null)
+})
+
+test('changing a saved project ASR model becomes dirty and persists the explicit selection', async () => {
+  const updated = {}
+  const { app, calls, first } = appState(undefined, updated)
+  first.settings = { ...workflow.defaultSettings, whisper_model: 'small' }
+  app.projectSettings.value = { ...first.settings }
+  app.options.value = { ...first.options }
+  app.drafts.value = {}
+  app.sourceDrafts.value = {}
+  assert.equal(app.projectDirty.value, false)
+  app.projectSettings.value.whisper_model = 'large-v3-turbo'
+  assert.equal(app.projectDirty.value, true)
+  Object.assign(updated, first, { settings: { ...first.settings, whisper_model: 'large-v3-turbo' } })
+  app.updateProject()
+  await settled()
+  assert.equal(calls.length, 1)
+  assert.equal(calls[0].action, 'update_project')
+  assert.equal(calls[0].job_id, first.id)
+  assert.equal(calls[0].settings.whisper_model, 'large-v3-turbo')
+  assert.equal(app.projectSettings.value.whisper_model, 'large-v3-turbo')
+  assert.equal(app.projectDirty.value, false)
+})
 
 test('deleting a list row targets the confirmed project and preserves the other open editor', async () => {
   const { app, calls, first, second } = appState()

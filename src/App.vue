@@ -10,8 +10,8 @@ import SettingsForm from './components/SettingsForm.vue'
 import SystemCheck from './components/SystemCheck.vue'
 import TranscriptEditor from './components/TranscriptEditor.vue'
 import { cancelEngine, engine, mediaUrl, pauseEngine, pickArtifact, pickDirectory, pickVideo } from './native'
-import { applyDependencySettings, defaultSettings, hasDraftChange, mergeProjectUpdate, mergeSetupLog, migrateSettings, processingBlock, reconcileDrafts, recordSetupError, sourceEditBlock, stageBlock } from './workflow'
-import type { CheckReport, DependencyInstallation, EngineEvent, Job, Metadata, Options, ProjectMode, Segment, Settings, SourceDraft, StageId } from './workflow'
+import { applyDependencySettings, defaultSettings, hasDraftChange, mergeProjectUpdate, mergeSetupLog, migrateSettings, processingBlock, projectOptionsChanged, reconcileDrafts, recordSetupError, sourceEditBlock, stageBlock, voiceModeBlock } from './workflow'
+import type { CheckReport, DependencyInstallation, EngineEvent, Job, Metadata, Options, ProjectMode, Segment, Settings, SourceDraft, StageId, VoiceGenderOverride } from './workflow'
 
 const pages = [
   { id: 'home', label: 'Bàn dựng', icon: 'film', title: 'Lồng tiếng video', description: 'Chọn video nguồn, thiết lập bản dịch và giọng đọc tiếng Việt.' },
@@ -38,7 +38,7 @@ function loadSettings(): Settings {
     const saved = JSON.parse(localStorage.getItem(storageKey) || '{}') as Partial<Settings>
     const migrated = migrateSettings(saved, Number(localStorage.getItem('dubbing.settings.version') || 1))
     localStorage.setItem(storageKey, JSON.stringify(migrated))
-    localStorage.setItem('dubbing.settings.version', '2')
+    localStorage.setItem('dubbing.settings.version', '3')
     return migrated
   } catch {
     return { ...defaultSettings }
@@ -48,7 +48,7 @@ function loadSettings(): Settings {
 const settings = ref(loadSettings())
 const settingsDraft = ref({ ...settings.value })
 const settingsDirty = computed(() => JSON.stringify(settings.value) !== JSON.stringify(settingsDraft.value))
-const options = ref<Options>({ source_language: 'auto', voice: '', speed: 1, style: '', glossary: '' })
+const options = ref<Options>({ source_language: 'auto', voice: '', voice_mode: 'single', speed: 1, style: '', glossary: '' })
 const copySource = ref(false)
 const mode = ref<ProjectMode>('auto')
 const stopAfter = ref<StageId | ''>('')
@@ -82,8 +82,8 @@ const sourceDirty = computed(() => currentJob.value?.segments.some((segment) => 
   return draft && (draft.text !== segment.text || draft.start !== segment.start || draft.end !== segment.end)
 }) ?? false)
 const projectDirty = computed(() => !!currentJob.value && (
-  JSON.stringify(options.value) !== JSON.stringify(currentJob.value.options)
-  || ['ollama_model', 'asr_device', 'translation_device', 'tts_device'].some((key) => projectSettings.value[key as keyof Settings] !== (currentJob.value?.settings?.[key as keyof Settings] ?? settings.value[key as keyof Settings]))
+  projectOptionsChanged(options.value, currentJob.value.options)
+  || ['ollama_model', 'whisper_model', 'asr_device', 'translation_device', 'tts_device'].some((key) => projectSettings.value[key as keyof Settings] !== (currentJob.value?.settings?.[key as keyof Settings] ?? settings.value[key as keyof Settings]))
 ))
 const progress = ref(0)
 const stage = ref('')
@@ -102,7 +102,7 @@ let disposed = false
 
 const basename = (path: string) => path.split(/[\\/]/).at(-1) || path
 const filename = computed(() => basename(source.value))
-const startBlock = computed(() => processingBlock(report.value, metadata.value, options.value.voice))
+const startBlock = computed(() => processingBlock(report.value, metadata.value, options.value.voice, options.value))
 
 function navigate(page: Page) {
   tab.value = page
@@ -155,7 +155,7 @@ async function checkSystem(openHomeWhenReady = false) {
 }
 
 function installDependencies() {
-  if (!isTauri() || !report.value || ready.value) return
+  if (!isTauri() || !report.value) return
   void perform('install', async () => {
     installation.value = {
       status: 'running', progress: 0, message: 'Đang chuẩn bị cài đặt', logs: [], error: '', cancelling: false, canCancel: false,
@@ -249,11 +249,21 @@ function preparePreview() {
   })
 }
 
-function previewVoice() {
-  if (!ready.value || !options.value.voice) return
+function setVoiceMode(mode: 'single' | 'gender') {
+  options.value.voice_mode = mode
+  voiceUrl.value = ''
+  if (mode === 'gender') {
+    const voices = report.value?.voices || []
+    if (!voices.some((voice) => voice.id === options.value.male_voice)) options.value.male_voice = voices.find((voice) => voice.gender === 'male')?.id || ''
+    if (!voices.some((voice) => voice.id === options.value.female_voice)) options.value.female_voice = voices.find((voice) => voice.gender === 'female')?.id || ''
+  }
+}
+
+function previewVoice(voice = options.value.voice) {
+  if (!ready.value || !voice) return
   void perform('voice', async () => {
     voiceUrl.value = ''
-    const { voice, speed } = options.value
+    const { speed } = options.value
     const { path } = await engine(settings.value, 'preview_voice', { voice, speed })
     voiceUrl.value = await mediaUrl(path)
   })
@@ -320,11 +330,18 @@ function refreshHistory() {
   void perform('jobs', loadHistory)
 }
 
+function freezePreviousTiming(job: Job) {
+  if (job.timing?.status === 'running') storeJob({ ...job, timing: { ...job.timing, active_since: null } })
+}
+
 function processVideo(_retry = false) {
   const saved = currentJob.value
   if (!ready.value || !saved || editorDirty.value || sourceDirty.value || projectDirty.value) return
+  const voiceBlock = saved.stages?.synthesize?.status === 'ready' ? '' : voiceModeBlock(report.value, saved.options)
+  if (voiceBlock) { hint.value = voiceBlock; return }
   if (mode.value === 'manual') { navigate('processing'); runStage(selectedStage.value); return }
   void perform('run', async () => {
+    freezePreviousTiming(saved)
     segmentAudio.value = null
     processingSource.value = saved?.source || source.value
     progress.value = 0
@@ -386,9 +403,12 @@ async function pause() {
 function runStage(id: StageId, force = false) {
   const job = currentJob.value
   if (!job || !ready.value || editorDirty.value || sourceDirty.value || projectDirty.value) return
+  const voiceBlock = id === 'synthesize' ? voiceModeBlock(report.value, job.options) : ''
+  if (voiceBlock) { hint.value = voiceBlock; return }
   const blocked = stageBlock(job, id, force)
   if (blocked) { hint.value = blocked; return }
   void perform('run', async () => {
+    freezePreviousTiming(job)
     selectedStage.value = id
     stage.value = id
     progress.value = 0
@@ -422,6 +442,7 @@ function updateProject(nextMode?: ProjectMode) {
       options: { ...options.value },
       settings: {
         ollama_model: projectSettings.value.ollama_model,
+        whisper_model: projectSettings.value.whisper_model,
         asr_device: projectSettings.value.asr_device,
         translation_device: projectSettings.value.translation_device,
         tts_device: projectSettings.value.tts_device,
@@ -551,6 +572,17 @@ function relinkSource() {
   })
 }
 
+function setSegmentVoice(segment: Segment, gender: VoiceGenderOverride) {
+  const job = currentJob.value
+  if (!job || busy.value) return
+  void perform('project', async () => {
+    const updated = await engine(settings.value, 'update_project', { job_id: job.id, voice_overrides: { [segment.id]: gender } })
+    if (segmentAudio.value?.id === segment.id) segmentAudio.value = null
+    storeJob(updated)
+    hint.value = 'Đã lưu giọng của đoạn. Tạo lại giọng để cập nhật âm thanh.'
+  })
+}
+
 function editSegment(action: 'save' | 'translate' | 'regenerate', segment: Segment) {
   const job = currentJob.value
   if (!job || (action !== 'save' && !ready.value)) return
@@ -587,6 +619,7 @@ function exportJob() {
   const job = currentJob.value
   if (!job || !ready.value || editorDirty.value || sourceDirty.value || projectDirty.value) return
   void perform('export', async () => {
+    freezePreviousTiming(job)
     progress.value = 0
     stage.value = ''
     processMessage.value = 'Đang chuẩn bị xuất video'
@@ -754,14 +787,25 @@ onBeforeUnmount(() => {
                 </label>
                 <label>Ngôn ngữ đích<input value="Tiếng Việt" readonly /></label>
               </div>
+              <label>Chế độ giọng đọc
+                <select :value="options.voice_mode || 'single'" @change="setVoiceMode(($event.target as HTMLSelectElement).value as 'single' | 'gender')"><option value="single">Một giọng cho toàn bộ video</option><option value="gender">Hai giọng theo nam/nữ trong video</option></select>
+              </label>
+              <div v-if="options.voice_mode === 'gender'" class="form-grid">
+                <div v-for="choice in [{ key: 'male_voice' as const, gender: 'male', label: 'Giọng nam' }, { key: 'female_voice' as const, gender: 'female', label: 'Giọng nữ' }]" :key="choice.key">
+                  <label :for="choice.key">{{ choice.label }}</label>
+                  <div class="input-row"><select :id="choice.key" v-model="options[choice.key]" @change="voiceUrl = ''"><option value="" disabled>Chọn giọng</option><option v-for="voice in report?.voices.filter((voice) => !voice.gender || voice.gender === 'unknown' || voice.gender === choice.gender)" :key="voice.id" :value="voice.id">{{ voice.label }}</option></select><button class="btn" type="button" :disabled="!ready || !options[choice.key]" @click="previewVoice(options[choice.key])"><StudioIcon name="volume" :size="17" /> Nghe thử</button></div>
+                </div>
+                <p class="micro">Tự ước lượng giọng nguồn theo từng đoạn. Đoạn không rõ dùng giọng dự phòng; có thể sửa nhãn trong Lời thoại.</p>
+                <button v-if="!report?.checks.some((item) => item.id === 'voice_gender' && item.status === 'installed')" class="btn small" type="button" @click="navigate('system')">Thiết lập mô hình nam/nữ</button>
+              </div>
               <div>
-                <label for="voice">Giọng đọc</label>
+                <label for="voice">{{ options.voice_mode === 'gender' ? 'Giọng dự phòng khi không xác định được' : 'Giọng đọc' }}</label>
                 <div class="input-row">
                   <select id="voice" v-model="options.voice" :disabled="!report?.voices.length" @change="voiceUrl = ''">
                     <option value="" disabled>{{ report?.voices.length ? 'Chọn giọng' : 'Chưa có giọng khả dụng' }}</option>
                     <option v-for="voice in report?.voices" :key="voice.id" :value="voice.id">{{ voice.label }}</option>
                   </select>
-                  <button class="btn" type="button" :disabled="!ready || !options.voice" @click="previewVoice">
+                  <button class="btn" type="button" :disabled="!ready || !options.voice" @click="previewVoice(options.voice)">
                     <StudioIcon name="volume" :size="17" /> {{ activity === 'voice' ? 'Đang tạo' : 'Nghe thử' }}
                   </button>
                 </div>
@@ -784,6 +828,10 @@ onBeforeUnmount(() => {
               <details class="advanced">
                 <summary>Mô hình và thiết bị của dự án</summary>
                 <div class="form-grid mt-3">
+                  <label>Mô hình nhận dạng
+                    <select v-model="projectSettings.whisper_model"><option value="large-v3-turbo">Whisper Large v3 Turbo (mặc định)</option><option value="small">Whisper Small</option><option value="medium">Whisper Medium</option><option value="large-v3">Whisper Large v3</option><option v-if="!['large-v3-turbo', 'small', 'medium', 'large-v3'].includes(projectSettings.whisper_model)" :value="projectSettings.whisper_model">{{ projectSettings.whisper_model }}</option></select>
+                    <span class="micro">Đổi model sẽ đánh dấu bước nhận dạng và các bước sau cần cập nhật.</span>
+                  </label>
                   <label>Mô hình dịch
                     <select v-model="projectSettings.ollama_model"><option value="qwen2.5:3b">Qwen 2.5 · 3B (mặc định)</option><option value="qwen2.5:7b">Qwen 2.5 · 7B</option><option v-if="!['qwen2.5:3b', 'qwen2.5:7b'].includes(projectSettings.ollama_model)" :value="projectSettings.ollama_model">{{ projectSettings.ollama_model }}</option></select>
                   </label>
@@ -816,16 +864,18 @@ onBeforeUnmount(() => {
         @media-error="error = 'Không phát được tệp kết quả. Kiểm tra tệp trong thư mục dự án.'" />
 
       <TranscriptEditor v-else-if="tab === 'editor'" v-model:drafts="drafts" v-model:source-drafts="sourceDrafts" :job="currentJob" :busy="busy" :ready="ready" :dirty="editorDirty || sourceDirty || projectDirty"
+        :processing="activity === 'run' || activity === 'export'"
         :audio="segmentAudio" @save="editSegment('save', $event)" @translate="editSegment('translate', $event)"
         @regenerate="editSegment('regenerate', $event)" @preview="previewSegment" @export="exportJob"
         @save-source="editSource" @import-audio="importArtifact('synthesize', $event.id)" @pause="pause" :pausing="pausing"
+        @voice-gender="setSegmentVoice"
         @home="navigate('home')" @history="navigate('processing')" @audio-error="error = 'Không phát được âm thanh của đoạn này.'" />
 
       <SettingsForm v-else-if="tab === 'settings'" v-model="settingsDraft" :busy="busy" :dirty="settingsDirty"
         @choose-directory="chooseDirectory" @save="saveSettings" />
 
       <SystemCheck v-else :report="report" :busy="busy" :checking="activity === 'check'" :installation="installation"
-        :whisper-model="settings.whisper_model" :ollama-model="settings.ollama_model" @check="checkSystem()"
+        :whisper-model="settings.whisper_model" :ollama-model="settings.ollama_model" :asr-device="settings.asr_device || settings.hardware_mode" @check="checkSystem()"
         @install="installDependencies" @cancel="cancelInstallation" @settings="navigate('settings')" @home="navigate('home')" />
     </main>
     <div v-if="deleteConfirm" class="dialog-backdrop" @keydown.esc="deleteConfirm = null">

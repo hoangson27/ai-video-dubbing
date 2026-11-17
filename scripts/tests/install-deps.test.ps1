@@ -15,9 +15,9 @@ foreach ($model in @('qwen2.5:7b-cloud', 'qwen2.5:cloud', 'qwen; calc.exe', 'oth
     Assert-Setup $rejected 'Only supported local model names may reach the CLI.'
 }
 $choice = Assert-InstallSettings @{}
-Assert-Setup ($choice.whisper -eq 'small' -and $choice.qwen -eq 'qwen2.5:3b') 'Fresh setup must select the lighter 3B model.'
-$explicitChoice = Assert-InstallSettings @{ ollama_model = 'qwen2.5:7b' }
-Assert-Setup ($explicitChoice.qwen -eq 'qwen2.5:7b') 'An explicitly selected 7B model must be preserved.'
+Assert-Setup ($choice.whisper -eq 'large-v3-turbo' -and $choice.qwen -eq 'qwen2.5:3b') 'Fresh setup must select Whisper large-v3-turbo and Qwen 3B.'
+$explicitChoice = Assert-InstallSettings @{ whisper_model = 'small'; ollama_model = 'qwen2.5:7b' }
+Assert-Setup ($explicitChoice.whisper -eq 'small' -and $explicitChoice.qwen -eq 'qwen2.5:7b') 'Explicit Whisper and Qwen selections must be preserved.'
 $stageChoice = Assert-InstallSettings @{ hardware_mode = 'cpu'; tts_device = 'gpu'; asr_device = 'auto'; translation_device = 'cpu' }
 Assert-Setup ($stageChoice.tts_mode -eq 'gpu' -and $stageChoice.asr_mode -eq 'auto' -and $stageChoice.translation_mode -eq 'cpu') 'Independent stage devices must control dependency preparation.'
 Write-Output 'PASS: local paths and model names validated'
@@ -302,6 +302,8 @@ function Invoke-InstallCommand {
     param($Executable,$Arguments)
     Test-InstallCancellation
     if ($Executable -match '(?i)msiexec|setup\.exe|python-3\.' -or $Arguments -contains '/repair' -or $Arguments -contains '/quiet') { throw 'Python setup must never invoke MSI.' }
+    $commandLog = Join-Path $dataDir 'fixture-commands.jsonl'
+    [IO.File]::AppendAllText($commandLog, ((@($Arguments) | ConvertTo-Json -Compress) + [Environment]::NewLine))
     if ($Arguments -contains 'venv') {
         $target = Join-Path $Arguments[-1] 'Scripts'
         $null = New-Item -ItemType Directory -Path $target -Force
@@ -323,7 +325,25 @@ Assert-Setup ($events[-1].type -eq 'result') 'Setup must return a structured ter
 Assert-Setup ($events[-1].data.settings_patch.python_path -like '*venv\Scripts\python.exe') 'Setup did not return the managed runtime.'
 Assert-Setup (Test-Path -LiteralPath (Join-Path $scenario 'data\runtime\python311-nuget\.ai-video-dubbing-python.json') -PathType Leaf) 'Full setup must provision the independent portable runtime before creating the venv.'
 Assert-Setup ([bool]($events | Where-Object { $_.type -eq 'progress' -and $_.progress -ge 98 })) 'Setup did not report completion progress.'
+$commands = @(Get-Content -LiteralPath (Join-Path $scenario 'data\fixture-commands.jsonl') | ForEach-Object { [pscustomobject]@{arguments=(ConvertFrom-Json -InputObject $_)} })
+$runtimeCommand = @($commands | Where-Object { $_.arguments -contains 'dubbing.gpu_runtime' })
+Assert-Setup ($runtimeCommand.Count -eq 1 -and $runtimeCommand[0].arguments[-1] -eq 'cpu') 'Full setup must invoke Whisper runtime preparation even in CPU mode.'
 Write-Output 'PASS: full setup orchestration emits progress and managed paths without real installs'
+
+$asrOnlyData = Join-Path $scenario 'asr-gpu-only-data'
+$asrOnlyRequest = @{data_dir=$asrOnlyData; settings=@{hardware_mode='cpu';asr_device='gpu';tts_device='cpu'}} | ConvertTo-Json -Compress -Depth 5
+$asrOnlyRun = Invoke-InventoryProcess $powershell @('-NoProfile','-ExecutionPolicy','Bypass','-File',$runner,'-InstallMissing') -InputText $asrOnlyRequest -TimeoutMs 30000
+Assert-Setup ($asrOnlyRun.exit_code -eq 0) "Offline ASR GPU setup failed: $($asrOnlyRun.stderr) $($asrOnlyRun.stdout)"
+$commands = @(Get-Content -LiteralPath (Join-Path $asrOnlyData 'fixture-commands.jsonl') | ForEach-Object { [pscustomobject]@{arguments=(ConvertFrom-Json -InputObject $_)} })
+$runtimeCommand = @($commands | Where-Object { $_.arguments -contains 'dubbing.gpu_runtime' })
+Assert-Setup ($runtimeCommand.Count -eq 1 -and $runtimeCommand[0].arguments[-1] -eq 'gpu') 'Full setup must prepare Whisper runtime using the independent ASR GPU selection.'
+Assert-Setup (-not [bool]($commands | Where-Object { $_.arguments -contains 'torch==2.8.0' -or $_.arguments -contains '--gpu' })) 'ASR-only GPU setup must not install TTS CUDA Torch or request GPU TTS models.'
+$flattenedCommands = [string[]]@($commands | ForEach-Object { $_.arguments -join ' ' })
+$requirementsIndex = [Array]::FindIndex($flattenedCommands, [Predicate[string]]{ param($value) $value -match '--requirement' })
+$runtimeIndex = [Array]::FindIndex($flattenedCommands, [Predicate[string]]{ param($value) $value -match 'dubbing\.gpu_runtime' })
+$modelsIndex = [Array]::FindIndex($flattenedCommands, [Predicate[string]]{ param($value) $value -match 'dubbing\.setup_models' })
+Assert-Setup ($requirementsIndex -ge 0 -and $runtimeIndex -gt $requirementsIndex -and $modelsIndex -gt $runtimeIndex) 'Runtime preparation must run after requirements and before model setup.'
+Write-Output 'PASS: ASR-only GPU setup prepares the local runtime after requirements without TTS CUDA Torch'
 
 $concurrentData = Join-Path $scenario 'concurrent-data'
 $concurrentRequest = @{data_dir=$concurrentData; settings=@{hardware_mode='cpu'}} | ConvertTo-Json -Compress -Depth 5

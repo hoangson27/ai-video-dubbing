@@ -112,7 +112,7 @@ function Invoke-AivdDevSetup {
         if (-not $webview.installed) { throw 'Microsoft WebView2 is not ready.' }
         if (-not $SkipAi) {
             Write-Host '[5/5] Installing AI packages and downloading Whisper, Qwen and VieNeu models...'
-            $request = @{ data_dir=$data; cancel_path=(Join-Path $data ('cancel\setup-' + [guid]::NewGuid().ToString('N'))); settings=@{ dev_mode=$true; dev_root=$data; whisper_model='small'; ollama_model='qwen2.5:3b'; hardware_mode='auto'; asr_device='auto'; translation_device='auto'; tts_device='auto' } }
+            $request = @{ data_dir=$data; cancel_path=(Join-Path $data ('cancel\setup-' + [guid]::NewGuid().ToString('N'))); settings=@{ dev_mode=$true; dev_root=$data; whisper_model='large-v3-turbo'; ollama_model='qwen2.5:3b'; hardware_mode='auto'; asr_device='auto'; translation_device='auto'; tts_device='auto' } }
             $powershell = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
             Invoke-AivdSetupCommand $powershell @('-NoProfile','-NonInteractive','-ExecutionPolicy','Bypass','-File',(Join-Path $RepoRoot 'scripts\install-deps.ps1'),'-InstallMissing') $RepoRoot ($request | ConvertTo-Json -Depth 5 -Compress)
             $engineLease.Dispose(); $engineLease = $null

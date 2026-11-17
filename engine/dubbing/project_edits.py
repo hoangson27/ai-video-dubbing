@@ -11,6 +11,7 @@ from . import providers
 from .alignment import RATE, frame_count
 from .jobs import digest, fingerprint, read_json
 from .stages import invalidate, write_segments
+from .voice_options import VOICE_OVERRIDES, selected_voice, validate_voice_metadata
 
 
 class ProjectEdits:
@@ -60,6 +61,7 @@ class ProjectEdits:
                 raise ValueError("Mốc thời gian phải nằm trong thời lượng video.")
             if start >= min(end, duration):
                 raise ValueError("Mốc thời gian phải nằm trong thời lượng video.")
+            validate_voice_metadata(item)
             result.append(dict(item, id=identity, start=start, end=min(end, duration), text=text.strip()))
         return result
 
@@ -95,6 +97,8 @@ class ProjectEdits:
             invalidate(job, "translate", translations=True)
             for segment in job["segments"]:
                 segment["translation_needs_review"] = True
+        elif job["options"].get("voice_mode", "single") == "gender" and item.get("voice_gender_override", "auto") == "auto":
+            invalidate(job, "synthesize")
         else:
             invalidate(job, "align")
         output = self.jobs.directory(job["id"]) / "03-transcript" / f"transcript-edit-{uuid.uuid4().hex[:12]}.json"
@@ -117,9 +121,21 @@ class ProjectEdits:
         mode = request.get("mode", job["mode"])
         if mode not in ("auto", "manual"):
             raise ValueError("Chế độ xử lý không hợp lệ.")
+        overrides = request.get("voice_overrides", {})
+        if not isinstance(overrides, dict) or len(overrides) > len(job["segments"]):
+            raise ValueError("Danh sách sửa nhãn giọng không hợp lệ.")
+        by_id = {item["id"]: item for item in job["segments"]}
+        for identity, label in overrides.items():
+            if not isinstance(identity, str) or identity not in by_id or label not in VOICE_OVERRIDES:
+                raise ValueError("ID đoạn hoặc nhãn giọng không hợp lệ.")
+        changed_overrides = {identity: label for identity, label in overrides.items()
+                             if by_id[identity].get("voice_gender_override", "auto") != label}
+        before_voices = {item["id"]: selected_voice(item, before_options) for item in job["segments"]}
         changed_options = {key for key in options if before_options.get(key) != options[key]}
         changed_settings = {key for key in settings if before_settings.get(key, self.settings.get(key)) != settings[key]}
         job.update(options=options, settings=settings, mode=mode)
+        for identity, label in changed_overrides.items():
+            by_id[identity]["voice_gender_override"] = label
         if "audio_track" in changed_options:
             job.pop("audio_revision", None)
             invalidate(job, "extract", translations=True)
@@ -127,18 +143,23 @@ class ProjectEdits:
             invalidate(job, "transcribe", translations=True)
         elif changed_options & {"style", "glossary"} or changed_settings & {"ollama_model", "translation_device"}:
             invalidate(job, "translate", translations=True)
-        elif changed_options & {"voice", "speed"} or changed_settings & {"tts_model_path", "tts_device"}:
+        elif changed_options & {"voice", "speed", "voice_mode", "male_voice", "female_voice"} or changed_settings & {"tts_model_path", "tts_device"}:
             invalidate(job, "synthesize")
         elif "alignment" in changed_settings:
             invalidate(job, "align")
         elif changed_settings & {"output_format", "output_dir"}:
             invalidate(job, "mux")
-        if changed_options & {"voice", "speed"} or changed_settings & {"tts_model_path", "tts_device", "hardware_mode"}:
-            for item in job["segments"]:
+        if changed_overrides:
+            invalidate(job, "synthesize")
+        for item in job["segments"]:
+            if (before_voices[item["id"]] != selected_voice(item, options) or "speed" in changed_options
+                    or changed_settings & {"tts_model_path", "tts_device", "hardware_mode"}):
                 item["audio_manual"] = False
                 item["audio_key"] = None
+        if changed_overrides:
+            self.persist_voice_assignments(job)
         self.settings.update(settings)
-        job["status"] = "edited" if changed_options or changed_settings else "ready"
+        job["status"] = "edited" if changed_options or changed_settings or changed_overrides else "ready"
 
     @staticmethod
     def find_segment(job, identity):
@@ -155,10 +176,12 @@ class ProjectEdits:
             if not item.get("translation") or item.get("translation_stale"):
                 raise ValueError("Đoạn chưa có bản dịch hợp lệ.")
             signature = self.tts_key()
+            self.ensure_voice_assignments(job, target_id=item["id"])
             speech = providers.VieNeuSpeech(self.settings, self.data_dir, self.log)
             output = self.jobs.directory(job["id"]) / "05-voice" / f"take-{uuid.uuid4().hex}.wav"
-            self.speech_file(speech, item["translation"], job["options"], signature, output)
-            item.update(audio_path=str(output), audio_key=digest(signature, item["translation"], job["options"]["voice"], job["options"]["speed"]), audio_manual=False, warning=None)
+            voice = selected_voice(item, job["options"])
+            self.speech_file(speech, item["translation"], dict(job["options"], voice=voice), signature, output)
+            item.update(audio_path=str(output), audio_key=self.segment_audio_key(item, job["options"], signature), audio_manual=False, warning=None, voice_used=voice)
             invalidate(job, "align")
             if self.voices_valid(job):
                 job["stages"]["synthesize"].update(status="ready", key=self.stage_key(job, "synthesize"))
@@ -209,6 +232,7 @@ class ProjectEdits:
                 if not item.get("translation") or item.get("translation_stale"):
                     raise ValueError("Đoạn chưa có bản dịch hợp lệ.")
                 item.update(audio_path=str(output), audio_key=digest("import", fingerprint(output)), audio_manual=True)
+                item.pop("voice_used", None)
                 invalidate(job, "align")
         else:
             if path.suffix.lower() == ".srt":

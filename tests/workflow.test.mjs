@@ -19,6 +19,16 @@ test('rejects a preset removed by a model change', () => {
   assert.equal(workflow.processingBlock(ready, source, 'previous'), 'Chọn giọng đọc để tiếp tục.')
 })
 
+test('two-voice mode checks its optional model and both voice choices without blocking single voice', () => {
+  const report = { ...ready, checks: [{ id: 'voice_gender', status: 'missing' }], voices: [{ id: 'm', label: 'Male', gender: 'male' }, { id: 'f', label: 'Female', gender: 'female' }] }
+  assert.equal(workflow.processingBlock(report, source, 'm', { voice_mode: 'single' }), '')
+  const options = { voice_mode: 'gender', male_voice: 'm', female_voice: 'f' }
+  assert.match(workflow.processingBlock(report, source, 'm', options), /Hệ thống/)
+  report.checks[0].status = 'installed'
+  assert.equal(workflow.processingBlock(report, source, 'm', options), '')
+  assert.match(workflow.processingBlock(report, source, 'm', { ...options, female_voice: '' }), /nữ/)
+})
+
 test('segment times keep milliseconds and preserve hours', () => {
   assert.equal(workflow.timestamp(3661.234), '01:01:01.234')
   assert.equal(workflow.timestamp(59.9996), '01:00.000')
@@ -141,6 +151,15 @@ test('settings migration preserves configured models and clears only managed Pyt
   assert.equal(workflow.migrateSettings({ ollama_model: 'qwen2.5:7b', python_path: 'D:\\my-venv\\python.exe' }, 2).ollama_model, 'qwen2.5:7b')
   assert.equal(workflow.migrateSettings({ ollama_model: 'custom:7b', python_path: 'D:\\my-venv\\python.exe' }, 1).python_path, 'D:\\my-venv\\python.exe')
   assert.equal(workflow.migrateSettings({}, 1).ollama_model, 'qwen2.5:3b')
+})
+
+test('Turbo migration replaces the previous default once and retains explicit later selections', () => {
+  assert.equal(workflow.migrateSettings({}, 3).whisper_model, 'large-v3-turbo')
+  assert.equal(workflow.migrateSettings({ whisper_model: 'small' }, 2).whisper_model, 'large-v3-turbo')
+  for (const whisper_model of ['base', 'medium', 'large-v3']) {
+    assert.equal(workflow.migrateSettings({ whisper_model }, 2).whisper_model, whisper_model)
+  }
+  assert.equal(workflow.migrateSettings({ whisper_model: 'small' }, 3).whisper_model, 'small')
 })
 
 test('legacy hardware preferences become per-stage defaults without replacing explicit stage choices', () => {

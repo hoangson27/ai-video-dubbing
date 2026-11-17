@@ -6,9 +6,10 @@ import uuid
 from pathlib import Path
 
 from .providers import (
-    ONNX_CODEC_REPO, WhisperIntegrityError, tts_cpu_weights, tts_gpu_weights, whisper_model_path, whisper_weights,
+    ONNX_CODEC_REPO, WHISPER_DEFAULT_MODEL, WhisperIntegrityError, tts_cpu_weights, tts_gpu_weights, whisper_model_path, whisper_weights,
 )
 from .jobs import safe_tree
+from .voice_gender import ensure_model as ensure_voice_gender_model
 
 VIENEU_REPO = "pnnbao-ump/VieNeu-TTS-v3-Turbo"
 VIENEU_REVISION = "61b85e3d937fbbacb387714180e8182823512523"
@@ -56,7 +57,7 @@ def main():
 
     parser = argparse.ArgumentParser(description="Download explicitly requested local model weights.")
     parser.add_argument("--data-dir", required=True, type=Path)
-    parser.add_argument("--whisper-model", default="small")
+    parser.add_argument("--whisper-model", default=WHISPER_DEFAULT_MODEL)
     parser.add_argument("--tts-model-path", type=Path)
     parser.add_argument("--gpu", action="store_true")
     args = parser.parse_args()
@@ -72,6 +73,13 @@ def main():
         repair_whisper({"whisper_model": args.whisper_model}, args.data_dir, download_model)
     else:
         print(f"Whisper weights already available: {whisper}", flush=True)
+
+    try:
+        print('Preparing the optional male/female voice classifier...', flush=True)
+        ensure_voice_gender_model(args.data_dir)
+    except (OSError, RuntimeError, ValueError) as error:
+        # A single fixed TTS voice remains usable while this optional asset is missing.
+        print(f'Optional voice classifier is not ready: {error}', flush=True)
 
     try:
         tts_cpu_weights(tts)

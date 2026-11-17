@@ -2,7 +2,7 @@
 import { computed, ref } from 'vue'
 import StudioIcon from './StudioIcon.vue'
 import { dependencySummary } from '../workflow'
-import type { CheckReport, DependencyInstallation } from '../workflow'
+import type { CheckReport, DependencyInstallation, Device } from '../workflow'
 
 const props = defineProps<{
   report: CheckReport | null
@@ -11,11 +11,16 @@ const props = defineProps<{
   installation: DependencyInstallation
   whisperModel: string
   ollamaModel: string
+  asrDevice?: Device
 }>()
 defineEmits<{ check: []; install: []; cancel: []; settings: []; home: [] }>()
 
 const summary = computed(() => dependencySummary(props.report?.checks || []))
 const installing = computed(() => props.installation.status === 'running')
+const optionalMissing = computed(() => props.report?.checks.some((item) => item.id === 'voice_gender' && item.status !== 'installed'))
+const gpuRuntimeMissing = computed(() => props.asrDevice !== 'cpu'
+  && (props.report?.hardware.cuda_devices || 0) > 0
+  && props.report?.checks.some((item) => item.id === 'whisper_gpu_runtime' && item.status !== 'installed'))
 const logElement = ref<HTMLElement | null>(null)
 const copyStatus = ref('')
 
@@ -60,8 +65,11 @@ const statuses = {
         <template v-if="report?.ready && !installing">
           <p class="setup-ready"><StudioIcon name="check" :size="19" /> Các thành phần bắt buộc đã sẵn sàng.</p>
           <div class="panel-actions">
+            <button v-if="gpuRuntimeMissing" class="btn" :disabled="busy" @click="$emit('install')">Chuẩn bị GPU cho Whisper</button>
+            <button v-if="optionalMissing" class="btn" :disabled="busy" @click="$emit('install')">Cài mô hình giọng nam/nữ</button>
             <button class="btn primary" :disabled="busy" @click="$emit('home')">Về bàn dựng <StudioIcon name="arrow" :size="17" /></button>
           </div>
+          <p v-if="gpuRuntimeMissing" class="micro">Thiết lập tải khoảng 1,56 GB runtime GPU vào thư mục dữ liệu của ứng dụng. Không đổi driver hay PATH hệ thống.</p>
         </template>
         <template v-else>
           <p>Chỉ cần bấm Thiết lập tự động. Ứng dụng sẽ chuẩn bị các phần mềm và mô hình cần thiết để lồng tiếng trên máy này.</p>

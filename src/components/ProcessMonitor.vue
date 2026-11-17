@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed } from 'vue'
 import StudioIcon from './StudioIcon.vue'
+import ProcessingTime from './ProcessingTime.vue'
 import { jobStatusLabels, stageBlock, stages, stageStatusLabels, timestamp } from '../workflow'
 import type { Job, ProjectMode, StageId } from '../workflow'
 
@@ -51,6 +52,7 @@ const date = (value: string | number) => {
       </div>
       <template v-if="job">
         <p class="project-directory" :title="job.directory">{{ job.directory || job.source }}</p>
+        <ProcessingTime :timing="job.timing" :active="active" />
         <div v-if="job.source_available === false" class="notice warn"><StudioIcon name="alert" :size="18" /><div><p>Không tìm thấy video nguồn. Chọn lại đúng video để tiếp tục xử lý.</p><button class="btn small" :disabled="busy" @click="$emit('relink')">Chọn lại video gốc</button></div></div>
         <div v-if="job.legacy" class="notice warn legacy-project">
           <StudioIcon name="folder" :size="18" />

@@ -38,11 +38,13 @@
     "targets": ["nsis"],
     "resources": {
       "../engine/dubbing/*.py": "engine/dubbing/",
+      "../engine/dubbing/gpu_runtime_manifest.json": "engine/dubbing/gpu_runtime_manifest.json",
       "../engine/requirements.txt": "engine/requirements.txt",
       "../scripts/setup-deps.ps1": "scripts/setup-deps.ps1",
       "../scripts/check-deps.ps1": "scripts/check-deps.ps1",
       "../scripts/dependency-inventory.ps1": "scripts/dependency-inventory.ps1",
       "../scripts/dev-profile.ps1": "scripts/dev-profile.ps1",
+      "../scripts/gpu-runtime.ps1": "scripts/gpu-runtime.ps1",
       "../scripts/install-deps.ps1": "scripts/install-deps.ps1",
       "../README.md": "README.md",
       "../docs/testing.md": "docs/testing.md"

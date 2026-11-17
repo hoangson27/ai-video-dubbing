@@ -8,6 +8,7 @@ from pathlib import Path
 from . import providers
 from .alignment import align, frame_count
 from .jobs import STAGES, digest, fingerprint, read_json, write_json
+from .voice_options import selected_voice, validate_voice_metadata
 
 
 def model_signature(directory, paths):
@@ -28,7 +29,8 @@ def invalidate(job, stage, *, translations=False):
 
 
 def write_segments(path, segments, key):
-    fields = ("id", "start", "end", "text", "translation", "source_manual", "translation_manual", "translation_stale")
+    fields = ("id", "start", "end", "text", "translation", "source_manual", "translation_manual", "translation_stale",
+              "voice_gender", "voice_gender_confidence", "voice_gender_key", "voice_gender_override", "voice_used")
     write_json(path, {"key": key, "segments": [{key: item[key] for key in fields if key in item} for item in segments]})
     def stamp(value):
         milliseconds = round(value * 1000)
@@ -74,6 +76,9 @@ class StageRunner:
         if stage == "translate":
             return self.translation_signature(job, self.effective_translation_identity(job))
         if stage == "synthesize":
+            if options.get("voice_mode", "single") == "gender":
+                return digest("speech-gender-v1", self.tts_key(), options["speed"],
+                              [(item["id"], item.get("translation"), selected_voice(item, options)) for item in job["segments"]])
             return digest("speech-v2", self.tts_key(), options["voice"], options["speed"],
                           [(item["id"], item.get("translation")) for item in job["segments"]])
         if stage == "align":
@@ -94,9 +99,11 @@ class StageRunner:
         return record.get("manual") or record.get("key") == self.stage_key(job, stage)
 
     def voices_valid(self, job):
+        if not self.voice_assignments_valid(job):
+            return False
         signature = self.tts_key()
         for item in job["segments"]:
-            expected = digest(signature, item.get("translation"), job["options"]["voice"], job["options"]["speed"])
+            expected = self.segment_audio_key(item, job["options"], signature)
             if not item.get("audio_path") or (not item.get("audio_manual") and item.get("audio_key") != expected):
                 return False
             try:
@@ -105,6 +112,69 @@ class StageRunner:
             except (OSError, ValueError, wave.Error, EOFError):
                 return False
         return bool(job["segments"])
+
+    @staticmethod
+    def segment_audio_key(item, options, signature):
+        return digest(signature, item.get("translation"), selected_voice(item, options), options["speed"])
+
+    @staticmethod
+    def voice_assignment_key(item, audio, classifier_id):
+        return digest("voice-gender-v1", fingerprint(audio), item["start"], item["end"], classifier_id)
+
+    def voice_assignments_valid(self, job):
+        if job["options"].get("voice_mode", "single") != "gender":
+            return True
+        automatic = [item for item in job["segments"] if item.get("voice_gender_override", "auto") == "auto"]
+        if not automatic:
+            return True
+        audio = Path(job["artifacts"].get("source_audio", ""))
+        if not audio.is_file():
+            return False
+        from .voice_gender import CLASSIFIER_ID
+        return all(item.get("voice_gender_key") == self.voice_assignment_key(item, audio, CLASSIFIER_ID)
+                   and item.get("voice_gender") in ("male", "female", "unknown") for item in automatic)
+
+    def persist_voice_assignments(self, job):
+        transcript = job["artifacts"].get("transcript")
+        if transcript:
+            write_segments(Path(transcript), job["segments"], job["stages"]["transcribe"].get("key"))
+        translation = job["artifacts"].get("translation")
+        if translation:
+            self.persist_translation(job, Path(translation))
+        self.save_event(job)
+
+    def ensure_voice_assignments(self, job, *, target_id=None):
+        if job["options"].get("voice_mode", "single") != "gender":
+            return
+        automatic = [item for item in job["segments"] if item.get("voice_gender_override", "auto") == "auto"
+                     and (target_id is None or item["id"] == target_id)]
+        if not automatic:
+            return
+        audio = Path(job["artifacts"].get("source_audio", ""))
+        if not audio.is_file():
+            if not job.get("metadata"):
+                raise ValueError("Cần đọc video và tách âm thanh gốc trước khi phân loại giọng.")
+            self.log("info", "Chuẩn bị âm thanh gốc để phân loại giọng; giữ nguyên lời gốc đã sửa.")
+            self.stage_extract(job)
+            job["stages"]["extract"].update(status="ready", key=self.stage_key(job, "extract"))
+            self.save_event(job)
+            audio = Path(job["artifacts"]["source_audio"])
+        from .voice_gender import CLASSIFIER_ID, VoiceGenderClassifier
+        classifier = None
+        for item in automatic:
+            key = self.voice_assignment_key(item, audio, CLASSIFIER_ID)
+            if item.get("voice_gender_key") == key and item.get("voice_gender") in ("male", "female", "unknown"):
+                continue
+            self.checkpoint()
+            if classifier is None:
+                classifier = VoiceGenderClassifier(self.data_dir)
+            result = classifier.classify(audio, item["start"], item["end"])
+            metadata = {"voice_gender": result["gender"], "voice_gender_confidence": result["confidence"], "voice_gender_key": key}
+            validate_voice_metadata(metadata)
+            item.update(metadata)
+            self.persist_voice_assignments(job)
+            self.progress("synthesize", 51, f"Phân loại giọng đoạn {item['id']}: {item['voice_gender']}.")
+            self.boundary()
 
     def run_one(self, job, stage, force=False, verify_packets=False):
         if stage not in STAGES:
@@ -299,13 +369,16 @@ class StageRunner:
         return output
 
     def stage_synthesize(self, job, force=False, **_):
+        self.ensure_voice_assignments(job)
         signature = self.tts_key()
         speech = None
         directory = self.jobs.directory(job["id"]) / "05-voice"
         total = len(job["segments"])
         last_event = time.monotonic()
         for index, item in enumerate(job["segments"]):
-            key = digest(signature, item["translation"], job["options"]["voice"], job["options"]["speed"])
+            voice = selected_voice(item, job["options"])
+            options = dict(job["options"], voice=voice)
+            key = self.segment_audio_key(item, job["options"], signature)
             current = Path(item["audio_path"]) if item.get("audio_path") else None
             valid = False
             if current and (item.get("audio_key") == key or item.get("audio_manual")) and not force:
@@ -325,12 +398,14 @@ class StageRunner:
                         speech = providers.VieNeuSpeech(self.settings, self.data_dir, self.log)
                     if force:
                         cached = directory / f"take-{uuid.uuid4().hex}.wav"
-                    cached = self.speech_file(speech, item["translation"], job["options"], signature, cached)
+                    cached = self.speech_file(speech, item["translation"], options, signature, cached)
                 owned = cached
                 if not cached.is_relative_to(directory):
                     owned = directory / f"voice-{uuid.uuid4().hex}.wav"
                     shutil.copy2(cached, owned)
-                item.update(audio_path=str(owned), audio_key=key, audio_manual=False, warning=None)
+                item.update(audio_path=str(owned), audio_key=key, audio_manual=False, warning=None, voice_used=voice)
+            elif not item.get("audio_manual"):
+                item["voice_used"] = voice
             job["stages"]["synthesize"].update(completed=index + 1, total=total)
             self.jobs.save(job)
             if index % 10 == 0 or index + 1 == total or time.monotonic() - last_event >= 1:

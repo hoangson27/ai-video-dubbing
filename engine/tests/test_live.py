@@ -9,6 +9,7 @@ import unittest
 from pathlib import Path
 
 from dubbing.media import Media
+from dubbing.providers import WHISPER_DEFAULT_MODEL
 
 
 class LiveDubbingTests(unittest.TestCase):
@@ -18,7 +19,7 @@ class LiveDubbingTests(unittest.TestCase):
         source = Path(os.environ[variable]).resolve(strict=True)
         settings = {
             "hardware_mode": os.environ.get("DUBBING_TEST_MODE", "auto"),
-            "whisper_model": os.environ.get("DUBBING_TEST_WHISPER", "small"),
+            "whisper_model": os.environ.get("DUBBING_TEST_WHISPER", WHISPER_DEFAULT_MODEL),
             "ollama_model": os.environ.get("DUBBING_TEST_OLLAMA", "qwen2.5:7b"),
             "ffmpeg_path": os.environ.get("DUBBING_TEST_FFMPEG", ""),
             "ffprobe_path": os.environ.get("DUBBING_TEST_FFPROBE", ""),

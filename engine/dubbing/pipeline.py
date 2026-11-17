@@ -12,6 +12,8 @@ from .media import Media, validate_video
 from .project_edits import ProjectEdits
 from .profile import sanitize_dev_settings
 from .stages import StageRunner, invalidate
+from .timing import RunTimer
+from .voice_options import normalized_voice_options
 
 
 class Cancelled(RuntimeError):
@@ -41,7 +43,7 @@ def job_options(options):
     language = options.get("source_language", "auto")
     if not isinstance(language, str) or not re.fullmatch(r"auto|[a-z]{2,3}", language):
         raise ValueError("Ngôn ngữ nguồn không hợp lệ.")
-    result = {"source_language": language, "voice": str(options.get("voice", "")).strip()[:120],
+    result = {"source_language": language, **normalized_voice_options(options),
               "speed": validated_speed(options.get("speed", 1)), "style": str(options.get("style", "")).strip()[:500],
               "glossary": str(options.get("glossary", "")).strip()[:2500]}
     track = options.get("audio_track")
@@ -63,6 +65,7 @@ class Engine(StageRunner, ProjectEdits):
         self.pause_path = Path(pause_path) if pause_path else None
         self.send = send
         self.job = None
+        self.processing_timer = None
         self.speech_cache = self.data_dir / "cache" / "speech"
         self.transcript_cache = self.data_dir / "cache" / "transcripts"
 
@@ -76,6 +79,8 @@ class Engine(StageRunner, ProjectEdits):
             raise Paused("Đã tạm dừng sau khi lưu kết quả hiện tại.")
 
     def save_event(self, job):
+        if self.processing_timer is not None and self.processing_timer.job is job:
+            self.processing_timer.snapshot()
         self.jobs.save(job)
         self.send({"type": "project", "data": self.jobs.view(job)})
 
@@ -90,7 +95,7 @@ class Engine(StageRunner, ProjectEdits):
         self.send({"type": "progress", "stage": stage, "progress": progress, "message": message})
 
     @contextmanager
-    def working(self, job, *, prepare_source=False):
+    def working(self, job, *, prepare_source=False, timed=False):
         self.jobs.recover(job)
         global_settings = self.settings
         self.settings = dict(global_settings, **job.get("settings", {}))
@@ -101,28 +106,52 @@ class Engine(StageRunner, ProjectEdits):
         self.settings = sanitize_dev_settings(self.settings, self.data_dir)
         if isinstance(self.media, Media):
             self.media.settings = self.settings
-        self.initialize_workflow(job, prepare_source=prepare_source)
         job.update(status="running", error=None, cancel_path=str(self.cancel_path) if self.cancel_path else None)
-        self.jobs.save(job)
         self.job = job
+        self.processing_timer = RunTimer(job) if timed else None
+        failure = None
         try:
+            if timed:
+                self.save_event(job)
+            else:
+                self.jobs.save(job)
+            self.initialize_workflow(job, prepare_source=prepare_source)
             self.checkpoint()
             yield
         except Paused:
             job.update(status="paused", error=None)
         except Exception as error:
+            failure = error
             job.update(status="cancelled" if isinstance(error, Cancelled) else "failed", error=describe(error))
-            self.jobs.log(job, "warning" if isinstance(error, Cancelled) else "error", describe(error))
+            try:
+                self.jobs.log(job, "warning" if isinstance(error, Cancelled) else "error", describe(error))
+            except OSError:
+                # Preserve the processing error if the same storage failure prevents logging.
+                pass
             raise
         finally:
             try:
-                self.jobs.clean(job)
-                self.save_event(job)
+                try:
+                    self.jobs.clean(job)
+                except Exception as error:
+                    if failure is None:
+                        failure = error
+                        job.update(status="failed", error=describe(error))
+                        raise
+                finally:
+                    if self.processing_timer is not None:
+                        self.processing_timer.finish(job.get('status'))
+                    try:
+                        self.save_event(job)
+                    except Exception:
+                        if failure is None:
+                            raise
             finally:
                 self.settings = global_settings
                 if isinstance(self.media, Media):
                     self.media.settings = global_settings
                 self.job = None
+                self.processing_timer = None
 
     def initialize_workflow(self, job, *, prepare_source=False):
         directory = self.jobs.directory(job["id"])
@@ -226,7 +255,8 @@ class Engine(StageRunner, ProjectEdits):
             migrated = self.jobs.migrate(job)
             self.save_event(migrated)
             return self.jobs.view(migrated)
-        with self.working(job, prepare_source=action in ("run", "run_stage", "export")):
+        timed = action in ("run", "run_stage", "export")
+        with self.working(job, prepare_source=timed, timed=timed):
             if action in ("run", "run_stage"):
                 self.run(job, bool(request.get("verify_packets")), stage=request.get("stage") if action == "run_stage" else None,
                          force=bool(request.get("force")), stop_after=request.get("stop_after"), mode=request.get("mode"))

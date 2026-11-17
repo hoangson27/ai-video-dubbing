@@ -23,6 +23,7 @@ CT2_VERSION = "4.8.5"
 AV_VERSION = "18.1.0"
 VIENEU_VERSION = "3.8.3"
 OLLAMA_DEFAULT_MODEL = "qwen2.5:3b"
+WHISPER_DEFAULT_MODEL = "large-v3-turbo"
 TRANSLATION_PROMPT_VERSION = "vi-dubbing-2"
 TRANSLATION_MAX_ATTEMPTS = 4
 ONNX_CODEC_REPO = "OpenMOSS-Team/MOSS-Audio-Tokenizer-Nano-ONNX"
@@ -74,7 +75,7 @@ def require_files(directory: Path, names: tuple[str, ...]) -> None:
 
 
 def whisper_model_path(settings: dict, data_dir: Path) -> Path:
-    name = settings.get("whisper_model") or "small"
+    name = settings.get("whisper_model") or WHISPER_DEFAULT_MODEL
     if not re.fullmatch(r"[a-z0-9][a-z0-9.-]{0,59}", name):
         raise ValueError("Chọn kích thước model Whisper hợp lệ.")
     return data_dir / "models" / "whisper" / name
@@ -155,13 +156,22 @@ def configure_offline(settings: dict, data_dir: Path) -> None:
         constants.HF_HUB_CACHE = cache
 
 
-def whisper_cuda() -> tuple[int, str]:
+def whisper_cuda(data_dir: Path | None = None) -> tuple[int, str]:
     """Return CUDA device count and a reason if Whisper's CUDA runtime cannot run."""
     try:
+        local_error = ''
+        if os.name == "nt" and data_dir is not None:
+            try:
+                from .gpu_runtime import load
+                load(data_dir)
+            except (ImportError, OSError, RuntimeError, ValueError) as exc:
+                local_error = f"Runtime GPU riêng của project chưa sẵn sàng: {exc}. Vào Hệ thống và chạy Thiết lập tự động."
         import ctranslate2
         count = ctranslate2.get_cuda_device_count()
         if count == 0:
             return 0, "CTranslate2 không tìm thấy GPU CUDA."
+        if local_error:
+            return count, local_error
         if os.name == "nt":
             for library in ("cublas64_12.dll", "cublasLt64_12.dll", "cudnn64_9.dll", "cudnn_ops64_9.dll"):
                 try:
@@ -192,13 +202,18 @@ def transcribe(
     mode = device_mode(settings, "asr")
     weights = whisper_weights(settings, data_dir)
     configure_offline(settings, data_dir)
-    from faster_whisper import WhisperModel
 
     def recognize(device: str) -> list[dict]:
-        emit("info", f"Whisper {weights.name} · {device.upper()}")
+        from faster_whisper import WhisperModel
+        compute_type = "float16" if device == "cuda" else "int8"
+        if device == "cuda" and weights.name in ("large-v3-turbo", "turbo"):
+            import ctranslate2
+            if "int8_float16" in ctranslate2.get_supported_compute_types("cuda"):
+                compute_type = "int8_float16"
+        emit("info", f"faster-whisper · {weights.name} · {device.upper()} · {compute_type}")
         model = WhisperModel(
             str(weights), device=device,
-            compute_type="float16" if device == "cuda" else "int8", local_files_only=True,
+            compute_type=compute_type, local_files_only=True,
         )
         language = None if source_language == "auto" else source_language
         segments, info = model.transcribe(str(wav), language=language, vad_filter=True)
@@ -212,7 +227,7 @@ def transcribe(
         return result
 
     if mode != "cpu":
-        count, reason = whisper_cuda()
+        count, reason = whisper_cuda(data_dir)
         if count and not reason:
             try:
                 return recognize("cuda")
@@ -561,7 +576,9 @@ def list_tts_voices(directory: Path) -> list[dict]:
         for name, voice in data.get("presets", {}).items():
             embedding = voice.get("speaker_emb") if isinstance(voice, dict) else None
             if isinstance(embedding, list) and len(embedding) == 192 and any(embedding):
-                voices[name] = {"id": name, "label": name}
+                declared = voice.get('gender')
+                gender = declared.strip().lower() if isinstance(declared, str) else 'unknown'
+                voices[name] = {"id": name, "label": name, "gender": gender if gender in ('male', 'female') else 'unknown'}
         if data.get("default_voice") in voices:
             default = data["default_voice"]
     if default is not None:

@@ -4,7 +4,7 @@ param(
     [string]$PythonPath,
     [string]$FFmpegPath,
     [string]$FFprobePath,
-    [string]$WhisperModel = 'small',
+    [string]$WhisperModel = 'large-v3-turbo',
     [string]$OllamaModel = 'qwen2.5:3b',
     [string]$TtsModelPath,
     [ValidateSet('auto', 'cpu', 'gpu')][string]$HardwareMode = 'auto',

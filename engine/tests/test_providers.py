@@ -227,6 +227,33 @@ class TranslationTests(unittest.TestCase):
 
 
 class WhisperTests(unittest.TestCase):
+    def test_project_runtime_is_loaded_before_cuda_libraries(self):
+        calls = []
+        runtime = SimpleNamespace(load=lambda directory: calls.append(('local', directory)))
+        ct2 = SimpleNamespace(get_cuda_device_count=lambda: 1, get_supported_compute_types=lambda _: {'float16'})
+        with tempfile.TemporaryDirectory() as temp, patch.dict(sys.modules, {'dubbing.gpu_runtime': runtime, 'ctranslate2': ct2}), \
+             patch.object(providers.ctypes, 'WinDLL', side_effect=lambda name, **_: calls.append(('dll', name))):
+            directory = Path(temp)
+            self.assertEqual(providers.whisper_cuda(directory), (1, ''))
+            self.assertEqual(calls[0], ('local', directory))
+
+    def test_missing_project_runtime_does_not_fall_through_to_global_cuda_libraries(self):
+        def missing(_):
+            raise FileNotFoundError('missing runtime')
+        runtime = SimpleNamespace(load=missing)
+        ct2 = SimpleNamespace(get_cuda_device_count=lambda: 1, get_supported_compute_types=lambda _: {'float16'})
+        with tempfile.TemporaryDirectory() as temp, patch.dict(sys.modules, {'dubbing.gpu_runtime': runtime, 'ctranslate2': ct2}), \
+             patch.object(providers.ctypes, 'WinDLL') as loader:
+            count, reason = providers.whisper_cuda(Path(temp))
+        self.assertEqual(count, 1)
+        self.assertIn('Thiết lập', reason)
+        loader.assert_not_called()
+
+    def test_turbo_uses_low_memory_cuda_precision(self):
+        self.assertEqual(self._transcribe("gpu", None, whisper_model="large-v3-turbo"), [
+            {"id": "1", "start": 1.2, "end": 3.4, "text": "你好"},
+        ])
+
     def test_asr_device_overrides_old_global_gpu(self):
         self.assertEqual(self._transcribe("gpu", RuntimeError("must not use GPU"), asr_device="cpu"), [
             {"id": "1", "start": 1.2, "end": 3.4, "text": "你好"},
@@ -246,26 +273,36 @@ class WhisperTests(unittest.TestCase):
             self._transcribe("gpu", RuntimeError("Library cublas64_12.dll is not found"))
 
     def _transcribe(self, mode, error, **devices):
+        model_name = devices.get("whisper_model", "small")
+
         class Whisper:
             def __init__(self, model_path, device, compute_type, local_files_only):
                 self.device = device
-                assert local_files_only and Path(model_path).name == "small"
+                assert local_files_only and Path(model_path).name == model_name
+                expected = "int8_float16" if device == "cuda" and model_name in ("large-v3-turbo", "turbo") else "float16" if device == "cuda" else "int8"
+                assert compute_type == expected, (compute_type, expected)
 
             def transcribe(self, wav, language, vad_filter):
                 def run():
-                    if self.device == "cuda":
+                    if self.device == "cuda" and error is not None:
                         raise error
                     yield SimpleNamespace(start=1.2, end=3.4, text=" 你好 ")
                 return run(), SimpleNamespace(language="zh", language_probability=0.98)
 
-        with tempfile.TemporaryDirectory() as temp, patch.object(providers, "whisper_cuda", return_value=(1, "")), \
-             patch.dict(sys.modules, {"faster_whisper": SimpleNamespace(WhisperModel=Whisper)}), patch.dict(providers.os.environ):
+        with tempfile.TemporaryDirectory() as temp, patch.object(providers, "whisper_cuda", return_value=(1, "")) as cuda_probe, \
+             patch.dict(sys.modules, {
+                 "faster_whisper": SimpleNamespace(WhisperModel=Whisper),
+                 "ctranslate2": SimpleNamespace(get_supported_compute_types=lambda _: {"float16", "int8_float16"}),
+             }), patch.dict(providers.os.environ):
             data_dir = Path(temp)
-            weights = data_dir / "models" / "whisper" / "small"
+            weights = data_dir / "models" / "whisper" / model_name
             weights.mkdir(parents=True)
             for name in ("config.json", "model.bin", "tokenizer.json", "vocabulary.txt"):
                 (weights / name).write_bytes(b"fixture")
-            return providers.transcribe(data_dir / "source.wav", {"hardware_mode": mode, **devices}, "auto", data_dir, lambda *_: None)
+            result = providers.transcribe(data_dir / "source.wav", {"hardware_mode": mode, "whisper_model": model_name, **devices}, "auto", data_dir, lambda *_: None)
+            if providers.device_mode({"hardware_mode": mode, **devices}, "asr") != "cpu":
+                cuda_probe.assert_called_once_with(data_dir)
+            return result
 
 
 class VieNeuTests(unittest.TestCase):

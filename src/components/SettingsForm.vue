@@ -35,15 +35,16 @@ const devices = [{ key: 'asr_device', label: 'Nhận dạng (Whisper)' }, { key:
           <select v-model="settings.ollama_model"><option value="qwen2.5:3b">Qwen 2.5 · 3B (mặc định)</option><option value="qwen2.5:7b">Qwen 2.5 · 7B</option><option v-if="!['qwen2.5:3b', 'qwen2.5:7b'].includes(settings.ollama_model)" :value="settings.ollama_model">{{ settings.ollama_model }}</option></select>
           <span class="micro">Thiết lập tự động tải mô hình đang chọn. So sánh nội dung và tốc độ trên video của bạn.</span>
         </label>
-        <label>Mô hình Whisper
-          <input v-model.trim="settings.whisper_model" required placeholder="small" autocomplete="off" spellcheck="false" />
-          <span class="micro">Tên mô hình dùng cho Thiết lập tự động, ví dụ small hoặc base.</span>
+        <label>Mô hình nhận dạng (faster-whisper)
+          <input v-model.trim="settings.whisper_model" required placeholder="large-v3-turbo" autocomplete="off" spellcheck="false" />
+          <span class="micro">Mặc định large-v3-turbo. Thiết lập tự động tải model đang chọn; có thể chọn small, medium hoặc large-v3.</span>
         </label>
         <label>Đường dẫn mô hình VieNeu-TTS
           <input v-model.trim="settings.tts_model_path" placeholder="Dùng mô hình từ Thiết lập tự động" autocomplete="off" spellcheck="false" />
         </label>
         <label v-for="device in devices" :key="device.key">{{ device.label }}
           <select v-model="settings[device.key]"><option value="auto">Tự động</option><option value="cpu">Chỉ CPU</option><option value="gpu">Yêu cầu GPU tương thích</option></select>
+          <span v-if="device.key === 'asr_device'" class="micro">Thiết lập tự động chuẩn bị runtime Whisper riêng cho ứng dụng khi chọn Tự động hoặc GPU trên máy NVIDIA tương thích. Chỉ CPU bỏ qua bước này.</span>
         </label>
         <label class="checkbox-field">
           <input v-model="settings.verify_packets" type="checkbox" />

@@ -5,8 +5,8 @@ param()
 
 # This bootstrap runs without Python and never installs or downloads software.
 function New-DependencyRow {
-    param([string]$Id, [string]$Name, [string]$Status, [string]$Detail)
-    [pscustomobject]@{ id = $Id; name = $Name; status = $Status; detail = $Detail }
+    param([string]$Id, [string]$Name, [string]$Status, [string]$Detail, [bool]$Required = $true)
+    [pscustomobject]@{ id = $Id; name = $Name; status = $Status; detail = $Detail; required = $Required }
 }
 
 function ConvertTo-ProcessArgument {
@@ -240,6 +240,8 @@ function Get-PythonCheckId {
         'FFPROBE' { 'ffprobe' }
         'Whisper model' { 'whisper_model' }
         'Whisper CUDA' { 'whisper_cuda' }
+        'Whisper GPU runtime' { 'whisper_gpu_runtime' }
+        'Mô hình phân loại giọng nam/nữ' { 'voice_gender' }
         'VieNeu-TTS model' { 'tts_model' }
         'VieNeu-TTS CUDA' { 'tts_cuda' }
         'Giọng VieNeu-TTS' { 'tts_voices' }
@@ -299,13 +301,15 @@ function Invoke-DependencyInventory {
     foreach ($package in @('faster-whisper', 'ctranslate2', 'av', 'vieneu', 'onnxruntime', 'numpy', 'soundfile')) {
         $rows.Add((New-DependencyRow $package $package 'unchecked' 'Chờ môi trường Python 3.11 của ứng dụng để kiểm tra phiên bản và nạp thư viện.'))
     }
-    $whisperName = Get-InventorySetting $settings 'whisper_model' 'small'
+    $whisperName = Get-InventorySetting $settings 'whisper_model' 'large-v3-turbo'
     if ($whisperName -match '^[a-z0-9][a-z0-9.-]{0,59}$') {
         $whisperPath = Join-Path $dataDir "models\whisper\$whisperName"
         $whisperFiles = (Test-InventoryFiles $whisperPath @('config.json', 'model.bin', 'tokenizer.json')) -and ((Test-InventoryFiles $whisperPath @('vocabulary.json')) -or (Test-InventoryFiles $whisperPath @('vocabulary.txt')))
         $rows.Add((New-DependencyRow 'whisper_model' "Whisper model ($whisperName)" $(if ($whisperFiles) { 'installed' } else { 'missing' }) $(if ($whisperFiles) { $whisperPath } else { "Chưa đủ tệp model trong $whisperPath." })))
     } else { $rows.Add((New-DependencyRow 'whisper_model' 'Whisper model' 'incompatible' 'Tên model Whisper không hợp lệ.')) }
     $rows.Add((New-DependencyRow 'whisper_cuda' 'Whisper CPU / CUDA' 'unchecked' 'Cần runtime AI để xác minh CUDA. Chế độ AUTO có thể dùng CPU.'))
+    $rows.Add((New-DependencyRow 'whisper_gpu_runtime' 'Whisper GPU runtime' 'unchecked' 'Runtime CUDA/cuDNN riêng của project; cần Python để xác minh, không bắt buộc khi dùng CPU.' -Required $false))
+    $rows.Add((New-DependencyRow 'voice_gender' 'Mô hình phân loại giọng nam/nữ' 'unchecked' 'Tùy chọn cho chế độ hai giọng; cần runtime AI để xác minh model.' -Required $false))
 
     $ttsPath = Get-InventorySetting $settings 'tts_model_path' (Join-Path $dataDir 'models\vieneu')
     $ttsFiles = Test-InventoryFiles (Join-Path $ttsPath 'onnx_update') @('config.json', 'tokenizer.json', 'vieneu_prefill.onnx', 'vieneu_decode_step.onnx', 'vieneu_acoustic_cached.onnx', 'vieneu_backbone_shared.data', 'vieneu_v3_heads.npz')
@@ -344,8 +348,9 @@ function Invoke-DependencyInventory {
             foreach ($item in $response.data.checks) {
                 $id = Get-PythonCheckId $item.name
                 $existing = $rows | Where-Object { $_.id -eq $id } | Select-Object -First 1
-                if ($existing) { $existing.status = $item.status; $existing.detail = $item.detail }
-                else { $rows.Add((New-DependencyRow $id $item.name $item.status $item.detail)) }
+                $required = if ($item.PSObject.Properties['required']) { [bool]$item.required } else { $true }
+                if ($existing) { $existing.status = $item.status; $existing.detail = $item.detail; $existing.required = $required }
+                else { $rows.Add((New-DependencyRow $id $item.name $item.status $item.detail -Required $required)) }
             }
             if (($rows | Where-Object { $_.id -eq 'ollama_service' -and $_.status -eq 'installed' })) {
                 $ollamaApplication = $rows | Where-Object { $_.id -eq 'ollama' } | Select-Object -First 1

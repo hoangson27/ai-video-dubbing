@@ -32,7 +32,8 @@ class ModelSetupTests(unittest.TestCase):
         hub.snapshot_download = snapshot
         with patch.dict(sys.modules, {
             "faster_whisper": whisper, "faster_whisper.utils": utils, "huggingface_hub": hub,
-        }), patch.object(sys, "argv", ["setup_models", "--data-dir", str(data), *extra]):
+        }), patch.object(sys, "argv", ["setup_models", "--data-dir", str(data), *extra]), \
+             patch.object(setup_models, "ensure_voice_gender_model", return_value=data / "models" / "voice-gender" / "model.onnx"):
             setup_models.main()
 
     def test_existing_models_are_not_downloaded_again(self):
@@ -47,14 +48,14 @@ class ModelSetupTests(unittest.TestCase):
     def test_unfinished_hf_whisper_is_rejected_instead_of_reused(self):
         with tempfile.TemporaryDirectory() as temporary:
             data = Path(temporary)
-            self.whisper_fixture(data / "models" / "whisper" / "small", receipt=False)
+            self.whisper_fixture(data / "models" / "whisper" / "large-v3-turbo", receipt=False)
             with self.assertRaisesRegex(FileNotFoundError, "model.bin.metadata"):
                 providers.whisper_weights({}, data)
 
     def test_hf_whisper_hash_detects_same_size_corruption_after_prior_validation(self):
         with tempfile.TemporaryDirectory() as temporary:
             data = Path(temporary)
-            directory = self.whisper_fixture(data / "models" / "whisper" / "small")
+            directory = self.whisper_fixture(data / "models" / "whisper" / "large-v3-turbo")
             self.assertEqual(providers.whisper_weights({}, data), directory)
             (directory / "model.bin").write_bytes(b"corrupt! model fixture")
             with self.assertRaisesRegex(ValueError, "SHA256"):
@@ -63,17 +64,17 @@ class ModelSetupTests(unittest.TestCase):
     def test_manual_whisper_without_hf_metadata_keeps_existing_behavior(self):
         with tempfile.TemporaryDirectory() as temporary:
             data = Path(temporary)
-            directory = self.whisper_fixture(data / "models" / "whisper" / "small", managed=False)
+            directory = self.whisper_fixture(data / "models" / "whisper" / "large-v3-turbo", managed=False)
             self.assertEqual(providers.whisper_weights({}, data), directory)
 
     def test_setup_validates_fresh_whisper_before_swapping_and_preserves_old_directory(self):
         with tempfile.TemporaryDirectory() as temporary:
             data = Path(temporary)
-            directory = self.whisper_fixture(data / "models" / "whisper" / "small")
+            directory = self.whisper_fixture(data / "models" / "whisper" / "large-v3-turbo")
             (directory / "model.bin").write_bytes(b"corrupted old weights")
 
             def download(model, output_dir):
-                self.assertEqual(model, "small")
+                self.assertEqual(model, "large-v3-turbo")
                 self.assertNotEqual(Path(output_dir), directory)
                 self.assertEqual((directory / "model.bin").read_bytes(), b"corrupted old weights")
                 self.whisper_fixture(Path(output_dir), b"fresh validated weights")
@@ -81,7 +82,7 @@ class ModelSetupTests(unittest.TestCase):
             with patch.object(setup_models, "tts_cpu_weights"):
                 self.run_setup(data, download, Mock())
             self.assertEqual((directory / "model.bin").read_bytes(), b"fresh validated weights")
-            backups = list(directory.parent.glob("small.backup-*"))
+            backups = list(directory.parent.glob("large-v3-turbo.backup-*"))
             self.assertEqual(len(backups), 1)
             self.assertEqual((backups[0] / "model.bin").read_bytes(), b"corrupted old weights")
             self.assertEqual(providers.whisper_weights({}, data), directory)
@@ -90,7 +91,7 @@ class ModelSetupTests(unittest.TestCase):
         for failure in ("download", "validation"):
             with self.subTest(failure=failure), tempfile.TemporaryDirectory() as temporary:
                 data = Path(temporary)
-                directory = self.whisper_fixture(data / "models" / "whisper" / "small")
+                directory = self.whisper_fixture(data / "models" / "whisper" / "large-v3-turbo")
                 (directory / "model.bin").write_bytes(b"corrupted old weights")
                 receipt = directory / ".cache" / "huggingface" / "download" / "model.bin.metadata"
                 original_receipt = receipt.read_bytes()
@@ -105,12 +106,12 @@ class ModelSetupTests(unittest.TestCase):
                         self.run_setup(data, download, Mock())
                 self.assertEqual((directory / "model.bin").read_bytes(), b"corrupted old weights")
                 self.assertEqual(receipt.read_bytes(), original_receipt)
-                self.assertEqual(list(directory.parent.glob("small.backup-*")), [])
+                self.assertEqual(list(directory.parent.glob("large-v3-turbo.backup-*")), [])
 
     def test_setup_repairs_non_utf8_hf_receipt_and_preserves_the_invalid_receipt(self):
         with tempfile.TemporaryDirectory() as temporary:
             data = Path(temporary)
-            directory = self.whisper_fixture(data / "models" / "whisper" / "small")
+            directory = self.whisper_fixture(data / "models" / "whisper" / "large-v3-turbo")
             relative_receipt = Path(".cache/huggingface/download/model.bin.metadata")
             (directory / relative_receipt).write_bytes(b"\xffinvalid receipt")
 
@@ -120,13 +121,13 @@ class ModelSetupTests(unittest.TestCase):
             with patch.object(setup_models, "tts_cpu_weights"):
                 self.run_setup(data, download, Mock())
             self.assertEqual((directory / "model.bin").read_bytes(), b"fresh validated weights")
-            backup = next(directory.parent.glob("small.backup-*"))
+            backup = next(directory.parent.glob("large-v3-turbo.backup-*"))
             self.assertEqual((backup / relative_receipt).read_bytes(), b"\xffinvalid receipt")
 
     def test_system_check_reports_corrupt_managed_whisper_as_incompatible(self):
         with tempfile.TemporaryDirectory() as temporary:
             data = Path(temporary)
-            directory = self.whisper_fixture(data / "models" / "whisper" / "small")
+            directory = self.whisper_fixture(data / "models" / "whisper" / "large-v3-turbo")
             (directory / "model.bin").write_bytes(b"corrupted old weights")
             with patch.object(system_check, "_package", return_value=("missing", "fixture")), \
                  patch.object(system_check, "_inventory", return_value={}), \

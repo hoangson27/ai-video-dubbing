@@ -1,5 +1,55 @@
 # Kiểm thử AI Video Dubbing
 
+## Runtime GPU riêng cho Whisper — 17/11/2026
+
+Thiết lập tự động chuẩn bị CUDA/cuBLAS/NVRTC/cuDNN trong `.dev/runtime/whisper-cuda` khi nhận dạng chọn AUTO/GPU và phát hiện NVIDIA tương thích. CPU bỏ qua runtime này. ASR GPU không kéo theo cài PyTorch CUDA cho TTS; lựa chọn thiết bị của từng bước vẫn độc lập. Kiểm tra hệ thống có dòng tùy chọn `Whisper GPU runtime` và nút chuẩn bị GPU khi các thành phần bắt buộc đã đủ. AUTO có thể dùng CPU nếu thiếu runtime, còn yêu cầu GPU báo lỗi rõ ràng.
+
+Manifest trong source ghim bốn ZIP redistributable chính thức của NVIDIA: cudart 12.8.90, cuBLAS 12.8.4.1, NVRTC 12.8.93 và cuDNN 9.10.2.21 cho CUDA 12. Tổng archive **1.555.623.672 byte** được kiểm tra kích thước và SHA-256 trước giải nén. Chỉ 13 DLL cần dùng và giấy phép được trích xuất, có receipt kiểm tra hash từng file. Loader giữ handle và phạm vi tìm DLL trong tiến trình, xác minh đường dẫn module đã nạp; không tải khi nhận dạng hoặc kiểm tra trạng thái. Driver NVIDIA vẫn do máy cung cấp.
+
+Đã cài thật vào `.dev` và chạy `large-v3-turbo` qua adapter nhận dạng ở **chế độ bắt buộc GPU** trên RTX 3050 Laptop 4 GB, driver 610.74. Cả hai mẫu đều ghi `CUDA · int8_float16`: Anh 7,152 giây → **7,163 giây xử lý**, Trung 5,592 giây → **3,454 giây xử lý**, có văn bản và mốc thời gian hợp lệ. VRAM toàn GPU quan sát cao nhất **1.209 MiB**; mỗi lượt gồm nạp model, chưa phải benchmark video dài hoặc toàn pipeline. Đối chiếu Windows module paths xác nhận cả 13 DLL từ thư mục project. PATH và CUDA_PATH cấp tài khoản/máy giữ nguyên; SHA-256 audio nguồn giữ nguyên. Không cài lại venv/TTS hay đổi driver để thử nghiệm này.
+
+Kiểm tra tích hợp provider/system-check **16/16**, runtime GPU **19 bài — 18 đạt, 1 bỏ qua**, UI **41/41**, TypeScript và frontend production build đạt; các fixture PowerShell đạt **36 checkpoint**. Full Python cuối **156 bài — 152 đạt, 4 bỏ qua** (hai live tùy chọn, hai bài cần quyền tạo symlink). Suite dùng thư mục TEMP ngắn trong `.verification` để tránh khác biệt chữ hoa/thường và đường dẫn dài của sandbox Windows. Review độc lập đã xác nhận sửa xong hai P2: dọn file cài dở an toàn khi thử lại, và thêm resource mapping cho bản đóng gói. Nghiệm thu bộ cài NSIS và máy Windows mới vẫn thuộc bước build sau.
+
+Bằng chứng cục bộ: `.verification/cuda-prefetch.log`, `cuda-live.log`, `whisper-gpu-smoke.json`, `whisper-gpu-integration-tests.log`, `cuda-runtime-final-tests.log`, `cuda-python-final.log`. Archive, DLL và dữ liệu thử nằm trong thư mục bị Git ignore; repository chỉ thêm source, manifest và kiểm thử.
+
+## Thời gian xử lý video — 17/11/2026
+
+Thẻ thời gian dùng chung trên màn hình Dự án và Lời thoại hiển thị tổng xử lý, lượt hiện tại/gần nhất, mốc bắt đầu/kết thúc, cập nhật mỗi giây và giữ kết quả khi mở lại. `job.timing` được lưu trong manifest; mỗi `run`, `run_stage`, `export` được đo bằng monotonic, gồm chuẩn bị nguồn và cleanup. Snapshot có tổng cộng dồn, thời gian lượt hiện tại và wall-clock anchor cho UI. Các thao tác đọc, chỉnh sửa, import và tạo lại một câu không tăng đồng hồ. Paused/resume chỉ cộng thời gian xử lý thật; hard interruption giữ snapshot cuối và đánh dấu tổng có thể thiếu phần chưa kịp lưu.
+
+Frontend chỉ chạy đồng hồ khi đúng tác vụ xử lý đang hoạt động. Khi tiếp tục một snapshot cũ còn ghi running, cả ba lối chạy đóng băng anchor cũ trước khi chờ native, đến khi nhận timing mới; không cộng nhầm thời gian đã tắt app. Dự án cũ không bị dựng lại thời gian từ updated hoặc cộng các duration của bước đã ghi đè, mà hiển thị chưa có dữ liệu.
+
+Kiểm thử đạt **39/39 UI** (bao gồm render component thật, đồng hồ mounted tick và cleanup interval, stale snapshot, mở lại dữ liệu và old-project empty state), **11/11 test timing backend** và full Python **133 bài — 130 đạt, 3 bỏ qua** (hai live tùy chọn, một symlink không được host cho phép). Fake-clock integration xác nhận đủ 7 bước + init/cleanup, loại 120 giây tạm dừng, lỗi/hủy/prepare-source failure, edits/import/read/regenerate không cộng thời gian, đồng hồ không phụ thuộc clock hệ thống đổi và recovery giữ số đã lưu. Các regression chính đã được quan sát RED trước sửa và GREEN sau sửa. Build frontend production đạt; review độc lập không còn lỗi bắt buộc sửa trong phạm vi này.
+
+Kiểm thử thật dùng lại dự án video mẫu trong `.verification/voice-mode/live-proof/data`, audio đã có cache và FFmpeg thật, không chạy ASR/Ollama/TTS mới hoặc tác vụ người dùng. Hai lần export được ghi lần lượt **484 ms** và **500 ms**, tổng **984 ms**; mốc bắt đầu đầu tiên được giữ, dữ liệu lưu/mở lại khớp, đọc dự án không tăng bộ đếm và khoảng chờ giữa hai lượt không cộng vào tổng. Đây là kiểm tra ghi thời gian, không phải benchmark xử lý video từ đầu.
+
+Bằng chứng: `.verification/processing-timing-ui-red.log`, `processing-timing-ui-green.log`, `processing-timing-resume-red.log`, `processing-timing-tests.log`, `processing-timing-python-tests.log`, `processing-timing-frontend-build.log`, `processing-timing-live.json` và `processing-timing-live.log`.
+
+## Hai chế độ giọng đọc — 17/11/2026
+
+Chế độ `single` giữ một preset cho toàn video; `gender` dùng hai preset nam/nữ do người dùng chọn và một giọng dự phòng. Nhãn tự động, confidence, khóa audio/timing/classifier và lựa chọn sửa tay được lưu theo đoạn. Phân loại chạy trước TTS, không thay transcript hoặc bản dịch; đổi giọng/map/override chỉ làm các bước từ TTS cần cập nhật. Cache WAV tính theo giọng thực dùng, text, model và tốc độ. Các dự án cũ mặc định single; so sánh tùy chọn theo giá trị đã chuẩn hóa để các trường mới không tạo báo sửa giả hoặc làm mất draft.
+
+Classifier ONNX INT8 95.387.461 byte, repo `prithivMLmods/Common-Voice-Gender-Detection-ONNX`, revision `8d7fc28d26889a8763098f9e49fed002b15d2d3f`, SHA-256 `8ef0097a3d52219a71de74a52d35bdf4eafa96e560e5735b2c4cb31113c480b5`, Apache-2.0. Setup tải có chủ đích, staging/hash/receipt được kiểm tra trước khi thay; inference chỉ đọc model local và không gọi mạng. Model được đánh dấu tùy chọn trong cả Python và inventory PowerShell; thiếu model không chặn chế độ single. Các lối chạy auto/từng bước của dự án cũng kiểm tra model khi cần tạo hai giọng.
+
+Đã tải model thật và chạy native ONNX Runtime CPU. Hai fixture Anh/Trung có sẵn đều được gán male. Hai fixture tiếng Việt mới tạo từ preset có metadata giới tính rõ: Hải Đăng → male, Trúc Ly → female. Kết quả này không phải benchmark độ chính xác trên các ngôn ngữ. Model tác giả đánh giá bằng tiếng Anh; nhiễu, giọng trẻ em, giọng biến đổi hoặc nhiều người trong một đoạn cần kiểm tra và sửa nhãn. Không có phân tách danh tính người nói hay tách lời chồng lấn trong tính năng này.
+
+Kiểm tra tích hợp thật dùng video nguồn tự tạo gồm audio nam, khoảng lặng và audio nữ, trong dữ liệu scratch riêng `.verification/voice-mode/live-proof/data` (không đăng ký vào danh sách dự án người dùng). Transcript và bản dịch được nhập thủ công để không khởi động Ollama hoặc chạy lại ASR. Engine thật với classifier và VieNeu-TTS thật đã tạo đúng Hải Đăng / Đức Trí dự phòng / Trúc Ly cho ba đoạn. Đổi preset nam sang Thiện Minh giữ nguyên đường dẫn WAV nữ; sửa nhãn nam thành nữ rồi tạo lại dùng Trúc Ly; chuyển single tạo toàn bộ bằng Hải Đăng. Transcript/bản dịch và SHA-256 video nguồn được giữ. Lượt đầu mất 27,047 giây; lượt dùng lại cache sau đó 9,391 giây cũng xuất MP4 và đối chiếu packet hình thành công. Các số này không phải benchmark toàn pipeline.
+
+Kiểm thử cuối: **31/31 UI**, **122 bài Python — 119 đạt, 3 bỏ qua** (hai live tùy chọn, một symlink không được host cho phép), frontend production build, **32 checkpoint PowerShell** và 3 probe merge tùy chọn. Review tìm được hai P2: lối chạy từ màn hình dự án bỏ qua kiểm tra classifier tùy chọn, và tùy chọn dự án cũ bị báo sửa giả sau chuẩn hóa. Cả hai đã có regression RED→GREEN; review cuối không còn lỗi bắt buộc sửa trong phạm vi này.
+
+Bằng chứng: `.verification/voice-gender-smoke.log`, `voice-mode-fixtures.log`, `voice-mode/fixture-classification.json`, `voice-mode-live.log`, `voice-mode/live-proof/result.json`, `voice-mode-ui-green.log`, `voice-mode-ps/`, `voice-mode-python-final.log`, `voice-mode-frontend-build-final.log`. Kết quả suite cuối được ghi trong ledger của kế hoạch [hai chế độ giọng](superpowers/plans/2026-11-17-two-voice-modes.md).
+
+## Chuyển mặc định sang Whisper Large v3 Turbo — 17/11/2026
+
+Nhận dạng tiếp tục dùng `faster-whisper==1.2.1` và CTranslate2 `4.8.5`; model mặc định của giao diện, Python, setup và inventory đổi sang `large-v3-turbo`. Cấu hình ứng dụng trước phiên bản thiết lập 3 đang dùng `small` được chuyển một lần; các model tùy chọn khác và lựa chọn `small` lưu lại sau cập nhật được giữ. Dự án đã lưu giữ snapshot riêng, có ô chọn model nhận dạng và gửi lựa chọn qua `update_project`; backend đánh dấu ASR và các bước sau cần cập nhật, tiếp tục bảo vệ lời gốc sửa tay.
+
+Turbo trên CUDA ưu tiên `int8_float16` khi CTranslate2 báo hỗ trợ, dùng FP16 nếu không có kiểu đó; CPU dùng INT8. Log ghi rõ thư viện `faster-whisper`, tên model, thiết bị và kiểu tính toán. Các model cũ vẫn được hỗ trợ.
+
+Model thật đã tải và kiểm tra SHA-256 bằng receipt Hugging Face trong `.dev/models/whisper/large-v3-turbo`; `model.bin` có **1.617.884.929 byte**. Không cài lại Python, venv, FFmpeg, Ollama hay Qwen. Hai audio fixture nội bộ được nhận dạng thật qua adapter của project: Anh 7,152 giây → **10,953 giây xử lý**, Trung 5,592 giây → **8,953 giây xử lý**, đều có đoạn văn bản và mốc thời gian hợp lệ. Các số này gồm nạp model mỗi lượt, không phải benchmark so với `small` hoặc xác nhận độ chính xác trên video dài. Máy thiếu `cublas64_12.dll` từ CUDA 12/cuDNN 9 nên AUTO chuyển sang CPU INT8; chưa coi đây là nghiệm thu Turbo trên GPU.
+
+Kiểm thử đạt: **27/27 UI**, Python **93 bài — 91 đạt, 2 live mặc định bỏ qua**, frontend production build và **23 checkpoint PowerShell** (installer 11, controller 5, inventory 7). Hai regression UI (migration một lần và lưu model theo dự án), cùng regression kiểu tính toán CUDA Turbo đều đã thấy thất bại trước thay đổi và đạt sau sửa. Test vocabulary được chỉnh để vẫn kiểm tra đúng model thiếu vocabulary sau khi mặc định thay đổi; suite system-check 7/7 đạt. Review độc lập không có lỗi bắt buộc sửa còn lại trong phạm vi này.
+
+Bằng chứng cục bộ: `.verification/turbo-download.log`, `turbo-smoke.json`, `turbo-smoke.log`, `turbo-ui-green.log`, `turbo-python-tests.log`, `turbo-system-check-tests.log` và `turbo-frontend-build.log`. Các file model, log và clip thử đều nằm ngoài Git.
+
 ## Thiết lập từ bản clone mới
 
 Luồng người dùng cần nghiệm thu, từ PowerShell trong thư mục có `package.json`:

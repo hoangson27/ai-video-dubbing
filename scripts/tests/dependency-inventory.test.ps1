@@ -72,6 +72,8 @@ function Get-LocalOllamaModels { [pscustomobject]@{ available = $false; models =
 function Get-InventoryHardware { [pscustomobject]@{ cpu = 'Fixture CPU'; ram_gb = 16; gpus = @(); gpu_status = 'unchecked'; cuda_devices = $null } }
 $request = [pscustomobject]@{ data_dir = $fixture; settings = [pscustomobject]@{}; engine_dir = (Join-Path (Split-Path -Parent (Split-Path -Parent $PSScriptRoot)) 'engine') }
 $report = Invoke-DependencyInventory $request
+Assert-Inventory (($report.checks | Where-Object { $_.id -eq 'voice_gender' }).required -eq $false) 'Optional voice classifier must not become a single-voice prerequisite.'
+Assert-Inventory (($report.checks | Where-Object { $_.id -eq 'whisper_gpu_runtime' }).required -eq $false) 'Project-local Whisper GPU runtime must be optional for CPU readiness.'
 $expected = @('python','venv','ffmpeg','ffprobe','faster-whisper','ctranslate2','av','vieneu','onnxruntime','numpy','soundfile','whisper_model','whisper_cuda','tts_model','tts_voices','ollama','ollama_service','qwen')
 foreach ($id in $expected) { Assert-Inventory ([bool]($report.checks | Where-Object { $_.id -eq $id })) "Report omitted $id when Python3.11 was absent." }
 $pythonRow = $report.checks | Where-Object { $_.id -eq 'python' }
@@ -92,6 +94,7 @@ function Invoke-InventoryProcess {
         @{ name = 'Python'; status = 'installed'; detail = '3.11.9' },
         @{ name = 'Virtual environment'; status = 'installed'; detail = 'venv' },
         @{ name = 'numpy'; status = 'installed'; detail = 'numpy2' },
+        @{ name = 'Whisper GPU runtime'; status = 'installed'; detail = 'Project-local CUDA12/cuDNN9'; required = $false },
         @{ name = 'Ollama'; status = 'installed'; detail = 'Local service connected' },
         @{ name = 'Qwen'; status = 'installed'; detail = 'Model ready' }
     )
@@ -101,6 +104,7 @@ function Invoke-InventoryProcess {
 $report = Invoke-DependencyInventory $request
 Assert-Inventory $report.ready 'Valid Engine readiness must be propagated.'
 Assert-Inventory (($report.checks | Where-Object { $_.id -eq 'numpy' }).status -eq 'installed') 'Full check must replace blocked package checks.'
+Assert-Inventory (($report.checks | Where-Object { $_.id -eq 'whisper_gpu_runtime' }).status -eq 'installed' -and ($report.checks | Where-Object { $_.id -eq 'whisper_gpu_runtime' }).required -eq $false) 'Python GPU-runtime detail and optional status must replace the bootstrap row.'
 Assert-Inventory (($report.checks | Where-Object { $_.id -eq 'ollama' }).status -eq 'installed') 'A running service is sufficient when local CLI path is unavailable.'
 Assert-Inventory ($report.voices.Count -eq 1 -and $report.hardware.ram_gb -eq 32) 'Engine voices/hardware must be merged.'
 Write-Output 'PASS: Python check merges detail and readiness into bootstrap inventory'

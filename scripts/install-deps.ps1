@@ -5,6 +5,7 @@ $ErrorActionPreference = 'Stop'
 Import-Module (Join-Path $PSHOME 'Modules\Microsoft.PowerShell.Security\Microsoft.PowerShell.Security.psd1') -ErrorAction Stop
 $ProgressPreference = 'SilentlyContinue'
 . (Join-Path $PSScriptRoot 'dependency-inventory.ps1')
+. (Join-Path $PSScriptRoot 'gpu-runtime.ps1')
 $script:PortablePythonSource = 'https://api.nuget.org/v3-flatcontainer/python/3.11.9/python.3.11.9.nupkg'
 $script:PortablePythonHash = '9283876D58C017E0E846F95B490DA3BCA0FC0A6EE1134B2870677CFB7EEC3C67'
 $script:PortableOllamaSource = 'https://github.com/ollama/ollama/releases/download/v0.40.16/ollama-windows-amd64.zip'
@@ -44,7 +45,7 @@ function Assert-LocalDirectory {
 
 function Assert-InstallSettings {
     param($Settings)
-    $whisper = if ($Settings.whisper_model) { [string]$Settings.whisper_model } else { 'small' }
+    $whisper = if ($Settings.whisper_model) { [string]$Settings.whisper_model } else { 'large-v3-turbo' }
     $qwen = if ($Settings.ollama_model) { [string]$Settings.ollama_model } else { 'qwen2.5:3b' }
     $mode = if ($Settings.hardware_mode) { [string]$Settings.hardware_mode } else { 'auto' }
     if ($whisper -notmatch '^[a-z0-9][a-z0-9.-]{0,59}$') { throw 'Tên model Whisper không hợp lệ.' }
@@ -605,11 +606,13 @@ try {
     $venvPython = Initialize-InstallVenv $python $dataDir
     Write-InstallProgress 48 'Đang cài thư viện AI vào venv...'
     Invoke-InstallCommand $venvPython @('-X', 'utf8', '-E', '-s', '-m', 'pip', '--disable-pip-version-check', 'install', '--requirement', $requirements)
+    Write-InstallProgress 56 'Đang kiểm tra và chuẩn bị runtime GPU riêng cho Whisper...'
+    Invoke-AivdWhisperGpuSetup -Python $venvPython -DataDir $dataDir -Mode $selection.asr_mode -EngineDir $engine -RunCommand ${function:Invoke-InstallCommand}
     if ($selection.tts_mode -eq 'gpu') {
         Write-InstallProgress 60 'Đang chuẩn bị thư viện PyTorch CUDA đã chọn...'
         Invoke-InstallCommand $venvPython @('-m', 'pip', '--disable-pip-version-check', 'install', '--upgrade', '--index-url', 'https://download.pytorch.org/whl/cu128', 'torch==2.8.0', 'torchaudio==2.8.0')
         Invoke-InstallCommand $venvPython @('-m', 'pip', '--disable-pip-version-check', 'install', 'transformers==4.57.6')
-        Write-InstallLog 'GPU vẫn cần driver NVIDIA và runtime CUDA/cuDNN tương thích. Bộ cài không thay đổi driver hệ thống.'
+        Write-InstallLog 'VieNeu-TTS GPU cần driver NVIDIA tương thích. Runtime Whisper được chuẩn bị riêng trong thư mục ứng dụng.'
     }
     Invoke-InstallCommand $venvPython @('-m', 'pip', 'check')
     Write-InstallProgress 67 'Đang kiểm tra và tải model Whisper/VieNeu còn thiếu...'

@@ -15,6 +15,8 @@ export interface Settings {
 }
 
 export type Device = 'auto' | 'cpu' | 'gpu'
+export type VoiceGender = 'male' | 'female' | 'unknown'
+export type VoiceGenderOverride = 'auto' | VoiceGender
 export type ProjectMode = 'auto' | 'manual'
 export type StageId = 'probe' | 'extract' | 'transcribe' | 'translate' | 'synthesize' | 'align' | 'mux'
 export type StageStatus = 'pending' | 'running' | 'ready' | 'stale' | 'failed' | 'paused'
@@ -36,6 +38,9 @@ export interface Options {
   style: string
   glossary: string
   audio_track?: number
+  voice_mode?: 'single' | 'gender'
+  male_voice?: string
+  female_voice?: string
 }
 
 export interface Segment {
@@ -48,6 +53,22 @@ export interface Segment {
   warning?: string | null
   translation_stale?: boolean
   translation_needs_review?: boolean
+  voice_gender?: VoiceGender
+  voice_gender_confidence?: number
+  voice_gender_override?: VoiceGenderOverride
+  voice_used?: string
+}
+
+export interface ProcessingTiming {
+  started_at: number
+  finished_at: number | null
+  elapsed_ms: number
+  active_since: number | null
+  run_started_at: number
+  run_elapsed_ms: number
+  run_count: number
+  status: 'running' | 'ready' | 'paused' | 'completed' | 'cancelled' | 'failed' | 'interrupted'
+  interrupted: boolean
 }
 
 export interface Job {
@@ -72,6 +93,7 @@ export interface Job {
   exports?: { path: string; created: string | number; revision: string | number }[]
   settings?: Partial<Settings>
   legacy?: boolean
+  timing?: ProcessingTiming
 }
 
 export interface Metadata {
@@ -103,7 +125,7 @@ export interface CheckReport {
     gpus: { name: string; vram_mb?: number | null }[]
     cuda_devices?: number | null
   }
-  voices: { id: string; label: string }[]
+  voices: { id: string; label: string; gender?: VoiceGender }[]
   settings_patch?: Partial<Pick<Settings, 'python_path' | 'ffmpeg_path' | 'ffprobe_path'>>
   setup_log?: SetupLog
 }
@@ -134,7 +156,7 @@ export const defaultSettings: Settings = {
   ffmpeg_path: '',
   ffprobe_path: '',
   ollama_model: 'qwen2.5:3b',
-  whisper_model: 'small',
+  whisper_model: 'large-v3-turbo',
   tts_model_path: '',
   hardware_mode: 'auto',
   output_dir: '',
@@ -171,6 +193,7 @@ export function migrateSettings(saved: Partial<Settings>, version = 1): Settings
     const path = result.python_path.replace(/\//g, '\\')
     if (/\\AppData\\Local\\com\.aivideodubbing\.desktop\\(?:venv\\Scripts|runtime\\python311)\\python\.exe$/i.test(path)) result.python_path = ''
   }
+  if (version < 3 && result.whisper_model === 'small') result.whisper_model = defaultSettings.whisper_model
   return result
 }
 
@@ -210,12 +233,29 @@ export function sourceEditBlock(draft: SourceDraft, duration?: number) {
   return ''
 }
 
-export function processingBlock(report: CheckReport | null, metadata: Metadata | null, voice: string) {
+export function voiceModeBlock(report: CheckReport | null, options?: Partial<Options>) {
+  if (options?.voice_mode === 'gender') {
+    if (!report?.checks.some((item) => item.id === 'voice_gender' && item.status === 'installed')) return 'Vào Hệ thống để cài mô hình phân loại giọng nam/nữ.'
+    if (!report.voices.some((preset) => preset.id === options.male_voice)) return 'Chọn giọng nam để tiếp tục.'
+    if (!report.voices.some((preset) => preset.id === options.female_voice)) return 'Chọn giọng nữ để tiếp tục.'
+  }
+  return ''
+}
+
+export function projectOptionsChanged(draft: Options, saved: Options) {
+  const normalize = (value: Options): Record<string, unknown> => ({
+    ...value, voice_mode: value.voice_mode ?? 'single', male_voice: value.male_voice ?? '', female_voice: value.female_voice ?? '',
+  })
+  const left = normalize(draft), right = normalize(saved)
+  return [...new Set([...Object.keys(left), ...Object.keys(right)])].some((key) => left[key] !== right[key])
+}
+
+export function processingBlock(report: CheckReport | null, metadata: Metadata | null, voice: string, options?: Partial<Options>) {
   if (!report?.ready) return 'Kiểm tra hệ thống trước khi bắt đầu.'
   if (!metadata) return 'Chọn một video có lời thoại.'
   if (!metadata.audio_tracks.length) return 'Video này không có track âm thanh.'
   if (!report.voices.some((preset) => preset.id === voice)) return 'Chọn giọng đọc để tiếp tục.'
-  return ''
+  return voiceModeBlock(report, options)
 }
 
 export function hasDraftChange(draft: string | undefined, translation: string) {

@@ -1,8 +1,9 @@
 <script setup lang="ts">
 import StudioIcon from './StudioIcon.vue'
+import ProcessingTime from './ProcessingTime.vue'
 import { computed, ref, watch } from 'vue'
 import { hasDraftChange, sourceEditBlock, timestamp } from '../workflow'
-import type { Job, Segment, SourceDraft } from '../workflow'
+import type { Job, Segment, SourceDraft, VoiceGenderOverride } from '../workflow'
 
 const props = defineProps<{
   job: Job | null
@@ -11,6 +12,7 @@ const props = defineProps<{
   dirty: boolean
   audio: { id: string; url: string } | null
   pausing: boolean
+  processing?: boolean
 }>()
 
 const drafts = defineModel<Record<string, string>>('drafts', { required: true })
@@ -41,6 +43,7 @@ defineEmits<{
   saveSource: [segment: Segment]
   importAudio: [segment: Segment]
   pause: []
+  voiceGender: [segment: Segment, gender: VoiceGenderOverride]
 }>()
 </script>
 
@@ -55,6 +58,7 @@ defineEmits<{
     </div>
   </div>
   <template v-else>
+    <ProcessingTime :timing="job.timing" :active="!!processing" />
     <section class="panel editor-summary">
       <div class="min-w-0">
         <h2>{{ job.segments.length }} đoạn thoại</h2>
@@ -85,6 +89,10 @@ defineEmits<{
           <time>{{ timestamp(segment.end) }}</time>
         </div>
         <div class="segment-text">
+          <label v-if="job.options.voice_mode === 'gender'">Giọng nguồn của đoạn
+            <select :value="segment.voice_gender_override || 'auto'" :disabled="busy || job.legacy || sourceChanged(segment)" @change="$emit('voiceGender', segment, ($event.target as HTMLSelectElement).value as VoiceGenderOverride)"><option value="auto">Tự động</option><option value="male">Giọng nam</option><option value="female">Giọng nữ</option><option value="unknown">Dùng giọng dự phòng</option></select>
+            <span class="micro">Ước lượng: {{ segment.voice_gender === 'male' ? 'giọng nam' : segment.voice_gender === 'female' ? 'giọng nữ' : 'chưa xác định' }}<template v-if="segment.voice_gender_confidence !== undefined"> · {{ Math.round(segment.voice_gender_confidence * 100) }}%</template><template v-if="segment.voice_used"> · Giọng đã tạo: {{ segment.voice_used }}</template></span>
+          </label>
           <div v-if="sourceDrafts[segment.id]" class="original form-grid">
             <label>Lời gốc<textarea v-model="sourceDrafts[segment.id]!.text" :disabled="busy" maxlength="10000" rows="3" /></label>
             <div class="source-timing"><label>Bắt đầu (giây)<input v-model.number="sourceDrafts[segment.id]!.start" :disabled="busy" type="number" min="0" step="0.001" /></label><label>Kết thúc (giây)<input v-model.number="sourceDrafts[segment.id]!.end" :disabled="busy" type="number" min="0" step="0.001" /></label></div>

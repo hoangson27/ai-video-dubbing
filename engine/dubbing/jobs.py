@@ -273,6 +273,8 @@ class Jobs:
 
     def recover(self, job):
         """Called only under the engine mutation lock, never during reads."""
+        from .timing import recover_timing
+        recover_timing(job)
         if job.get("status") == "running":
             job.update(status="paused", error="Tác vụ trước đã dừng. Có thể tiếp tục từ kết quả đã lưu.")
             for record in job.get("stages", {}).values():

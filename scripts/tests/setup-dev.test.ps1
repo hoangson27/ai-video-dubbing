@@ -40,6 +40,7 @@ function Invoke-AivdSetupCommand {
     if ($stage -eq 'ai') {
         $request = $InputText | ConvertFrom-Json
         Assert-Setup ($request.settings.dev_mode -and $request.data_dir -eq (Join-Path $fixture '.dev')) 'AI setup must stay inside the requested clone.'
+        Assert-Setup ($request.settings.whisper_model -eq 'large-v3-turbo') 'Full setup must download the default Whisper large-v3-turbo model.'
         $locked = $false
         try { $probe = [IO.File]::Open((Join-Path $fixture '.dev\engine.lock'), 'Open', 'ReadWrite', 'None'); $probe.Dispose() } catch [IO.IOException] { $locked = $true }
         Assert-Setup $locked 'AI installation must hold the engine lease to avoid modifying an in-use venv.'
