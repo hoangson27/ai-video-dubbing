@@ -12,6 +12,7 @@ from .alignment import RATE, frame_count
 from .jobs import digest, fingerprint, read_json
 from .stages import invalidate, write_segments
 from .voice_options import VOICE_OVERRIDES, selected_voice, validate_voice_metadata
+from .presentation import normalize_presentation
 
 
 class ProjectEdits:
@@ -111,6 +112,19 @@ class ProjectEdits:
 
     def update_project(self, job, request):
         from .pipeline import job_options
+        before_presentation = normalize_presentation(job.get("presentation"))
+        presentation = before_presentation
+        if "presentation" in request:
+            supplied = request["presentation"]
+            if not isinstance(supplied, dict):
+                raise ValueError("Cấu hình âm thanh và phụ đề không hợp lệ.")
+            merged = dict(before_presentation, **supplied)
+            for section in ("audio", "subtitles"):
+                if section in supplied:
+                    if not isinstance(supplied[section], dict):
+                        raise ValueError("Cấu hình âm thanh và phụ đề không hợp lệ.")
+                    merged[section] = dict(before_presentation[section], **supplied[section])
+            presentation = normalize_presentation(merged)
         before_options = dict(job["options"])
         before_settings = dict(job.get("settings", {}))
         options = job_options(dict(before_options, **(request.get("options") or {})))
@@ -133,7 +147,8 @@ class ProjectEdits:
         before_voices = {item["id"]: selected_voice(item, before_options) for item in job["segments"]}
         changed_options = {key for key in options if before_options.get(key) != options[key]}
         changed_settings = {key for key in settings if before_settings.get(key, self.settings.get(key)) != settings[key]}
-        job.update(options=options, settings=settings, mode=mode)
+        presentation_changed = presentation != before_presentation
+        job.update(options=options, settings=settings, mode=mode, presentation=presentation)
         for identity, label in changed_overrides.items():
             by_id[identity]["voice_gender_override"] = label
         if "audio_track" in changed_options:
@@ -149,6 +164,8 @@ class ProjectEdits:
             invalidate(job, "align")
         elif changed_settings & {"output_format", "output_dir"}:
             invalidate(job, "mux")
+        elif presentation_changed:
+            invalidate(job, "mux")
         if changed_overrides:
             invalidate(job, "synthesize")
         for item in job["segments"]:
@@ -159,7 +176,7 @@ class ProjectEdits:
         if changed_overrides:
             self.persist_voice_assignments(job)
         self.settings.update(settings)
-        job["status"] = "edited" if changed_options or changed_settings or changed_overrides else "ready"
+        job["status"] = "edited" if changed_options or changed_settings or changed_overrides or presentation_changed else "ready"
 
     @staticmethod
     def find_segment(job, identity):

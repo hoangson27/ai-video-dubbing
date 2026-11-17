@@ -32,7 +32,7 @@ class ProjectTests(unittest.TestCase):
             def retime(self, source, destination, speed):
                 shutil.copyfile(source, destination)
 
-            def mux(self, source, metadata, audio, destination):
+            def mux(self, source, metadata, audio, destination, **kwargs):
                 destination.write_bytes(b"output")
 
         class Translator:

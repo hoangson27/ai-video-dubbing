@@ -6,6 +6,7 @@ import { compileScript, parse } from '@vue/compiler-sfc'
 import ts from 'typescript'
 import * as vue from 'vue'
 import * as workflow from '../src/workflow.ts'
+import * as presentation from '../src/presentation.ts'
 import { processingTime } from '../src/timing.ts'
 
 // Exercise the actual App handlers without mounting a WebView or touching real projects.
@@ -21,11 +22,12 @@ function appState(failure, response = {}) {
     calls.push({ action, ...args })
     if (failure) throw new Error(failure)
     return response
-  } }
+  }, mediaUrl: async (path) => `media:${path}` }
   const module = { exports: {} }
   const imports = (name) => {
     if (name === 'vue') return { ...vue, onMounted() {}, onBeforeUnmount() {} }
     if (name === './workflow') return workflow
+    if (name === './presentation') return presentation
     if (name === './native') return native
     if (name === '@tauri-apps/api/core') return { isTauri: () => false }
     if (name === '@tauri-apps/api/event') return { listen: async () => () => {} }
@@ -51,6 +53,87 @@ function appState(failure, response = {}) {
 }
 
 const settled = () => new Promise(setImmediate)
+
+test('presentation drafts survive project events and switching projects, and block automatic export', async () => {
+  const { app, calls, first, second } = appState()
+  app.showJob(first)
+  assert.equal(app.presentationDraft.value.audio.original_volume, 100)
+  app.presentationDraft.value.audio.original_volume = 80
+  app.storeJob({ ...first, stage: 'align' })
+  assert.equal(app.presentationDraft.value.audio.original_volume, 80)
+  app.showJob({ ...second, presentation: { audio: { original_volume: 40, dubbed_volume: 90 } } })
+  assert.equal(app.presentationDraft.value.audio.original_volume, 40)
+  app.showJob(first)
+  assert.equal(app.presentationDraft.value.audio.original_volume, 80)
+  assert.equal(app.presentationDirty.value, true)
+  app.report.value = { ready: true, checks: [], voices: [], hardware: { gpus: [] } }
+  app.processVideo()
+  app.exportJob()
+  app.runStage('mux')
+  await settled()
+  assert.deepEqual(calls, [])
+})
+
+test('saving presentation persists only its settings and clears its draft without AI readiness', async () => {
+  const updated = {}
+  const { app, calls, first } = appState(undefined, updated)
+  app.showJob(first)
+  app.presentationDraft.value.audio.dubbed_volume = 90
+  Object.assign(updated, first, { presentation: structuredClone(vue.toRaw(app.presentationDraft.value)) })
+  app.savePresentation()
+  await settled()
+  assert.equal(calls.length, 1)
+  assert.equal(calls[0].action, 'update_project')
+  assert.equal(calls[0].presentation.audio.dubbed_volume, 90)
+  assert.equal(calls[0].options, undefined)
+  assert.equal(app.presentationDirty.value, false)
+})
+
+test('presentation preview sends unsaved settings and chosen start and resolves registered media', async () => {
+  const updated = {}
+  const { app, calls, first } = appState(undefined, updated)
+  first.metadata = { duration: 30, width: 1920, height: 1080, fps: 30, audio_tracks: [] }
+  first.stages = { align: { status: 'ready' }, probe: { status: 'ready' } }
+  first.artifacts = { dubbed: 'aligned.wav' }
+  app.showJob(first)
+  app.presentationDraft.value.audio.original_volume = 0
+  app.presentationStart.value = 7
+  Object.assign(updated, first, { artifacts: { ...first.artifacts, presentation_preview: 'preview.mp4' } })
+  app.previewPresentation()
+  await settled()
+  assert.equal(calls[0].action, 'preview_presentation')
+  assert.equal(calls[0].presentation.audio.original_volume, 0)
+  assert.equal(calls[0].start, 7)
+  assert.equal(calls[0].duration, 10)
+  assert.equal(app.presentationMedia.value.url, 'media:preview.mp4')
+  assert.equal(app.presentationDirty.value, true)
+})
+
+test('export remains available with aligned audio when optional AI dependencies are unavailable', async () => {
+  const { app, calls, first } = appState(undefined, new Promise(() => {}))
+  first.stages = { align: { status: 'ready' }, probe: { status: 'ready' } }
+  first.artifacts = { dubbed: 'aligned.wav' }
+  app.showJob(first)
+  app.exportJob()
+  await settled()
+  assert.equal(calls[0]?.action, 'export')
+})
+
+test('changing preview settings clears the previous rendition and invalid starts never render', async () => {
+  const { app, calls, first } = appState()
+  first.metadata = { duration: 30 }
+  first.stages = { align: { status: 'ready' } }
+  first.artifacts = { dubbed: 'aligned.wav' }
+  app.showJob(first)
+  app.presentationMedia.value = { url: 'media:old-preview.mp4' }
+  app.presentationDraft.value.audio.original_volume = 20
+  await vue.nextTick()
+  assert.equal(app.presentationMedia.value, null)
+  app.presentationStart.value = 30
+  app.previewPresentation()
+  await settled()
+  assert.deepEqual(calls, [])
+})
 
 test('starting a new processing request freezes a stale old running timer until a fresh event arrives', async () => {
   for (const method of ['processVideo', 'runStage', 'exportJob']) {

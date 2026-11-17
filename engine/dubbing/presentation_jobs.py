@@ -1,0 +1,45 @@
+"""Short project-owned previews of the exact export presentation."""
+import uuid
+from pathlib import Path
+
+from .jobs import digest, fingerprint
+from .presentation import normalize_presentation, presentation_key, write_subtitles
+
+
+def prepare_presentation_preview(engine, job, request):
+    if not job.get('metadata') or not engine.valid_stage(job, 'align'):
+        raise ValueError('Chạy bước đồng bộ âm thanh trước khi xem thử bản phối.')
+    presentation = normalize_presentation(request.get('presentation', job.get('presentation')))
+    total = job['metadata']['duration']
+    start = request.get('start', 0.0)
+    duration = request.get('duration', 10.0)
+    for value in (start, duration):
+        if isinstance(value, bool) or not isinstance(value, (int, float)):
+            raise ValueError('Khoảng xem thử không hợp lệ.')
+    if not 0 <= start < total or not 0 < duration <= 15:
+        raise ValueError('Chọn mốc trong video và thời lượng xem thử tối đa 15 giây.')
+    duration = min(duration, total - start)
+    source = engine.source_for(job)
+    dubbed = Path(job['artifacts']['dubbed'])
+    key = digest('presentation-preview-v1', job.get('source_sha256', fingerprint(source)), fingerprint(dubbed),
+                 job['options'].get('audio_track'), presentation_key(presentation), start, duration,
+                 [(item['id'], item['start'], item['end'], item.get('translation')) for item in job['segments']])
+    directory = engine.jobs.directory(job['id']) / '06-aligned'
+    output = directory / f'presentation-preview-{key[:24]}.mp4'
+    if not output.is_file():
+        token = uuid.uuid4().hex
+        candidate = directory / f'.presentation-preview-{token}.part.mp4'
+        captions = directory / f'.presentation-preview-{token}.ass'
+        try:
+            write_subtitles(job['segments'], presentation, captions)
+            engine.media.mux(source, job['metadata'], dubbed, candidate, presentation=presentation,
+                             subtitle_path=captions, audio_track=job['options'].get('audio_track'),
+                             start=start, duration=duration, checkpoint=engine.checkpoint,
+                             on_progress=lambda value: engine.progress('preview', value * 100, 'Đang tạo bản xem thử.'))
+            engine.source_for(job)
+            engine.checkpoint()
+            candidate.replace(output)
+        finally:
+            candidate.unlink(missing_ok=True)
+            captions.unlink(missing_ok=True)
+    job['artifacts']['presentation_preview'] = str(output)

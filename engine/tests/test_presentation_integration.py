@@ -1,0 +1,150 @@
+import copy
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+from dubbing.jobs import read_json, write_json
+from dubbing.pipeline import Engine
+from dubbing.pipeline import Cancelled
+
+
+class PresentationIntegrationTests(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        self.root = Path(self.temp.name)
+        source = self.root / 'source.mp4'
+        source.write_bytes(b'unchanged source fixture')
+        self.engine = Engine(self.root / 'data', {}, None, lambda _: None)
+        self.project = self.engine.dispatch({'action': 'create_project', 'source': str(source), 'options': {}})
+
+    def job(self):
+        job = self.engine.jobs.load(self.project['id'])
+        job['metadata'] = {'duration': 20, 'width': 320, 'height': 180, 'video_start': 0,
+                           'audio_tracks': [{'index': 1}], 'video_index': 0, 'fps': 10,
+                           'codec': 'h264', 'video_frames': 200}
+        for stage, record in job['stages'].items():
+            record.update(status='ready', key='old-' + stage)
+        job['output'] = str(Path(self.project['directory']) / '07-output' / 'old.mp4')
+        return job
+
+    def test_new_and_old_project_defaults_are_readonly(self):
+        self.assertEqual(self.project.get('presentation', {}).get('audio'),
+                         {'original_volume': 100, 'dubbed_volume': 100})
+        manifest = Path(self.project['directory']) / 'project.json'
+        raw = read_json(manifest)
+        raw.pop('presentation', None)
+        write_json(manifest, raw)
+        before = manifest.read_bytes()
+        result = self.engine.dispatch({'action': 'get_job', 'job_id': self.project['id']})
+        self.assertEqual(result.get('presentation', {}).get('audio'),
+                         {'original_volume': 100, 'dubbed_volume': 100})
+        self.assertFalse(result['presentation']['subtitles']['enabled'])
+        self.assertEqual(manifest.read_bytes(), before)
+
+    def test_presentation_edit_only_invalidates_mux_and_preserves_other_drafts(self):
+        job = self.job()
+        job['artifacts']['presentation_preview'] = 'old-preview.mp4'
+        stages = copy.deepcopy(job['stages'])
+        self.engine.update_project(job, {'presentation': {'audio': {'original_volume': 80, 'dubbed_volume': 90}}})
+        self.assertEqual(job.get('presentation', {}).get('audio'),
+                         {'original_volume': 80, 'dubbed_volume': 90})
+        self.assertEqual({k:v for k,v in job['stages'].items() if k != 'mux'},
+                         {k:v for k,v in stages.items() if k != 'mux'})
+        self.assertEqual(job['stages']['mux']['status'], 'stale')
+        self.assertIsNone(job['output'])
+        self.assertNotIn('presentation_preview', job['artifacts'])
+        self.engine.update_project(job, {'presentation': {'subtitles': {'enabled': True, 'font_size': 64}}})
+        self.assertEqual(job['presentation']['audio']['original_volume'], 80)
+        self.assertTrue(job['presentation']['subtitles']['enabled'])
+
+    def test_invalid_presentation_is_rejected_before_other_configuration_changes(self):
+        job = self.job()
+        before = copy.deepcopy(job)
+        with self.assertRaises(ValueError):
+            self.engine.update_project(job, {'options': {'speed': 1.1}, 'settings': {'asr_device': 'cpu'},
+                                             'presentation': {'audio': {'original_volume': 101}}})
+        self.assertEqual(job, before)
+
+    def test_mux_cache_depends_on_presentation_but_alignment_does_not(self):
+        job = self.job()
+        before_mux = self.engine.stage_key(job, 'mux')
+        before_align = self.engine.stage_key(job, 'align')
+        job['presentation'] = {'audio': {'original_volume': 80, 'dubbed_volume': 90}}
+        self.assertNotEqual(self.engine.stage_key(job, 'mux'), before_mux)
+        self.assertEqual(self.engine.stage_key(job, 'align'), before_align)
+
+    def test_preview_uses_unsaved_levels_without_changing_saved_settings(self):
+        job = self.job()
+        dubbed = Path(self.project['directory']) / '06-aligned' / 'dubbed.wav'
+        dubbed.write_bytes(b'audio fixture')
+        job['artifacts']['dubbed'] = str(dubbed)
+        job['stages']['align']['key'] = self.engine.stage_key(job, 'align')
+        self.engine.jobs.save(job)
+        calls = []
+        def compose(source, metadata, audio, destination, **kwargs):
+            calls.append(kwargs)
+            Path(destination).write_bytes(b'preview fixture')
+        with patch.object(self.engine.media, 'mux', side_effect=compose):
+            result = self.engine.dispatch({'action': 'preview_presentation', 'job_id': job['id'], 'start': 5,
+                                           'presentation': {'audio': {'original_volume': 80, 'dubbed_volume': 90}}})
+        self.assertEqual(calls[0]['start'], 5)
+        self.assertEqual(calls[0]['duration'], 10)
+        self.assertEqual(calls[0]['presentation']['audio']['original_volume'], 80)
+        self.assertEqual(result['presentation']['audio']['original_volume'], 100)
+        self.assertTrue(Path(result['artifacts']['presentation_preview']).is_file())
+        self.assertNotIn('timing', result)
+
+    def test_mkv_export_preserves_cancellation_instead_of_reporting_failure(self):
+        job = self.job()
+        self.engine.settings['output_format'] = 'mkv'
+        marker = self.root / 'cancel-marker'
+        self.engine.cancel_path = marker
+        def cancel(*args, **kwargs):
+            marker.touch()
+            raise Cancelled('cancel fixture')
+        with patch.object(self.engine.media, 'mux', side_effect=cancel), self.assertRaises(Cancelled):
+            self.engine.publish(job, Path(job['source']), job['metadata'], self.root / 'dubbed.wav', False)
+
+    def test_export_of_valid_aligned_audio_does_not_revisit_ai_stages(self):
+        job = self.job()
+        dubbed = Path(self.project['directory']) / '06-aligned' / 'dubbed.wav'
+        dubbed.write_bytes(b'aligned fixture')
+        job['artifacts']['dubbed'] = str(dubbed)
+        job['stages']['translate'].update(manual=True)
+        translation = Path(self.project['directory']) / '04-translation' / 'translation.json'
+        write_json(translation, {'segments': []})
+        job['artifacts']['translation'] = str(translation)
+        job['stages']['probe']['key'] = self.engine.stage_key(job, 'probe')
+        job['stages']['align']['key'] = self.engine.stage_key(job, 'align')
+        self.engine.job = job
+        def compose(source, metadata, audio, destination, **kwargs):
+            Path(destination).write_bytes(Path(audio).read_bytes())
+        with patch.object(self.engine, 'tts_key', side_effect=AssertionError('Export must reuse aligned audio')), \
+             patch.object(self.engine.media, 'mux', side_effect=compose):
+            self.engine.export(job)
+        self.assertEqual(Path(job['output']).read_bytes(), dubbed.read_bytes())
+
+    def test_cleanup_removes_only_owned_presentation_scratch(self):
+        job = self.job()
+        folder = Path(self.project['directory'])
+        staged = folder / '07-output' / '.presentation-abcd1234'
+        staged.mkdir()
+        (staged / 'output.mp4').write_bytes(b'incomplete')
+        untouched = folder / '07-output' / '.presentation-user-notes'
+        untouched.mkdir()
+        (untouched / 'notes.txt').write_text('keep')
+        captions = folder / '07-output' / f".dub-{job['id']}-{'a' * 32}.ass"
+        captions.write_text('partial captions')
+        preview = folder / '06-aligned' / f".presentation-preview-{'b' * 32}.part.mp4"
+        preview.write_bytes(b'incomplete preview')
+        self.engine.jobs.clean(job)
+        self.assertFalse(staged.exists())
+        self.assertFalse(captions.exists())
+        self.assertFalse(preview.exists())
+        self.assertEqual((untouched / 'notes.txt').read_text(), 'keep')
+
+
+if __name__ == '__main__':
+    unittest.main()

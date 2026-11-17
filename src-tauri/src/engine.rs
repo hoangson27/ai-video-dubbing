@@ -110,7 +110,7 @@ fn handle_request(app: &AppHandle, mut request: Value) -> Result<Value, String> 
     let timeout = match action.as_str() {
         "probe" | "list_jobs" | "get_job" | "edit_segment" | "get_setup_log" | "open_project" | "update_project" | "edit_source_segment" |
         "open_project_folder" | "open_project_output" | "forget_project" | "delete_project" | "clean_project" => Duration::from_secs(90),
-        "check" | "prepare_preview" | "preview_voice" => Duration::from_secs(300),
+        "check" | "prepare_preview" | "preview_voice" | "preview_presentation" => Duration::from_secs(300),
         "run" | "run_stage" | "create_project" | "export" | "regenerate_segment" | "retranslate_segment" | "import_artifact" | "migrate_project" | "relink_source" | "install_dependencies" => Duration::from_secs(12 * 3600),
         _ => return Err("Thao tác Python Engine không hợp lệ.".to_owned()),
     };

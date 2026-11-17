@@ -129,12 +129,20 @@ class Media:
                 video_start, duration, frame_total = span
         width = video.get("width", 0)
         height = video.get("height", 0)
+        rotation = number(video.get('tags', {}).get('rotate'))
+        for entry in video.get('side_data_list', []):
+            if 'rotation' in entry:
+                rotation = number(entry['rotation'])
+                break
+        quarter_turn = round(rotation / 90) % 4
+        display_width, display_height = (height, width) if quarter_turn % 2 else (width, height)
         if duration <= 0 or not width or not height or not video.get("codec_name"):
             raise ValueError("Không đọc được codec, độ phân giải hoặc thời lượng video.")
         audio = sorted((s for s in streams if s["codec_type"] == "audio"),
                        key=lambda s: not s.get("disposition", {}).get("default"))
         return {
             "duration": duration, "width": width, "height": height,
+            "rotation": rotation, "display_width": display_width, "display_height": display_height,
             "fps": frame_total / duration if frame_total else fps,
             "codec": video["codec_name"], "size": path.stat().st_size,
             "video_index": video["index"], "video_start": video_start, "video_frames": frame_total,
@@ -175,7 +183,15 @@ class Media:
             "-crf", "27", "-pix_fmt", "yuv420p", "-c:a", "aac", "-movflags", "+faststart", str(destination),
         ], timeout=240)
 
-    def mux(self, source: Path, original: dict, audio: Path, destination: Path):
+    def mux(self, source: Path, original: dict, audio: Path, destination: Path, *,
+            presentation=None, subtitle_path=None, audio_track=None, start=0.0, duration=None,
+            checkpoint=None, on_progress=None):
+        if presentation is not None:
+            from .presentation_media import render_presentation
+            return render_presentation(self, source, original, audio, destination, presentation,
+                                       subtitle_path=subtitle_path, audio_track=audio_track,
+                                       start=start, duration=duration, checkpoint=checkpoint,
+                                       on_progress=on_progress)
         if destination.resolve() == source.resolve() or destination.exists():
             raise ValueError("Đường dẫn xuất trùng tệp đã tồn tại.")
         args = ["-movflags", "+faststart"] if destination.suffix == ".mp4" else []

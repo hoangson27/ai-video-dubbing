@@ -14,6 +14,8 @@ from .profile import sanitize_dev_settings
 from .stages import StageRunner, invalidate
 from .timing import RunTimer
 from .voice_options import normalized_voice_options
+from .presentation import normalize_presentation
+from .presentation_jobs import prepare_presentation_preview
 
 
 class Cancelled(RuntimeError):
@@ -159,6 +161,7 @@ class Engine(StageRunner, ProjectEdits):
             safe_tree(directory / folder)
             (directory / folder).mkdir(exist_ok=True)
         job["options"] = job_options(job.get("options", {}))
+        job["presentation"] = normalize_presentation(job.get("presentation"))
         job.setdefault("mode", "auto")
         job.setdefault("revision", 0)
         job.setdefault("settings", {})
@@ -245,7 +248,7 @@ class Engine(StageRunner, ProjectEdits):
             self.save_event(job)
             if action == "create_project":
                 return self.jobs.view(job)
-        elif action in {"run", "run_stage", "get_job", "export", "edit_segment", "retranslate_segment", "regenerate_segment", "update_project", "edit_source_segment", "import_artifact", "migrate_project", "relink_source"}:
+        elif action in {"run", "run_stage", "get_job", "export", "edit_segment", "retranslate_segment", "regenerate_segment", "update_project", "edit_source_segment", "import_artifact", "migrate_project", "relink_source", "preview_presentation"}:
             job = self.jobs.load(request.get("job_id"))
         else:
             raise ValueError("Thao tác Python Engine không hợp lệ.")
@@ -256,6 +259,7 @@ class Engine(StageRunner, ProjectEdits):
             self.save_event(migrated)
             return self.jobs.view(migrated)
         timed = action in ("run", "run_stage", "export")
+        previous_status = job.get('status', 'ready')
         with self.working(job, prepare_source=timed, timed=timed):
             if action in ("run", "run_stage"):
                 self.run(job, bool(request.get("verify_packets")), stage=request.get("stage") if action == "run_stage" else None,
@@ -264,6 +268,9 @@ class Engine(StageRunner, ProjectEdits):
                 self.export(job, bool(request.get("verify_packets")))
             elif action == "update_project":
                 self.update_project(job, request)
+            elif action == "preview_presentation":
+                prepare_presentation_preview(self, job, request)
+                job['status'] = previous_status if previous_status != 'running' else 'ready'
             elif action == "edit_source_segment":
                 self.edit_source(job, request)
             elif action == "import_artifact":

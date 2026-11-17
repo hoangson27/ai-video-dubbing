@@ -1,6 +1,6 @@
 # AI Video Dubbing
 
-Ứng dụng Windows x64 để dịch và lồng tiếng video sang tiếng Việt bằng model chạy trên máy. Mỗi video có một thư mục dự án chứa lời gốc, bản dịch, audio từng câu, âm thanh tổng, nhật ký và các bản xuất. Chạy tự động hoặc xem/sửa từng bước. FFmpeg sao chép luồng hình chính bằng `-c:v copy`, ghép AAC tiếng Việt và thử MKV khi cần giữ codec nguồn. Video gốc được giữ nguyên.
+Ứng dụng Windows x64 để dịch và lồng tiếng video sang tiếng Việt bằng model chạy trên máy. Mỗi video có một thư mục dự án chứa lời gốc, bản dịch, audio từng câu, âm thanh tổng, nhật ký và các bản xuất. Chạy tự động hoặc xem/sửa từng bước. FFmpeg trộn âm thanh gốc với lồng tiếng, giữ luồng hình bằng stream copy khi tắt phụ đề, hoặc render H264 khi ghi phụ đề dịch lên hình. Video gốc được giữ nguyên.
 
 ## Cài đặt từ repo trên máy Windows mới
 
@@ -41,6 +41,14 @@ Nếu muốn mở giao diện trước khi tải model:
 Vào **Hệ thống → Thiết lập tự động** để cài thư viện AI/model còn thiếu. Trong **Cài đặt**, có thể chọn Qwen 3B hoặc 7B trước khi bấm Setup; cấu hình mới mặc định 3B. Với Whisper ở chế độ AUTO hoặc GPU, Setup tự tải runtime GPU riêng khi máy có NVIDIA tương thích. Driver NVIDIA vẫn cần có sẵn trên máy; AUTO dùng CPU khi GPU chưa dùng được.
 
 Nhận dạng dùng `faster-whisper` với model mặc định `large-v3-turbo`. Sau cập nhật, mở lại app để áp dụng mặc định mới; cấu hình cũ đang dùng `small` được chuyển sang Turbo một lần. Các dự án đã lưu có cấu hình riêng: chọn **Bàn dựng → Mô hình và thiết bị của dự án → Mô hình nhận dạng**, chọn Turbo rồi **Lưu tùy chọn dự án** nếu muốn nhận dạng lại. Thao tác này đánh dấu nhận dạng và các bước sau cần cập nhật. Turbo dùng CPU INT8 hoặc CUDA INT8/FP16 khi GPU hỗ trợ; model cũ vẫn có thể chọn để so sánh.
+
+### Âm lượng và phụ đề của dự án
+
+Mở một dự án rồi dùng thẻ **Âm lượng và phụ đề** ở Bàn dựng, Dự án hoặc Lời thoại. Hai thanh **Âm thanh gốc** và **Giọng lồng tiếng** độc lập trong khoảng **0–100%**, mặc định đều 100%; ví dụ đặt gốc 80% và lồng tiếng 90%. Mức 0% tắt track đó. Âm thanh gốc gồm toàn bộ tiếng nói, nhạc và tiếng động của track nguồn đang chọn. Âm thanh được trộn ở 48kHz stereo, có giới hạn đỉnh để giảm vỡ tiếng.
+
+Bật **Hiển thị phụ đề tiếng Việt trong video xuất** để chọn font, cỡ chữ, màu, đậm/nghiêng, viền, bóng và vị trí. Phụ đề mặc định tắt. Mỗi bản xuất có thêm file `.srt` và `.ass` cùng tên; `.ass` giữ kiểu chữ đã chọn. Bật phụ đề cần render hình nên xuất chậm hơn trường hợp chỉ trộn âm thanh.
+
+Bấm **Lưu âm lượng và phụ đề** để lưu theo dự án. Sau khi có kết quả bước **Đồng bộ**, chọn giây bắt đầu và bấm **Xem thử 10 giây** để nghe/xem bản phối, kể cả thay đổi chưa lưu. Xem thử dùng cùng bộ trộn và trình ghi phụ đề với bản xuất, có thể hủy. Lưu thay đổi trước khi xuất hoặc chạy tự động. Đổi âm lượng/kiểu phụ đề chỉ cập nhật phần xuất, tái sử dụng âm thanh đã đồng bộ; không nhận dạng, dịch hay tạo giọng lại. Tính năng dùng FFmpeg đã có, không cần tải thêm model.
 
 ### Kiểm tra hoặc chạy lại thiết lập
 

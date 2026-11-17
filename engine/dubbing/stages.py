@@ -9,6 +9,7 @@ from . import providers
 from .alignment import align, frame_count
 from .jobs import STAGES, digest, fingerprint, read_json, write_json
 from .voice_options import selected_voice, validate_voice_metadata
+from .presentation import normalize_presentation, presentation_key, write_subtitles
 
 
 def model_signature(directory, paths):
@@ -25,6 +26,7 @@ def invalidate(job, stage, *, translations=False):
             if not item.get("translation_manual"):
                 item["translation_stale"] = True
     job["output"] = None
+    job.get("artifacts", {}).pop("presentation_preview", None)
     job["revision"] = job.get("revision", 0) + 1
 
 
@@ -83,7 +85,9 @@ class StageRunner:
                           [(item["id"], item.get("translation")) for item in job["segments"]])
         if stage == "align":
             return digest("align-v2", [(item["id"], item["start"], item["end"], item.get("audio_key"), item.get("audio_path")) for item in job["segments"]], job["metadata"]["duration"], self.settings.get("alignment"))
-        return digest("mux-v2", records["align"].get("key"), self.settings.get("output_format", "auto"), job.get("source_sha256", job["fingerprint"]))
+        return digest("mux-v3", records["align"].get("key"), self.settings.get("output_format", "auto"),
+                      job.get("source_sha256", job["fingerprint"]), presentation_key(job.get("presentation")),
+                      options.get("audio_track"))
 
     def valid_stage(self, job, stage):
         record = job["stages"][stage]
@@ -425,10 +429,13 @@ class StageRunner:
         write_json(destination.with_suffix(".json"), {"warnings": warnings, "timeline": [{"id": item["id"], "start": item["start"], "end": item["end"]} for item in job["segments"]]})
 
     def stage_mux(self, job, verify_packets=False, **_):
-        self.progress("mux", 94, "Ghép âm thanh với luồng hình gốc bằng stream copy.")
+        presentation = normalize_presentation(job.get("presentation"))
+        self.progress("mux", 94, "Trộn âm thanh và ghi phụ đề lên video." if presentation['subtitles']['enabled']
+                      else "Trộn âm thanh và ghép với luồng hình gốc.")
         output = self.publish(job, self.source_for(job), job["metadata"], Path(job["artifacts"]["dubbed"]), verify_packets)
         job["output"] = str(output)
         job["exports"].append({"path": str(output), "created": time.time(), "revision": job.get("revision", 0),
+                               "presentation": presentation,
                                "stages": {name: record.get("key") for name, record in job["stages"].items()}})
 
     def publish(self, job, source, metadata, dubbed, verify_packets):
@@ -436,39 +443,63 @@ class StageRunner:
         output_dir = directory / "07-output" if self.jobs.is_project(job) else self.data_dir / "exports"
         output_dir.mkdir(parents=True, exist_ok=True)
         errors = []
+        presentation = normalize_presentation(job.get("presentation"))
         configured = self.settings.get("output_format", "auto")
         suffixes = ("." + configured,) if configured in ("mp4", "mkv") else (".mp4", ".mkv")
         for suffix in suffixes:
             self.checkpoint()
             temporary = output_dir / f".dub-{job['id']}-{uuid.uuid4().hex}{suffix}"
+            captions_ass = temporary.with_suffix('.ass')
+            captions_srt = temporary.with_suffix('.srt')
             job["pending_output"] = str(temporary)
             self.jobs.save(job)
             try:
-                self.media.mux(source, metadata, dubbed, temporary)
-            except RuntimeError as error:
-                temporary.unlink(missing_ok=True)
-                errors.append(f"{suffix[1:].upper()} · {error}")
-                if suffix == ".mp4":
-                    self.log("warning", "Không ghép được MP4 với luồng hình gốc. Đang thử MKV.")
-                continue
-            if verify_packets:
-                self.log("info" if self.media.packet_digest(source) == self.media.packet_digest(temporary) else "warning", "Đã kiểm tra SHA-256 payload video.")
-            self.source_for(job)
-            self.checkpoint()
-            revision = len(job.get("exports", [])) + 1
-            output = output_dir / f"{source.stem[:70]} - VI - v{revision:03}{suffix}"
-            while output.exists():
-                revision += 1
+                write_subtitles(job.get('segments', []), presentation, captions_ass, captions_srt)
+                try:
+                    self.media.mux(source, metadata, dubbed, temporary, presentation=presentation,
+                                   subtitle_path=captions_ass, audio_track=job.get('options', {}).get('audio_track'),
+                                   checkpoint=self.checkpoint,
+                                   on_progress=lambda value: self.progress('mux', 94 + 5 * value, 'Đang xuất video.'))
+                except RuntimeError as error:
+                    self.checkpoint()
+                    errors.append(f"{suffix[1:].upper()} · {error}")
+                    if suffix == ".mp4":
+                        self.log("warning", "Không xuất được MP4 với cấu hình hiện tại. Đang thử MKV.")
+                    continue
+                if verify_packets and not presentation['subtitles']['enabled']:
+                    self.log("info" if self.media.packet_digest(source) == self.media.packet_digest(temporary) else "warning", "Đã kiểm tra SHA-256 payload video.")
+                self.source_for(job)
+                self.checkpoint()
+                revision = len(job.get("exports", [])) + 1
                 output = output_dir / f"{source.stem[:70]} - VI - v{revision:03}{suffix}"
-            temporary.rename(output)
-            job.pop("pending_output", None)
-            return output.resolve()
-        raise RuntimeError("Không thể xuất video bằng stream copy. " + " | ".join(errors))
+                while any(path.exists() for path in (output, output.with_suffix('.ass'), output.with_suffix('.srt'))):
+                    revision += 1
+                    output = output_dir / f"{source.stem[:70]} - VI - v{revision:03}{suffix}"
+                moved = []
+                try:
+                    for candidate, target in ((captions_ass, output.with_suffix('.ass')),
+                                              (captions_srt, output.with_suffix('.srt')), (temporary, output)):
+                        candidate.rename(target)
+                        moved.append(target)
+                except BaseException:
+                    for candidate in moved:
+                        candidate.unlink(missing_ok=True)
+                    raise
+                job['artifacts']['subtitles_ass'] = str(output.with_suffix('.ass').resolve())
+                job['artifacts']['subtitles_srt'] = str(output.with_suffix('.srt').resolve())
+                job.pop("pending_output", None)
+                return output.resolve()
+            finally:
+                temporary.unlink(missing_ok=True)
+                captions_ass.unlink(missing_ok=True)
+                captions_srt.unlink(missing_ok=True)
+        raise RuntimeError("Không thể xuất video. " + " | ".join(errors))
 
     def export(self, job, verify_packets=False):
         if not self.valid_stage(job, "translate"):
             raise ValueError("Bản dịch chưa hợp lệ. Hãy chạy bước dịch trước khi xuất.")
-        for stage in ("synthesize", "align", "mux"):
+        stages = ('mux',) if self.valid_stage(job, 'align') else ('synthesize', 'align', 'mux')
+        for stage in stages:
             self.run_one(job, stage, force=stage == "mux", verify_packets=verify_packets)
         job.update(status="completed", error=None)
         self.save_event(job)

@@ -11,6 +11,8 @@ import uuid
 from contextlib import contextmanager
 from pathlib import Path
 
+from .presentation import normalize_presentation
+
 STAGES = ("probe", "extract", "transcribe", "translate", "synthesize", "align", "mux")
 FOLDERS = ("01-source", "02-audio", "03-transcript", "04-translation", "05-voice", "06-aligned", "07-output", "logs")
 
@@ -209,7 +211,7 @@ class Jobs:
             "status": "ready", "stage": "probe", "mode": "auto", "updated": time.time(),
             "revision": 0, "segments": [], "warnings": [], "output": None, "error": None,
             "metadata": None, "stages": {stage: {"status": "pending"} for stage in STAGES},
-            "artifacts": {}, "exports": [],
+            "artifacts": {}, "exports": [], "presentation": normalize_presentation(),
         }
         self.register(directory, job_id)
         self.save(job)
@@ -293,13 +295,26 @@ class Jobs:
             "03-transcript": r"(?:transcript(?:-edit)?|import)-[0-9a-f]{12}\.(?:json\.part\.json|part\.srt)",
             "04-translation": r"translation-[0-9a-f]{12}\.(?:json\.part\.json|part\.srt)",
             "05-voice": r"take-[0-9a-f]{32}\.(?:raw\.part|part)\.wav",
-            "06-aligned": r"dubbed-[0-9a-f]{12}\.(?:part\.wav|fit\.wav|json\.part\.json)",
-            "07-output": rf"\.dub-{job['id']}-[0-9a-f]{{32}}\.(?:mp4|mkv)",
+            "06-aligned": r"(?:dubbed-[0-9a-f]{12}\.(?:part\.wav|fit\.wav|json\.part\.json)|\.presentation-preview-[0-9a-f]{32}\.(?:ass|part\.mp4))",
+            "07-output": rf"\.dub-{job['id']}-[0-9a-f]{{32}}\.(?:mp4|mkv|ass|srt)",
         }
         for name, pattern in patterns.items():
             folder = directory / name
             safe_tree(folder)
             for path in folder.glob("*"):
+                if name in ('06-aligned', '07-output') and re.fullmatch(r'\.presentation-[a-z0-9_]{8}', path.name) and path.is_dir():
+                    # A forced child termination may leave its private FFmpeg cwd.
+                    # Verify the resolved root and every descendant before recursive removal.
+                    safe_tree(path)
+                    resolved = path.resolve()
+                    if not resolved.is_relative_to(directory.resolve()) or any(item.is_relative_to(resolved) for item in protected):
+                        continue
+                    for child in path.rglob('*'):
+                        safe_tree(child)
+                        if not child.resolve().is_relative_to(resolved):
+                            raise ValueError('Tệp tạm hậu kỳ vượt ra ngoài dự án.')
+                    shutil.rmtree(path)
+                    continue
                 if re.fullmatch(pattern, path.name) and path.resolve() not in protected and path.is_file() and not path.is_symlink():
                     path.unlink(missing_ok=True)
         pending = job.pop("pending_output", None)
@@ -326,6 +341,7 @@ class Jobs:
         public.setdefault("metadata", None)
         public.setdefault("stages", {stage: {"status": "pending"} for stage in STAGES})
         public.setdefault("artifacts", {})
+        public["presentation"] = normalize_presentation(public.get("presentation"))
         public.setdefault("exports", [])
         public["legacy"] = not self.is_project(job)
         public["source_available"] = Path(job["source"]).is_file()
@@ -367,6 +383,7 @@ class Jobs:
         if marker != {"version": 1, "id": job["id"]} or job.get("schema_version") != 1:
             raise ValueError("Không xác minh được manifest và chủ sở hữu dự án.")
         job = self._paths(job, directory, False)
+        job['presentation'] = normalize_presentation(job.get('presentation'))
         # Validate structure before registering a folder supplied from the picker.
         if not isinstance(job.get("segments"), list) or not isinstance(job.get("stages"), dict) or any(name not in job["stages"] for name in STAGES):
             raise ValueError("Cấu trúc manifest dự án không hợp lệ.")

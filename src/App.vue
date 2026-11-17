@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { isTauri } from '@tauri-apps/api/core'
 import { listen } from '@tauri-apps/api/event'
 import type { UnlistenFn } from '@tauri-apps/api/event'
@@ -9,6 +9,9 @@ import ProcessMonitor from './components/ProcessMonitor.vue'
 import SettingsForm from './components/SettingsForm.vue'
 import SystemCheck from './components/SystemCheck.vue'
 import TranscriptEditor from './components/TranscriptEditor.vue'
+import PresentationEditor from './components/PresentationEditor.vue'
+import { presentationChanged, presentationDefaults, presentationPreviewBlock, presentationValidation } from './presentation'
+import type { Presentation } from './presentation'
 import { cancelEngine, engine, mediaUrl, pauseEngine, pickArtifact, pickDirectory, pickVideo } from './native'
 import { applyDependencySettings, defaultSettings, hasDraftChange, mergeProjectUpdate, mergeSetupLog, migrateSettings, processingBlock, projectOptionsChanged, reconcileDrafts, recordSetupError, sourceEditBlock, stageBlock, voiceModeBlock } from './workflow'
 import type { CheckReport, DependencyInstallation, EngineEvent, Job, Metadata, Options, ProjectMode, Segment, Settings, SourceDraft, StageId, VoiceGenderOverride } from './workflow'
@@ -21,7 +24,7 @@ const pages = [
   { id: 'settings', label: 'Cài đặt', icon: 'gear', title: 'Cài đặt', description: 'Chọn công cụ, mô hình và thư mục lưu video.' },
 ] as const
 type Page = (typeof pages)[number]['id']
-type Activity = 'check' | 'install' | 'select' | 'probe' | 'proxy' | 'voice' | 'run' | 'jobs' | 'edit' | 'export' | 'directory' | 'audio' | 'project'
+type Activity = 'check' | 'install' | 'select' | 'probe' | 'proxy' | 'voice' | 'run' | 'jobs' | 'edit' | 'export' | 'directory' | 'audio' | 'project' | 'presentation'
 
 const languages = [
   ['auto', 'Tự động nhận diện'], ['zh', 'Tiếng Trung'], ['en', 'Tiếng Anh'],
@@ -76,6 +79,14 @@ const drafts = ref<Record<string, string>>({})
 const pendingByJob = new Map<string, Record<string, string>>()
 const sourceDrafts = ref<Record<string, SourceDraft>>({})
 const pendingSourceByJob = new Map<string, Record<string, SourceDraft>>()
+const presentationDraft = ref<Presentation>(presentationDefaults())
+const pendingPresentationByJob = new Map<string, Presentation>()
+const presentationStart = ref(0)
+const presentationMedia = ref<{ url: string } | null>(null)
+watch([presentationDraft, presentationStart], () => { presentationMedia.value = null }, { deep: true })
+const presentationDirty = computed(() => !!currentJob.value && presentationChanged(presentationDraft.value, currentJob.value.presentation))
+const previewPresentationBlock = computed(() => presentationPreviewBlock(currentJob.value, presentationStart.value))
+const exportReady = computed(() => ready.value || !!(currentJob.value?.artifacts?.dubbed && currentJob.value.stages?.align?.status === 'ready' && currentJob.value.stages?.probe?.status === 'ready'))
 const editorDirty = computed(() => currentJob.value?.segments.some((segment) => hasDraftChange(drafts.value[segment.id], segment.translation)) ?? false)
 const sourceDirty = computed(() => currentJob.value?.segments.some((segment) => {
   const draft = sourceDrafts.value[segment.id]
@@ -270,6 +281,8 @@ function previewVoice(voice = options.value.voice) {
 }
 
 function rememberDrafts(job: Job) {
+  if (presentationChanged(presentationDraft.value, job.presentation)) pendingPresentationByJob.set(job.id, presentationDefaults(presentationDraft.value))
+  else pendingPresentationByJob.delete(job.id)
   const changed = job.segments.filter((segment) => hasDraftChange(drafts.value[segment.id], segment.translation))
   if (changed.length) {
     pendingByJob.set(job.id, Object.fromEntries(changed.map((segment) => [segment.id, drafts.value[segment.id]!])))
@@ -284,8 +297,14 @@ function rememberDrafts(job: Job) {
 
 function storeJob(job: Job) {
   const old = currentJob.value
+  const keepPresentation = old?.id === job.id && presentationChanged(presentationDraft.value, old.presentation)
   if (old && old.id !== job.id) rememberDrafts(old)
   if (old?.id === job.id) job = mergeProjectUpdate(old, job)
+  if (old?.id !== job.id) {
+    presentationDraft.value = presentationDefaults(pendingPresentationByJob.get(job.id) ?? job.presentation)
+    presentationStart.value = 0
+    presentationMedia.value = null
+  } else if (!keepPresentation) presentationDraft.value = presentationDefaults(job.presentation)
   const existing = old?.id === job.id ? drafts.value : pendingByJob.get(job.id)
   drafts.value = reconcileDrafts(old?.id === job.id ? old.segments : [], job.segments, existing ?? {})
   const savedSource = old?.id === job.id ? sourceDrafts.value : pendingSourceByJob.get(job.id)
@@ -336,7 +355,7 @@ function freezePreviousTiming(job: Job) {
 
 function processVideo(_retry = false) {
   const saved = currentJob.value
-  if (!ready.value || !saved || editorDirty.value || sourceDirty.value || projectDirty.value) return
+  if (!ready.value || !saved || editorDirty.value || sourceDirty.value || projectDirty.value || presentationDirty.value) return
   const voiceBlock = saved.stages?.synthesize?.status === 'ready' ? '' : voiceModeBlock(report.value, saved.options)
   if (voiceBlock) { hint.value = voiceBlock; return }
   if (mode.value === 'manual') { navigate('processing'); runStage(selectedStage.value); return }
@@ -378,7 +397,7 @@ function processVideo(_retry = false) {
 }
 
 async function cancel() {
-  if (!canCancel.value || cancelling.value || (activity.value !== 'run' && activity.value !== 'export')) return
+  if (!canCancel.value || cancelling.value || (activity.value !== 'run' && activity.value !== 'export' && activity.value !== 'presentation')) return
   cancelling.value = true
   try {
     await cancelEngine()
@@ -402,7 +421,7 @@ async function pause() {
 
 function runStage(id: StageId, force = false) {
   const job = currentJob.value
-  if (!job || !ready.value || editorDirty.value || sourceDirty.value || projectDirty.value) return
+  if (!job || !(id === 'mux' ? exportReady.value : ready.value) || editorDirty.value || sourceDirty.value || projectDirty.value || presentationDirty.value) return
   const voiceBlock = id === 'synthesize' ? voiceModeBlock(report.value, job.options) : ''
   if (voiceBlock) { hint.value = voiceBlock; return }
   const blocked = stageBlock(job, id, force)
@@ -455,6 +474,46 @@ function updateProject(nextMode?: ProjectMode) {
       options.value = { ...updated.options }
       projectSettings.value = { ...settings.value, ...updated.settings }
       hint.value = 'Đã lưu tùy chọn. Các bước bị ảnh hưởng được đánh dấu cần cập nhật.'
+    }
+  })
+}
+
+function savePresentation() {
+  const job = currentJob.value
+  if (!job || !presentationDirty.value) return
+  const blocked = presentationValidation(presentationDraft.value)
+  if (blocked) { error.value = blocked; return }
+  const presentation = presentationDefaults(presentationDraft.value)
+  void perform('project', async () => {
+    const updated = await engine(settings.value, 'update_project', { job_id: job.id, presentation })
+    storeJob(updated)
+    presentationDraft.value = presentationDefaults(updated.presentation)
+    pendingPresentationByJob.delete(job.id)
+    presentationMedia.value = null
+    hint.value = 'Đã lưu âm lượng và phụ đề của dự án.'
+  })
+}
+
+function previewPresentation() {
+  const job = currentJob.value
+  if (!job) return
+  const blocked = presentationValidation(presentationDraft.value) || previewPresentationBlock.value
+  if (blocked) { hint.value = blocked; return }
+  const presentation = presentationDefaults(presentationDraft.value)
+  const start = presentationStart.value
+  void perform('presentation', async () => {
+    presentationMedia.value = null
+    canCancel.value = true
+    cancelling.value = false
+    try {
+      const updated = await engine(settings.value, 'preview_presentation', { job_id: job.id, presentation, start, duration: 10 })
+      storeJob(updated)
+      const path = updated.artifacts?.presentation_preview
+      if (!path) throw new Error('Chưa tạo được bản xem thử. Hãy thử lại.')
+      presentationMedia.value = { url: await mediaUrl(path) }
+    } finally {
+      canCancel.value = false
+      cancelling.value = false
     }
   })
 }
@@ -513,6 +572,7 @@ function manageProject(action: ProjectAction, confirmed = false, target: Job | n
       if (action === 'delete_project') {
         pendingByJob.delete(job.id)
         pendingSourceByJob.delete(job.id)
+        pendingPresentationByJob.delete(job.id)
       } else if (currentJob.value?.id === job.id) rememberDrafts(job)
       if (currentJob.value?.id === job.id) {
         currentJob.value = null
@@ -525,6 +585,8 @@ function manageProject(action: ProjectAction, confirmed = false, target: Job | n
         voiceUrl.value = ''
         drafts.value = {}
         sourceDrafts.value = {}
+        presentationDraft.value = presentationDefaults()
+        presentationMedia.value = null
       }
       hint.value = action === 'delete_project' ? `Đã đưa “${job.title || basename(job.source)}” vào Thùng rác.` : 'Đã gỡ dự án khỏi danh sách. Thư mục vẫn được giữ.'
     } else if (action === 'clean_project') hint.value = 'Đã dọn tệp tạm của dự án.'
@@ -617,7 +679,7 @@ async function previewSegment(segment: Segment) {
 
 function exportJob() {
   const job = currentJob.value
-  if (!job || !ready.value || editorDirty.value || sourceDirty.value || projectDirty.value) return
+  if (!job || !exportReady.value || editorDirty.value || sourceDirty.value || projectDirty.value || presentationDirty.value) return
   void perform('export', async () => {
     freezePreviousTiming(job)
     progress.value = 0
@@ -764,6 +826,12 @@ onBeforeUnmount(() => {
         <button class="plain-icon" type="button" aria-label="Đóng thông báo" @click="error = ''; hint = ''"><StudioIcon name="close" :size="17" /></button>
       </div>
 
+      <PresentationEditor v-if="currentJob && (tab === 'home' || tab === 'processing' || tab === 'editor')"
+        v-model="presentationDraft" v-model:start="presentationStart" :busy="busy" :dirty="presentationDirty"
+        :preview-block="previewPresentationBlock" :duration="currentJob.metadata?.duration || 0" :media="presentationMedia"
+        :rendering="activity === 'presentation'" :cancelling="cancelling" @save="savePresentation" @preview="previewPresentation" @cancel="cancel"
+        @media-error="error = 'Không phát được bản xem thử.'" />
+
       <template v-if="tab === 'home'">
         <div class="source-project-bar form-grid">
           <label class="checkbox-field"><input v-model="copySource" type="checkbox" :disabled="busy" /><span>Sao chép video gốc vào dự án khi chọn video<span class="micro">Bỏ chọn để tham chiếu tệp gốc và tiết kiệm dung lượng.</span></span></label>
@@ -841,7 +909,7 @@ onBeforeUnmount(() => {
             </fieldset>
             <div class="launch">
               <button v-if="currentJob && projectDirty" class="btn" type="button" :disabled="busy" @click="updateProject()"><StudioIcon name="check" :size="17" /> Lưu tùy chọn dự án</button>
-              <button class="btn primary" type="button" :disabled="busy || !!startBlock || !currentJob || projectDirty || editorDirty || sourceDirty" @click="processVideo()">
+              <button class="btn primary" type="button" :disabled="busy || !!startBlock || !currentJob || projectDirty || editorDirty || sourceDirty || presentationDirty" @click="processVideo()">
                 <StudioIcon name="play" :size="18" /> {{ mode === 'manual' ? 'Chạy bước đã chọn' : 'Chạy tự động' }}
               </button>
               <p class="micro">{{ projectDirty ? 'Lưu tùy chọn trước khi xử lý.' : startBlock || 'Xem các bước để chọn chế độ từng bước hoặc dừng sau một kết quả.' }}</p>
@@ -856,14 +924,14 @@ onBeforeUnmount(() => {
       <ProcessMonitor v-else-if="tab === 'processing'" :job="currentJob" :jobs="jobs" :filename="basename(processingSource)"
         :progress="progress" :stage="stage" :message="processMessage" :logs="logs" :active="activity === 'run' || activity === 'export'"
         :busy="busy" :cancelling="cancelling" :can-cancel="canCancel" :ready="ready" @cancel="cancel" @retry="processVideo(true)"
-        :pausing="pausing" :selected-stage="selectedStage" :mode="mode" :stop-after="stopAfter" :dirty="editorDirty || sourceDirty || projectDirty" :media="resultMedia"
+        :pausing="pausing" :selected-stage="selectedStage" :mode="mode" :stop-after="stopAfter" :dirty="editorDirty || sourceDirty || projectDirty || presentationDirty" :media="resultMedia"
         @open="openJob" @editor="navigate('editor')" @home="navigate('home')" @refresh="refreshHistory" @pause="pause"
         @select-stage="selectStage" @run-stage="runStage" @mode="updateProject" @stop-after="stopAfter = $event"
         @import-artifact="importArtifact" @preview="previewArtifact" @manage="manageProject" @delete-project="manageProject('delete_project', false, $event)" @migrate="migrateProject" @duplicate="duplicateProject"
         @open-project="openProject" @relink="relinkSource"
         @media-error="error = 'Không phát được tệp kết quả. Kiểm tra tệp trong thư mục dự án.'" />
 
-      <TranscriptEditor v-else-if="tab === 'editor'" v-model:drafts="drafts" v-model:source-drafts="sourceDrafts" :job="currentJob" :busy="busy" :ready="ready" :dirty="editorDirty || sourceDirty || projectDirty"
+      <TranscriptEditor v-else-if="tab === 'editor'" v-model:drafts="drafts" v-model:source-drafts="sourceDrafts" :job="currentJob" :busy="busy" :ready="ready" :export-ready="exportReady" :dirty="editorDirty || sourceDirty || projectDirty || presentationDirty"
         :processing="activity === 'run' || activity === 'export'"
         :audio="segmentAudio" @save="editSegment('save', $event)" @translate="editSegment('translate', $event)"
         @regenerate="editSegment('regenerate', $event)" @preview="previewSegment" @export="exportJob"
@@ -877,6 +945,7 @@ onBeforeUnmount(() => {
       <SystemCheck v-else :report="report" :busy="busy" :checking="activity === 'check'" :installation="installation"
         :whisper-model="settings.whisper_model" :ollama-model="settings.ollama_model" :asr-device="settings.asr_device || settings.hardware_mode" @check="checkSystem()"
         @install="installDependencies" @cancel="cancelInstallation" @settings="navigate('settings')" @home="navigate('home')" />
+
     </main>
     <div v-if="deleteConfirm" class="dialog-backdrop" @keydown.esc="deleteConfirm = null">
       <section class="panel project-dialog" role="alertdialog" aria-modal="true" aria-labelledby="delete-heading" aria-describedby="delete-description">

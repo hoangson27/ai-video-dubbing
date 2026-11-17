@@ -1,3 +1,5 @@
+import type { Presentation } from './presentation'
+
 export interface Settings {
   python_path: string
   ffmpeg_path: string
@@ -81,6 +83,7 @@ export interface Job {
   segments: Segment[]
   warnings: string[]
   options: Options
+  presentation?: Presentation
   logs?: string[]
   directory?: string
   title?: string

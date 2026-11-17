@@ -1,0 +1,13 @@
+# Project audio levels and translated subtitle styling
+
+User-approved scope: original audio and dubbed audio each have an independent 0–100% level, initially 100%. Save levels per project, audition against video, and apply when exporting. Keep translated subtitle typography controls. Burned-pixel text removal and source separation are excluded.
+
+Use existing FFmpeg without new AI packages. Read original audio directly from the selected source stream at export quality; retain the existing 16 kHz ASR artifact for recognition. Mix with the aligned dubbed WAV, preserve video-relative time zero, keep stereo, and limit peaks without automatic gain normalization. A 0% level means silence for that input.
+
+Persist a validated top-level `presentation` object independently of translation `options.style`. Defaults apply to old and new projects without rewriting during reads. Audio: `original_volume=100`, `dubbed_volume=100`. Subtitles: `enabled=false`, `font_family=Arial`, `font_size=48`, `color=#FFFFFF`, `outline_color=#000000`, `outline=2`, `shadow=1`, `bold=false`, `italic=false`, `position=bottom`, `margin_v=48`. Font size/margins use an ASS1920×1080 design coordinate system and scale with video size. Allow Arial, Segoe UI, Tahoma, Times New Roman; bound all numeric settings and colors, reject unknown keys and invalid values.
+
+Keep the original seven processing stages. A presentation edit invalidates only mux/export and any prior presentation preview. Synthesize and align keys remain independent. Include normalized presentation in the mux key. Keep stream copy when subtitles are disabled, render H264 with libass when enabled. Generate styled ASS and plain SRT sidecars per versioned export. Filtering has its own validation; packet equality remains applicable only to stream-copy exports.
+
+Add a dedicated project presentation panel with both percentage controls, subtitle styling, an explicit save button, a start-time input and a 10-second preview button/player. Preview accepts unsaved presentation settings and uses the same audio/ASS renderer as export. Preview never regenerates ASR/translation/TTS; it requires a valid aligned voice artifact. Save preview artifacts under the project and register them through existing native media permission handling. Exports are blocked while presentation has unsaved edits. Rendering supports cancellation.
+
+Approaches considered: reuse FFmpeg mixing/ASS (chosen, existing dependency and consistent preview/export); browser-only effects (cannot persist into exported video); AI separation/removal (removed by user). The user explicitly authorized implementation after approving this scope; no additional approval gate is needed.

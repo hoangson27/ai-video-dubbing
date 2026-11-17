@@ -9,6 +9,7 @@ const props = defineProps<{
   job: Job | null
   busy: boolean
   ready: boolean
+  exportReady?: boolean
   dirty: boolean
   audio: { id: string; url: string } | null
   pausing: boolean
@@ -65,7 +66,7 @@ defineEmits<{
         <p v-if="dirty" class="micro warn-text">Lưu các đoạn và tùy chọn đã sửa trước khi xuất lại.</p>
         <p v-else class="micro">Sửa lời gốc, mốc thời gian và bản dịch trước khi tạo giọng.</p>
       </div>
-      <button class="btn primary" :disabled="busy || !ready || dirty" @click="$emit('export')">
+      <button class="btn primary" :disabled="busy || !(exportReady ?? ready) || dirty" @click="$emit('export')">
         <StudioIcon name="download" :size="18" /> {{ job.output ? 'Xuất lại video' : 'Xuất video' }}
       </button>
       <p v-if="job.output" class="output-path"><StudioIcon name="check" :size="17" /> <span>{{ job.output }}</span></p>

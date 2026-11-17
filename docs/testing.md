@@ -1,5 +1,17 @@
 # Kiểm thử AI Video Dubbing
 
+## Âm lượng gốc/lồng tiếng và kiểu phụ đề — 17/11/2026
+
+Phạm vi đã triển khai theo chỉnh sửa của người dùng: hai mức âm lượng độc lập 0–100%, mặc định100/100, cấu hình phụ đề dịch và xem thử/xuất. Không thêm tách nguồn âm thanh hoặc xóa chữ trong pixels. `presentation` lưu ở cấp dự án, tách khỏi phong cách dịch. Dự án cũ nhận mặc định qua view mà không ghi khi đọc; sửa cấu hình chỉ làm mux stale. Bản xuất lưu snapshot presentation, sidecarASS/SRT theo phiên bản, và tái sử dụng aligned WAV ngay cả khi môi trường AI chưa sẵn sàng.
+
+Mixer đọc âm thanh trực tiếp từ video nguồn, giữ stereo và mốc video zero, không dùng ASR mono16k. Kiểm thử FFmpeg thật xác nhận biên độ80%/90%, tắt từng/both track, limiter không tự tăng gain, nguồn thiếu/đến sớm/đến trễ audio và chọn đúng stream. Không bật sub thì giữ packet hình; bật sub dùng libass/H264. Preview có seek đầu vào với pre-roll2giây, giữ đúng thời điểm phụ đề và audio ở mốc bất kỳ. Hai regression review về video90độ và previewVFR đã được sửa; metadata dự án cũ thiếu kích thước hiển thị được probe bổ sung cục bộ khi render.
+
+Kiểm thử toàn luồng dùng video tự tạo12giây trong `.verification/presentation-live`: lưu80%/90%, xuất bản stream copy rồi bản có phụ đề tiếng Việt bằng SegoeUI, kiểm tra pixels chữ, xuất ASS/SRT, xem thử từ8,2giây bằng thay đổi chưa lưu50%/60%, mở lại dự án vẫn giữ80%/90%. SHA256 video nguồn và aligned WAV không đổi; không gọi model AI. Kiểm thử hủyMKV, dọn scratch thuộc sở hữu và cache chỉ phụ thuộc hậu kỳ đã đạt. Bộ191 bài Python,49 UI và21 native cùng frontend build được kiểm tra trong lượt hoàn thiện; các bằng chứng cuối ở các file bên dưới.
+
+Bộ Python cuối: **191 bài — 187 đạt, 4 bỏ qua** (hai live tùy chọn và hai bài cần quyền symlink). **49 UI**, **21 native** và production frontend build đạt. Kiểm tra trực quan desktop/mobile chưa thực hiện được: Computer Use dừng vì không xác minh được URL trình duyệt để áp dụng chính sách; không ghi nhận visual pass. Harness dùng dữ liệu giả nằm trong `.verification/presentation-ui`, server riêng đã dừng.
+
+Bằng chứng: `.verification/presentation-integration-red.log`, `presentation-integration-final.log`, `presentation-python-final.log`, `presentation-native-tests.log`, `presentation-ui-final.log`, `presentation-build-final.log`, `presentation-live-smoke.log`, `presentation-live/result.json`. Dữ liệu thử, video và log bị Git ignore.
+
 ## Runtime GPU riêng cho Whisper — 17/11/2026
 
 Thiết lập tự động chuẩn bị CUDA/cuBLAS/NVRTC/cuDNN trong `.dev/runtime/whisper-cuda` khi nhận dạng chọn AUTO/GPU và phát hiện NVIDIA tương thích. CPU bỏ qua runtime này. ASR GPU không kéo theo cài PyTorch CUDA cho TTS; lựa chọn thiết bị của từng bước vẫn độc lập. Kiểm tra hệ thống có dòng tùy chọn `Whisper GPU runtime` và nút chuẩn bị GPU khi các thành phần bắt buộc đã đủ. AUTO có thể dùng CPU nếu thiếu runtime, còn yêu cầu GPU báo lỗi rõ ràng.

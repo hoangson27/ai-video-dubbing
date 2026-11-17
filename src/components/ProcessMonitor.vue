@@ -23,6 +23,7 @@ const selected = computed(() => stages.find((item) => item.id === props.selected
 const record = computed(() => props.job?.stages?.[props.selectedStage])
 const block = computed(() => stageBlock(props.job, props.selectedStage))
 const forceBlock = computed(() => stageBlock(props.job, props.selectedStage, true))
+const stageReady = computed(() => props.ready || (props.selectedStage === 'mux' && !!props.job?.artifacts?.dubbed && props.job.stages?.align?.status === 'ready' && props.job.stages?.probe?.status === 'ready'))
 const artifact = computed(() => {
   const key = ({ extract: 'source_audio', transcribe: 'transcript', translate: 'translation', align: 'dubbed' } as Record<string, string>)[props.selectedStage]
   return key ? props.job?.artifacts?.[key] : undefined
@@ -140,8 +141,8 @@ const date = (value: string | number) => {
           <p v-else-if="block && !active" class="micro">{{ block }}</p>
           <div class="panel-actions stage-actions">
             <button v-if="importStage" class="btn small" :disabled="busy || dirty || job.legacy" @click="$emit('importArtifact', importStage)"><StudioIcon name="folder" :size="16" /> Nhập {{ selectedStage === 'extract' ? 'WAV' : 'JSON / SRT' }}</button>
-            <button class="btn" :title="forceBlock" :disabled="busy || !ready || !!forceBlock || dirty || job.legacy" @click="$emit('runStage', selectedStage, true)"><StudioIcon name="refresh" :size="16" /> Chạy lại bước</button>
-            <button class="btn primary" :disabled="busy || !ready || !!block || dirty || job.legacy" @click="$emit('runStage', selectedStage)"><StudioIcon name="play" :size="16" /> Chạy bước này</button>
+            <button class="btn" :title="forceBlock" :disabled="busy || !stageReady || !!forceBlock || dirty || job.legacy" @click="$emit('runStage', selectedStage, true)"><StudioIcon name="refresh" :size="16" /> Chạy lại bước</button>
+            <button class="btn primary" :disabled="busy || !stageReady || !!block || dirty || job.legacy" @click="$emit('runStage', selectedStage)"><StudioIcon name="play" :size="16" /> Chạy bước này</button>
           </div>
         </section>
         <p v-if="job.error && !active" class="notice error"><StudioIcon name="alert" :size="18" /> {{ job.error }}</p>
