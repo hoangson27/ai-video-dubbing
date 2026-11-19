@@ -197,7 +197,7 @@ class ProjectEdits:
             speech = providers.VieNeuSpeech(self.settings, self.data_dir, self.log)
             output = self.jobs.directory(job["id"]) / "05-voice" / f"take-{uuid.uuid4().hex}.wav"
             voice = selected_voice(item, job["options"])
-            self.speech_file(speech, item["translation"], dict(job["options"], voice=voice), signature, output)
+            self.speech_file(speech, item["translation"], dict(job["options"], voice=voice), signature, output, segment=item)
             item.update(audio_path=str(output), audio_key=self.segment_audio_key(item, job["options"], signature), audio_manual=False, warning=None, voice_used=voice)
             invalidate(job, "align")
             if self.voices_valid(job):
@@ -210,15 +210,20 @@ class ProjectEdits:
                 text = request.get("text", "")
             if not isinstance(text, str) or not text.strip() or len(text) > 2000:
                 raise ValueError("Bản dịch phải có từ 1 đến 2.000 ký tự.")
+            if not providers.valid_translation(item['text'], text):
+                raise ValueError(f"Bản dịch đoạn {item['id']} cần có chữ hoặc số để tạo giọng; hãy chỉnh sửa hoặc dịch lại.")
             item.update(translation=text.strip(), translation_stale=False, translation_needs_review=False,
                         translation_manual=action == "edit_segment", audio_path=None, audio_key=None, audio_manual=False, warning=None)
             item.setdefault("edits", []).append({"kind": action, "created": time.time(), "revision": job.get("revision", 0) + 1})
             invalidate(job, "synthesize")
             self.persist_translation(job)
-            if all(segment.get("translation") and not segment.get("translation_stale") for segment in job["segments"]):
+            if all(providers.valid_translation(segment['text'], segment.get('translation'))
+                   and not segment.get("translation_stale") for segment in job["segments"]):
                 job["translation_identity"] = self.effective_translation_identity(job)
                 job["translation_key"] = self.stage_key(job, "translate")
                 job["stages"]["translate"].update(status="ready", key=job["translation_key"])
+            else:
+                job['stages']['translate']['status'] = 'stale'
         job["status"] = "edited"
         self.save_event(job)
         self.boundary()
@@ -281,6 +286,8 @@ class ProjectEdits:
                     text = row.get("translation", row.get("text"))
                     if identity in updates or not isinstance(text, str) or not text.strip() or len(text) > 2000:
                         raise ValueError("ID hoặc nội dung bản dịch không hợp lệ.")
+                    if not providers.valid_translation(item['text'], text):
+                        raise ValueError(f"Bản dịch đoạn {identity} cần có chữ hoặc số để tạo giọng.")
                     if path.suffix.lower() == ".srt" and (abs(row["start"] - item["start"]) > .05 or abs(row["end"] - item["end"]) > .05):
                         raise ValueError("Mốc thời gian bản dịch SRT không khớp transcript.")
                     updates[identity] = text.strip()
@@ -292,7 +299,8 @@ class ProjectEdits:
                 self.persist_translation(job)
         ready = True
         if stage == "translate":
-            ready = all(item.get("translation") and not item.get("translation_stale") for item in job["segments"])
+            ready = all(providers.valid_translation(item['text'], item.get('translation'))
+                        and not item.get("translation_stale") for item in job["segments"])
         if stage == "synthesize":
             ready = self.voices_valid(job)
         job["stages"][stage].update(status="ready" if ready else "stale", manual=stage in ("extract", "transcribe"), key=self.stage_key(job, stage))

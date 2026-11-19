@@ -1,5 +1,19 @@
 # Kiểm thử AI Video Dubbing
 
+## Khôi phục TTS khi bản dịch chỉ có dấu câu — 19/11/2026
+
+Nguyên nhân đã tái hiện bằng thư viện VieNeu3.8.3 cài trong project: `normalize_to_chunks_v3_with_gaps('«')` trả về không có chunk, và `infer` trả waveform rỗng. Dự án2696 đoạn dừng ở1125 sau khi lưu1124 WAV; bản dịch1125 chỉ là `«`. Hai bản dịch tự động khác408=`...`,2496=`!` cũng không có lời đọc dù nguồn có chữ. Cảnh báo thiếu weightsPyTorch/GPU chỉ dẫn tới AUTO chọn ONNX/CPU, không phải nguyên nhân waveform rỗng.
+
+Bộ dịch và checkpoint giờ kiểm tra có chữ/số khi nguồn có lời; chỉ retry các ID tự động lỗi, tái sử dụng các ID hợp lệ, không đổi prompt/model identity. Bản sửa tay không hợp lệ được báo đúng ID để chỉnh lại. Cặp nguồn/bản dịch thực sự không có lời được tạo WAV im lặng đúng thời lượng, hỗ trợ cả batch và tạo lại một câu; không dùng im lặng để che lỗi waveform của câu có lời. Lỗi synth/retime có số đoạn, thời gian, giọng và tốc độ; waveform không hợp lệ có shape/size/nonfinite. Các exception hủy/tạm dừng được giữ nguyên.
+
+Review bổ sung các regression giữ recording nhập tay khi sửa bản dịch lỗi, đánh dấu recording cũ cần tạo lại khi nội dung hợp lệ đổi, và thống nhất trạng thái ready của edit/import. Các case retry, Unicode/số, âm thanh không hữu hạn, cache, waveform im lặng, batch và regeneration có kiểm thử. Không cài lại dependency hay tải thêm model.
+
+Đã sao lưu manifest và artifact dịch trước khi sửa vào `.verification/tts-repair-2026-11-19`. Tác vụ dùng engine.lock và daemonOllama127.0.0.1:11435 có executable trong `.dev/tools/ollama`; không dừng/khởi động daemon khác. Chỉ408/1125/2496 được dịch lại rồi rà sửa thành tiếng Việt qua edit_segment. Giữ2693 bản dịch khác, toàn bộ1124 fileWAV cũ và1123 liên kết audio không bị ảnh hưởng;408 cần tạo lại theo bản dịch mới. Ba câu sửa đã tạo WAV48kHz thật bằng ONNX/CPU, có dữ liệu âm thanh khác0. Không chạy lại toàn bộ video.
+
+Một giới hạn phát hiện khi rà dữ liệu: một số câu khác vẫn giữ tiếng Pháp hoặc phân bổ nội dung lệch giữa các đoạn. Kiểm tra chữ/số chỉ bảo đảm cấu trúc và khả năng tạo giọng, không xác nhận chất lượng dịch; cần đánh giá chất lượng riêng trước khi coi video hoàn chỉnh là bản dịch đã nghiệm thu.
+
+Kiểm thử cuối: **205 bài Python — 201 đạt, 4 bỏ qua**; **49/49 UI** đạt. Bằng chứng: `.verification/tts-normalization-diagnosis.log`, `tts-translation-red.log`, `tts-waveform-red.log`, `tts-resume-red-root.log`, `tts-review-red.log`, `tts-manual-audio-red.log`, `tts-focused-green.log`, `tts-python-final-stable.log`, `tts-ui-final.log`, `tts-repair-live-reviewed.log`, `tts-repair-2026-11-19/result.json`. Dữ liệu dự án và bản sao nằm trong thư mục bị Git ignore. Review cuối đã chấp thuận thay đổi.
+
 ## Âm lượng gốc/lồng tiếng và kiểu phụ đề — 17/11/2026
 
 Phạm vi đã triển khai theo chỉnh sửa của người dùng: hai mức âm lượng độc lập 0–100%, mặc định100/100, cấu hình phụ đề dịch và xem thử/xuất. Không thêm tách nguồn âm thanh hoặc xóa chữ trong pixels. `presentation` lưu ở cấp dự án, tách khỏi phong cách dịch. Dự án cũ nhận mặc định qua view mà không ghi khi đọc; sửa cấu hình chỉ làm mux stale. Bản xuất lưu snapshot presentation, sidecarASS/SRT theo phiên bản, và tái sử dụng aligned WAV ngay cả khi môi trường AI chưa sẵn sàng.

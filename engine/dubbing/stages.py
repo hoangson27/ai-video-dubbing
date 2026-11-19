@@ -6,7 +6,7 @@ import wave
 from pathlib import Path
 
 from . import providers
-from .alignment import align, frame_count
+from .alignment import RATE, align, frame_count, write_silence
 from .jobs import STAGES, digest, fingerprint, read_json, write_json
 from .voice_options import selected_voice, validate_voice_metadata
 from .presentation import normalize_presentation, presentation_key, write_subtitles
@@ -96,6 +96,9 @@ class StageRunner:
         label = {"extract": "source_audio", "transcribe": "transcript", "translate": "translation", "align": "dubbed"}.get(stage)
         if label and not Path(job["artifacts"].get(label, "")).is_file():
             return False
+        if stage == 'translate' and any(not providers.valid_translation(item['text'], item.get('translation'))
+                                        for item in job['segments']):
+            return False
         if stage == "synthesize" and not self.voices_valid(job):
             return False
         if stage == "mux" and (not job.get("output") or not Path(job["output"]).is_file()):
@@ -119,7 +122,10 @@ class StageRunner:
 
     @staticmethod
     def segment_audio_key(item, options, signature):
-        return digest(signature, item.get("translation"), selected_voice(item, options), options["speed"])
+        key = digest(signature, item.get("translation"), selected_voice(item, options), options["speed"])
+        if not providers.contains_speech(item.get('text')) and not providers.contains_speech(item.get('translation')):
+            return digest(key, 'nonspoken-silence-v1', max(1, round((item['end'] - item['start']) * RATE)))
+        return key
 
     @staticmethod
     def voice_assignment_key(item, audio, classifier_id):
@@ -298,6 +304,11 @@ class StageRunner:
         job["artifacts"]["translation"] = str(output)
 
     def stage_translate(self, job, force=False, **_):
+        invalid_manual = [item['id'] for item in job['segments'] if item.get('translation_manual')
+                          and not providers.valid_translation(item['text'], item.get('translation'))]
+        if invalid_manual:
+            raise ValueError('Bản dịch chỉnh tay đoạn ' + ', '.join(invalid_manual[:20])
+                             + ' không có nội dung đọc hợp lệ. Hãy chỉnh sửa hoặc dịch lại các đoạn này.')
         identity = self.effective_translation_identity(job)
         key = self.translation_signature(job, identity)
         old_key = job.get("translation_key")
@@ -308,20 +319,23 @@ class StageRunner:
         job["translation_key"] = key
         job["translation_identity"] = identity
         existing = {item["id"]: item["translation"] for item in job["segments"]
-                    if item.get("translation") and (item.get("translation_manual") or (not force and not item.get("translation_stale")))}
+                    if providers.valid_translation(item['text'], item.get('translation'))
+                    and (item.get("translation_manual") or (not force and not item.get("translation_stale")))}
         record = job["stages"]["translate"]
         record.update(completed=len(existing), total=len(job["segments"]))
         ids = {item["id"]: item for item in job["segments"]}
         output = self.jobs.directory(job["id"]) / "04-translation" / f"translation-{uuid.uuid4().hex[:12]}.json"
 
         def accepted(batch):
-            if not isinstance(batch, dict) or any(identity not in ids or not isinstance(text, str) or not text.strip() for identity, text in batch.items()):
+            if not isinstance(batch, dict) or any(identity not in ids or not providers.valid_translation(ids[identity]['text'], text)
+                                                  for identity, text in batch.items()):
                 raise ValueError("Nhóm bản dịch không hợp lệ.")
             for identity, text in batch.items():
                 item = ids[identity]
                 if item.get("translation_manual"):
                     continue
-                if text != item.get("translation"):
+                if text != item.get("translation") and (not item.get('audio_manual')
+                                                         or providers.valid_translation(item['text'], item.get('translation'))):
                     item.update(audio_path=None, audio_key=None, audio_manual=False, warning=None)
                 item.update(translation=text.strip(), translation_stale=False)
                 existing[identity] = text.strip()
@@ -347,8 +361,12 @@ class StageRunner:
                       model_signature(self.data_dir / "models" / "vieneu-codec-gpu", providers.TTS_GPU_CODEC_FILES),
                       providers.device_mode(self.settings, "tts"))
 
-    def speech_file(self, speech, text, options, signature, output=None):
+    def speech_file(self, speech, text, options, signature, output=None, *, segment=None):
         key = digest(signature, text, options["voice"], options["speed"])
+        nonspoken = segment is not None and not providers.contains_speech(segment.get('text')) and not providers.contains_speech(text)
+        if nonspoken:
+            silence_frames = max(1, round((segment['end'] - segment['start']) * RATE))
+            key = digest(key, 'nonspoken-silence-v1', silence_frames)
         output = output or self.speech_cache / f"tts-{key}.wav"
         output.parent.mkdir(parents=True, exist_ok=True)
         try:
@@ -360,13 +378,28 @@ class StageRunner:
         part = output.with_suffix(".part.wav")
         try:
             self.checkpoint()
-            speech.synthesize(text, options["voice"], raw)
-            self.checkpoint()
-            self.media.retime(raw, part, options["speed"])
+            if nonspoken:
+                with wave.open(str(part), 'wb') as audio:
+                    audio.setparams((1, 2, RATE, 0, 'NONE', 'not compressed'))
+                    write_silence(audio, silence_frames, self.checkpoint)
+            else:
+                speech.synthesize(text, options["voice"], raw)
+                self.checkpoint()
+                self.media.retime(raw, part, options["speed"])
             self.checkpoint()
             if not frame_count(part):
                 raise RuntimeError("VieNeu-TTS tạo tệp âm thanh rỗng.")
             part.replace(output)
+        except (OSError, RuntimeError, ValueError, wave.Error, EOFError) as error:
+            from .pipeline import Cancelled, Paused
+            if isinstance(error, (Cancelled, Paused)):
+                raise
+            self.checkpoint()
+            if segment is None:
+                raise
+            message = (f"Đoạn {segment['id']} ({segment['start']:.3f}–{segment['end']:.3f} giây), "
+                       f"giọng {options['voice'] or 'mặc định'}, tốc độ {options['speed']:.2f}×: {error}")
+            raise RuntimeError(message) from error
         finally:
             raw.unlink(missing_ok=True)
             part.unlink(missing_ok=True)
@@ -402,7 +435,7 @@ class StageRunner:
                         speech = providers.VieNeuSpeech(self.settings, self.data_dir, self.log)
                     if force:
                         cached = directory / f"take-{uuid.uuid4().hex}.wav"
-                    cached = self.speech_file(speech, item["translation"], options, signature, cached)
+                    cached = self.speech_file(speech, item["translation"], options, signature, cached, segment=item)
                 owned = cached
                 if not cached.is_relative_to(directory):
                     owned = directory / f"voice-{uuid.uuid4().hex}.wav"

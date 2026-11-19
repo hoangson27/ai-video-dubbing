@@ -335,6 +335,15 @@ def _unique_object(pairs: list[tuple]) -> dict:
     return result
 
 
+def contains_speech(text) -> bool:
+    return isinstance(text, str) and any(character.isalnum() for character in text)
+
+
+def valid_translation(source, text) -> bool:
+    return (isinstance(text, str) and bool(text.strip())
+            and (not contains_speech(source) or contains_speech(text)))
+
+
 class TranslationProvider(ABC):
     @abstractmethod
     def translate(
@@ -361,9 +370,10 @@ class OllamaTranslator(TranslationProvider):
             raise ValueError(f"Không tìm thấy đoạn {target_id}.")
         mode = device_mode(self.settings, "translation")
         requested = set(ids if target_id is None else [target_id])
+        source_by_id = {item['id']: item['text'] for item in segments}
         known = {
             key: value for key, value in (existing or {}).items()
-            if key in ids and isinstance(value, str) and value.strip()
+            if key in source_by_id and valid_translation(source_by_id[key], value)
         }
         translations = {key: value for key, value in known.items() if key in requested}
         total = len(requested)
@@ -429,7 +439,7 @@ class OllamaTranslator(TranslationProvider):
                 started = time.perf_counter()
                 reply = {}
                 values = {}
-                reason = "câu trống, thiếu ID hoặc giá trị sai định dạng"
+                reason = "câu trống, chỉ có dấu câu, thiếu ID hoặc giá trị sai định dạng"
                 fatal = False
                 try:
                     reply = ollama_request(
@@ -446,7 +456,7 @@ class OllamaTranslator(TranslationProvider):
                         raise ValueError("ID không khớp")
                     values = {
                         key: parsed[key].strip() for key in ids
-                        if isinstance(parsed.get(key), str) and parsed[key].strip()
+                        if valid_translation(next(item['text'] for item in group if item['id'] == key), parsed.get(key))
                     }
                 except (RuntimeError, KeyError, TypeError, ValueError) as exc:
                     if not fatal and reason != "phản hồi bị cắt":
@@ -633,6 +643,8 @@ class VieNeuSpeech:
         self._load_cpu()
 
     def synthesize(self, text: str, voice: str, destination: Path) -> None:
+        if not contains_speech(text):
+            raise ValueError('Nội dung tạo giọng cần có chữ hoặc số; hãy chỉnh sửa hoặc dịch lại đoạn này.')
         import numpy as np
         import soundfile as sf
         if self.tts is None:
@@ -648,6 +660,9 @@ class VieNeuSpeech:
             self._load_cpu()
             samples = self.tts.infer(text, voice=voice or None, apply_watermark=False)
         waveform = np.asarray(samples)
-        if waveform.ndim != 1 or not waveform.size or not np.isfinite(waveform).all():
-            raise RuntimeError("VieNeu-TTS trả về sóng âm trống hoặc không hợp lệ.")
+        numeric = waveform.dtype.kind in 'fiu'
+        nonfinite = int(waveform.size - np.count_nonzero(np.isfinite(waveform))) if numeric else waveform.size
+        if waveform.ndim != 1 or not waveform.size or not numeric or nonfinite:
+            raise RuntimeError('VieNeu-TTS trả về sóng âm trống hoặc không hợp lệ. '
+                               f'(shape={waveform.shape}, size={waveform.size}, nonfinite={nonfinite}, device={self.device})')
         sf.write(str(destination), waveform, self.tts.sample_rate, format="WAV", subtype="PCM_16")
