@@ -332,6 +332,7 @@ class Jobs:
 
     def view(self, job, include_segments=True):
         public = copy.deepcopy(job)
+        public.setdefault('options', {}).setdefault('target_language', 'vi')
         public.pop("cancel_path", None)
         public.pop("pending_output", None)
         public["directory"] = str(self.directory(job["id"]).resolve())

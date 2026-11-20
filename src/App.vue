@@ -51,7 +51,7 @@ function loadSettings(): Settings {
 const settings = ref(loadSettings())
 const settingsDraft = ref({ ...settings.value })
 const settingsDirty = computed(() => JSON.stringify(settings.value) !== JSON.stringify(settingsDraft.value))
-const options = ref<Options>({ source_language: 'auto', voice: '', voice_mode: 'single', speed: 1, style: '', glossary: '' })
+const options = ref<Options>({ source_language: 'auto', target_language: 'vi', voice: '', voice_mode: 'single', speed: 1, style: '', glossary: '' })
 const copySource = ref(false)
 const mode = ref<ProjectMode>('auto')
 const stopAfter = ref<StageId | ''>('')
@@ -330,7 +330,7 @@ function showJob(job: Job) {
   processingSource.value = job.source
   source.value = job.source
   metadata.value = job.metadata ?? null
-  options.value = { ...job.options }
+  options.value = { ...job.options, target_language: job.options.target_language ?? 'vi' }
   mode.value = job.mode ?? 'auto'
   projectSettings.value = { ...settings.value, ...job.settings }
   resultMedia.value = null
@@ -853,7 +853,7 @@ onBeforeUnmount(() => {
                     <option v-for="[value, label] in languages" :key="value" :value="value">{{ label }}</option>
                   </select>
                 </label>
-                <label>Ngôn ngữ đích<input value="Tiếng Việt" readonly /></label>
+                <label>Ngôn ngữ đích<select v-model="options.target_language"><option value="vi">Tiếng Việt</option></select></label>
               </div>
               <label>Chế độ giọng đọc
                 <select :value="options.voice_mode || 'single'" @change="setVoiceMode(($event.target as HTMLSelectElement).value as 'single' | 'gender')"><option value="single">Một giọng cho toàn bộ video</option><option value="gender">Hai giọng theo nam/nữ trong video</option></select>

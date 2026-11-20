@@ -25,7 +25,7 @@ class SystemCheckTests(unittest.TestCase):
         rows = {item['name']: item for item in report['checks']}
         self.assertEqual(rows['Whisper CUDA']['status'], 'installed')
 
-    def _device_check(self, settings):
+    def _device_check(self, settings, detector_status=None):
         with tempfile.TemporaryDirectory() as temp, ExitStack() as patches:
             data = Path(temp)
             for target, name, value in (
@@ -42,7 +42,21 @@ class SystemCheckTests(unittest.TestCase):
                 (providers, "ollama_models", [{"name": "qwen2.5:3b", "size": 10}]),
             ):
                 patches.enter_context(patch.object(target, name, return_value=value))
+            if detector_status is not None:
+                patches.enter_context(patch.object(system_check, '_package', side_effect=lambda distribution, *_:
+                    (detector_status, 'Chạy Thiết lập tự động.') if distribution == 'lingua-language-detector'
+                    else ('installed', 'fixture')))
             return {item["name"]: item for item in system_check.check(settings, data)["checks"]}
+
+    def test_language_detector_is_a_required_setup_dependency(self):
+        for status in ('installed', 'missing', 'incompatible'):
+            with self.subTest(status=status):
+                checks = self._device_check({'asr_device': 'cpu', 'tts_device': 'cpu'}, detector_status=status)
+                self.assertIn('lingua-language-detector', checks)
+                self.assertEqual(checks['lingua-language-detector']['status'], status)
+                self.assertTrue(checks['lingua-language-detector'].get('required', True))
+                if status != 'installed':
+                    self.assertIn('Thiết lập', checks['lingua-language-detector']['detail'])
 
     def test_independent_cpu_devices_override_global_gpu_diagnostics(self):
         checks = self._device_check({

@@ -6,6 +6,11 @@ import { engine } from '../src/native.ts'
 const ready = { ready: true, checks: [], hardware: { gpus: [] }, voices: [{ id: 'preset', label: 'Preset' }] }
 const source = { duration: 10, audio_tracks: [{ index: 1 }] }
 
+test('old projects use the Vietnamese target without becoming dirty', () => {
+  const old = { source_language: 'auto', voice: 'preset', speed: 1, style: '', glossary: '' }
+  assert.equal(workflow.projectOptionsChanged({ ...old, target_language: 'vi' }, old), false)
+})
+
 test('does not allow processing until the current settings pass System Check', () => {
   assert.equal(workflow.processingBlock(null, source, 'preset'), 'Kiểm tra hệ thống trước khi bắt đầu.')
   assert.equal(workflow.processingBlock(ready, source, 'preset'), '')

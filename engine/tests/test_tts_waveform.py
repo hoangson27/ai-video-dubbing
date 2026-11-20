@@ -55,9 +55,9 @@ class TtsWaveformTests(unittest.TestCase):
             speech.tts = SimpleNamespace(infer=infer, sample_rate=48000)
             speech.device = "cpu"
             destination = Path(temp) / "valid.wav"
-            speech.synthesize("你好 ٠١٢", "Hải Đăng", destination)
+            speech.synthesize("Xin chào ٠١٢", "Hải Đăng", destination)
             actual, rate = sf.read(destination, dtype="float32")
-        self.assertEqual(inputs, [("你好 ٠١٢", {"voice": "Hải Đăng", "apply_watermark": False})])
+        self.assertEqual(inputs, [("Xin chào 012", {"voice": "Hải Đăng", "apply_watermark": False})])
         self.assertEqual(rate, 48000)
         np.testing.assert_array_equal(actual, samples)
 

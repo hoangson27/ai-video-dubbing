@@ -74,7 +74,7 @@ $request = [pscustomobject]@{ data_dir = $fixture; settings = [pscustomobject]@{
 $report = Invoke-DependencyInventory $request
 Assert-Inventory (($report.checks | Where-Object { $_.id -eq 'voice_gender' }).required -eq $false) 'Optional voice classifier must not become a single-voice prerequisite.'
 Assert-Inventory (($report.checks | Where-Object { $_.id -eq 'whisper_gpu_runtime' }).required -eq $false) 'Project-local Whisper GPU runtime must be optional for CPU readiness.'
-$expected = @('python','venv','ffmpeg','ffprobe','faster-whisper','ctranslate2','av','vieneu','onnxruntime','numpy','soundfile','whisper_model','whisper_cuda','tts_model','tts_voices','ollama','ollama_service','qwen')
+$expected = @('python','venv','ffmpeg','ffprobe','faster-whisper','ctranslate2','av','vieneu','onnxruntime','numpy','soundfile','lingua-language-detector','whisper_model','whisper_cuda','tts_model','tts_voices','ollama','ollama_service','qwen')
 foreach ($id in $expected) { Assert-Inventory ([bool]($report.checks | Where-Object { $_.id -eq $id })) "Report omitted $id when Python3.11 was absent." }
 $pythonRow = $report.checks | Where-Object { $_.id -eq 'python' }
 Assert-Inventory ($pythonRow.status -eq 'incompatible' -and $pythonRow.detail.Contains('3.12.10')) 'Detected3.12 must be visible with clear incompatibility.'

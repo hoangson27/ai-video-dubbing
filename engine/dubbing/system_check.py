@@ -161,6 +161,7 @@ def check(settings: dict, data_dir: Path) -> dict:
         ("onnxruntime", "onnxruntime", None),
         ("numpy", "numpy", None),
         ("soundfile", "soundfile", None),
+        ("lingua-language-detector", "lingua", providers.LANGUAGE_DETECTOR_VERSION),
     ):
         add(distribution, *_package(distribution, module, pinned))
 

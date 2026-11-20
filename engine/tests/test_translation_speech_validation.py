@@ -87,14 +87,15 @@ class TranslationSpeechValidationTests(unittest.TestCase):
         self.assertEqual(result, {"1": "«"})
 
     def test_unicode_letters_and_numbers_are_spoken_content(self):
-        for text in ("Ừ", "你好", "٠١٢", "2026"):
+        for text, translation in (("Ừ", "Ừ"), ("你好", "Xin chào"), ("٠١٢", "٠١٢"), ("2026", "2026")):
             with self.subTest(text=text):
+                self.assertTrue(providers.contains_speech(text))
                 segments = [{"id": "1", "start": 0.0, "end": 1.0, "text": text}]
                 with patch.object(providers, "ollama_request", side_effect=AssertionError("valid text should resume")):
                     result = providers.OllamaTranslator({}).translate(
-                        segments, {}, lambda *_: None, existing={"1": text},
+                        segments, {}, lambda *_: None, existing={"1": translation},
                     )
-                self.assertEqual(result, {"1": text})
+                self.assertEqual(result, {"1": translation})
 
 
 if __name__ == "__main__":

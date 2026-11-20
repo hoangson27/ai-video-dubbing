@@ -54,6 +54,16 @@ function appState(failure, response = {}) {
 
 const settled = () => new Promise(setImmediate)
 
+test('new and legacy project forms default to Vietnamese without changing saved options', () => {
+  const { app, calls, first } = appState()
+  assert.equal(app.options.value.target_language, 'vi')
+  app.showJob(first)
+  assert.equal(app.options.value.target_language, 'vi')
+  assert.equal(first.options.target_language, undefined)
+  assert.equal(workflow.projectOptionsChanged(app.options.value, first.options), false)
+  assert.deepEqual(calls, [])
+})
+
 test('presentation drafts survive project events and switching projects, and block automatic export', async () => {
   const { app, calls, first, second } = appState()
   app.showJob(first)

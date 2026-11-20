@@ -20,13 +20,18 @@ const drafts = defineModel<Record<string, string>>('drafts', { required: true })
 const sourceDrafts = defineModel<Record<string, SourceDraft>>('sourceDrafts', { required: true })
 const page = ref(1)
 const pageSize = 30
-const pageCount = computed(() => Math.max(1, Math.ceil((props.job?.segments.length ?? 0) / pageSize)))
-const visibleSegments = computed(() => props.job?.segments.slice((page.value - 1) * pageSize, page.value * pageSize) ?? [])
+const showOnlyErrors = ref(false)
+const segmentNumbers = computed(() => new Map(props.job?.segments.map((segment, index) => [segment.id, index + 1]) ?? []))
+const errorSegments = computed(() => props.job?.segments.filter((segment) => !!segment.translation_error) ?? [])
+const filteredSegments = computed(() => showOnlyErrors.value ? errorSegments.value : props.job?.segments ?? [])
+const pageCount = computed(() => Math.max(1, Math.ceil(filteredSegments.value.length / pageSize)))
+const visibleSegments = computed(() => filteredSegments.value.slice((page.value - 1) * pageSize, page.value * pageSize))
 function turnPage(direction: number) {
   page.value = Math.max(1, Math.min(pageCount.value, page.value + direction))
   window.scrollTo({ top: 0 })
 }
-watch(() => props.job?.id, () => { page.value = 1 })
+watch(() => props.job?.id, () => { page.value = 1; showOnlyErrors.value = false })
+watch(showOnlyErrors, () => { page.value = 1 })
 watch(pageCount, (count) => { if (page.value > count) page.value = count })
 const sourceChanged = (segment: Segment) => {
   const draft = sourceDrafts.value[segment.id]
@@ -65,6 +70,10 @@ defineEmits<{
         <h2>{{ job.segments.length }} đoạn thoại</h2>
         <p v-if="dirty" class="micro warn-text">Lưu các đoạn và tùy chọn đã sửa trước khi xuất lại.</p>
         <p v-else class="micro">Sửa lời gốc, mốc thời gian và bản dịch trước khi tạo giọng.</p>
+        <div class="flex flex-wrap gap-2 mt-3">
+          <button class="btn small" :class="{ primary: showOnlyErrors }" :aria-pressed="showOnlyErrors" @click="showOnlyErrors = !showOnlyErrors"><StudioIcon name="alert" :size="16" /> Cần kiểm tra ({{ errorSegments.length }})</button>
+          <button v-if="showOnlyErrors" class="btn small" @click="showOnlyErrors = false">Xem tất cả</button>
+        </div>
       </div>
       <button class="btn primary" :disabled="busy || !(exportReady ?? ready) || dirty" @click="$emit('export')">
         <StudioIcon name="download" :size="18" /> {{ job.output ? 'Xuất lại video' : 'Xuất video' }}
@@ -77,13 +86,14 @@ defineEmits<{
       <ul><li v-for="(warning, index) in job.warnings" :key="index">{{ warning }}</li></ul>
     </details>
     <nav class="transcript-pagination" aria-label="Phân trang lời thoại">
-      <span class="micro">Đoạn {{ (page - 1) * pageSize + 1 }}–{{ Math.min(page * pageSize, job.segments.length) }} / {{ job.segments.length }}</span>
+      <span class="micro">Đoạn {{ filteredSegments.length ? (page - 1) * pageSize + 1 : 0 }}–{{ Math.min(page * pageSize, filteredSegments.length) }} / {{ filteredSegments.length }}</span>
       <div><button class="btn small" :disabled="page <= 1" @click="page--">Trước</button><label>Trang <input v-model.number="page" type="number" min="1" :max="pageCount" @change="page = Math.max(1, Math.min(pageCount, Math.floor(Number(page) || 1)))" /> / {{ pageCount }}</label><button class="btn small" :disabled="page >= pageCount" @click="page++">Sau</button></div>
     </nav>
+    <p v-if="showOnlyErrors && !filteredSegments.length" class="notice">Không có đoạn dịch cần kiểm tra. Chọn Xem tất cả để tiếp tục chỉnh sửa.</p>
     <ol class="segment-list" :start="(page - 1) * pageSize + 1" aria-label="Danh sách đoạn thoại">
-      <li v-for="(segment, index) in visibleSegments" :key="segment.id" class="panel segment">
+      <li v-for="segment in visibleSegments" :key="segment.id" class="panel segment">
         <div class="segment-time">
-          <span class="cue">{{ String((page - 1) * pageSize + index + 1).padStart(2, '0') }}</span>
+          <span class="cue">{{ String(segmentNumbers.get(segment.id)).padStart(2, '0') }}</span>
           <StudioIcon name="clock" :size="16" />
           <time>{{ timestamp(segment.start) }}</time>
           <span aria-hidden="true">–</span>
@@ -105,7 +115,8 @@ defineEmits<{
           </label>
         </div>
         <p v-if="segment.warning" class="notice warn"><StudioIcon name="alert" :size="17" /> {{ segment.warning }}</p>
-        <p v-if="segment.translation_stale || segment.translation_needs_review" class="notice warn"><StudioIcon name="alert" :size="17" /> {{ segment.translation_stale ? 'Lời gốc đã thay đổi. Cập nhật bản dịch đoạn này trước khi tạo giọng.' : 'Lời gốc hoặc ngữ cảnh đã thay đổi. Rà soát bản dịch đoạn này.' }}</p>
+        <p v-if="segment.translation_error" class="notice warn"><StudioIcon name="alert" :size="17" /> Cần kiểm tra bản dịch: {{ segment.translation_error }}</p>
+        <p v-if="segment.translation_stale || (segment.translation_needs_review && !segment.translation_error)" class="notice warn"><StudioIcon name="alert" :size="17" /> {{ segment.translation_stale ? 'Lời gốc đã thay đổi. Cập nhật bản dịch đoạn này trước khi tạo giọng.' : 'Lời gốc hoặc ngữ cảnh đã thay đổi. Rà soát bản dịch đoạn này.' }}</p>
         <div class="segment-actions">
           <button class="btn small" :disabled="busy || !hasDraftChange(drafts[segment.id], segment.translation) || !drafts[segment.id]?.trim()" @click="$emit('save', segment)">
             <StudioIcon name="check" :size="15" /> Lưu đoạn
@@ -122,7 +133,7 @@ defineEmits<{
           <button class="btn small" :disabled="busy || sourceChanged(segment) || hasDraftChange(drafts[segment.id], segment.translation) || !segment.translation?.trim() || job.legacy" @click="$emit('importAudio', segment)"><StudioIcon name="folder" :size="16" /> Nhập WAV cho đoạn</button>
         </div>
         <audio v-if="audio?.id === segment.id" :key="audio.url" :src="audio.url" controls autoplay
-          :aria-label="'Âm thanh đoạn ' + (index + 1)" @error="$emit('audioError')" />
+          :aria-label="'Âm thanh đoạn ' + segmentNumbers.get(segment.id)" @error="$emit('audioError')" />
       </li>
     </ol>
     <nav v-if="pageCount > 1" class="transcript-pagination" aria-label="Trang tiếp theo của lời thoại">

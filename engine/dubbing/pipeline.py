@@ -42,10 +42,13 @@ def validated_speed(value):
 
 
 def job_options(options):
+    target = options.get('target_language', 'vi')
+    if target != 'vi':
+        raise ValueError('Ngôn ngữ đích hiện hỗ trợ tiếng Việt (vi).')
     language = options.get("source_language", "auto")
     if not isinstance(language, str) or not re.fullmatch(r"auto|[a-z]{2,3}", language):
         raise ValueError("Ngôn ngữ nguồn không hợp lệ.")
-    result = {"source_language": language, **normalized_voice_options(options),
+    result = {"source_language": language, 'target_language': target, **normalized_voice_options(options),
               "speed": validated_speed(options.get("speed", 1)), "style": str(options.get("style", "")).strip()[:500],
               "glossary": str(options.get("glossary", "")).strip()[:2500]}
     track = options.get("audio_track")

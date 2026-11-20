@@ -1,6 +1,7 @@
 """Durable stage execution shared by automatic and manual workflows."""
 import shutil
 import time
+import unicodedata
 import uuid
 import wave
 from pathlib import Path
@@ -32,6 +33,7 @@ def invalidate(job, stage, *, translations=False):
 
 def write_segments(path, segments, key):
     fields = ("id", "start", "end", "text", "translation", "source_manual", "translation_manual", "translation_stale",
+              "translation_error", "translation_needs_review",
               "voice_gender", "voice_gender_confidence", "voice_gender_key", "voice_gender_override", "voice_used")
     write_json(path, {"key": key, "segments": [{key: item[key] for key in fields if key in item} for item in segments]})
     def stamp(value):
@@ -60,6 +62,10 @@ class StageRunner:
 
     @staticmethod
     def translation_signature(job, identity):
+        # Vietnamese was implicit in translation-v3; making it explicit must not
+        # discard all previously validated checkpoint lines.
+        if job['options'].get('target_language', 'vi') != 'vi':
+            raise ValueError('Ngôn ngữ đích hiện hỗ trợ tiếng Việt (vi).')
         return digest("translation-v3", [(item["id"], item["text"]) for item in job["segments"]],
                       job["options"]["style"], job["options"]["glossary"], identity)
 
@@ -93,10 +99,12 @@ class StageRunner:
         record = job["stages"][stage]
         if record["status"] != "ready":
             return False
+        if stage in ('translate', 'synthesize', 'align', 'mux') and any(item.get('translation_error') for item in job['segments']):
+            return False
         label = {"extract": "source_audio", "transcribe": "transcript", "translate": "translation", "align": "dubbed"}.get(stage)
         if label and not Path(job["artifacts"].get(label, "")).is_file():
             return False
-        if stage == 'translate' and any(not providers.valid_translation(item['text'], item.get('translation'))
+        if stage == 'translate' and any(not providers.valid_translation(item['text'], item.get('translation'), job['options'].get('target_language', 'vi'))
                                         for item in job['segments']):
             return False
         if stage == "synthesize" and not self.voices_valid(job):
@@ -106,6 +114,8 @@ class StageRunner:
         return record.get("manual") or record.get("key") == self.stage_key(job, stage)
 
     def voices_valid(self, job):
+        if any(item.get('translation_error') for item in job['segments']):
+            return False
         if not self.voice_assignments_valid(job):
             return False
         signature = self.tts_key()
@@ -194,7 +204,7 @@ class StageRunner:
             return
         prerequisites = {"probe": (), "extract": ("probe",), "transcribe": ("extract",),
                          "translate": ("transcribe",), "synthesize": ("translate",),
-                         "align": ("probe", "synthesize"), "mux": ("probe", "align")}
+                         "align": ("probe", "synthesize"), "mux": ("probe", "translate", "align")}
         for prerequisite in prerequisites[stage]:
             if not self.valid_stage(job, prerequisite):
                 raise ValueError(f"Cần chạy bước {prerequisite} trước bước {stage}.")
@@ -304,8 +314,21 @@ class StageRunner:
         job["artifacts"]["translation"] = str(output)
 
     def stage_translate(self, job, force=False, **_):
+        target_language = job['options'].get('target_language', 'vi')
+        for item in job['segments']:
+            issue = item.get('translation_error')
+            if not issue and (item.get('translation') or item.get('translation_manual')):
+                issue = providers.translation_issue(item['text'], item.get('translation'), target_language)
+            item['translation_error'] = issue
+            if issue:
+                item['translation_needs_review'] = True
+        output = self.jobs.directory(job['id']) / '04-translation' / f'translation-{uuid.uuid4().hex[:12]}.json'
+        # Persist every existing error before contacting a model, including rows
+        # later than the first failing request. New pending rows are still pending.
+        self.persist_translation(job, output)
+        self.save_event(job)
         invalid_manual = [item['id'] for item in job['segments'] if item.get('translation_manual')
-                          and not providers.valid_translation(item['text'], item.get('translation'))]
+                          and item.get('translation_error')]
         if invalid_manual:
             raise ValueError('Bản dịch chỉnh tay đoạn ' + ', '.join(invalid_manual[:20])
                              + ' không có nội dung đọc hợp lệ. Hãy chỉnh sửa hoặc dịch lại các đoạn này.')
@@ -319,25 +342,28 @@ class StageRunner:
         job["translation_key"] = key
         job["translation_identity"] = identity
         existing = {item["id"]: item["translation"] for item in job["segments"]
-                    if providers.valid_translation(item['text'], item.get('translation'))
+                    if not item.get('translation_error')
+                    and providers.valid_translation(item['text'], item.get('translation'), target_language)
                     and (item.get("translation_manual") or (not force and not item.get("translation_stale")))}
         record = job["stages"]["translate"]
         record.update(completed=len(existing), total=len(job["segments"]))
         ids = {item["id"]: item for item in job["segments"]}
-        output = self.jobs.directory(job["id"]) / "04-translation" / f"translation-{uuid.uuid4().hex[:12]}.json"
 
         def accepted(batch):
-            if not isinstance(batch, dict) or any(identity not in ids or not providers.valid_translation(ids[identity]['text'], text)
+            if not isinstance(batch, dict) or any(identity not in ids or not providers.valid_translation(ids[identity]['text'], text, job['options'].get('target_language', 'vi'))
                                                   for identity, text in batch.items()):
                 raise ValueError("Nhóm bản dịch không hợp lệ.")
+            for identity, text in batch.items():
+                self.require_translation_change(ids[identity], text)
             for identity, text in batch.items():
                 item = ids[identity]
                 if item.get("translation_manual"):
                     continue
                 if text != item.get("translation") and (not item.get('audio_manual')
-                                                         or providers.valid_translation(item['text'], item.get('translation'))):
+                                                         or (not item.get('translation_error')
+                                                             and providers.valid_translation(item['text'], item.get('translation'), job['options'].get('target_language', 'vi')))):
                     item.update(audio_path=None, audio_key=None, audio_manual=False, warning=None)
-                item.update(translation=text.strip(), translation_stale=False)
+                item.update(translation=text.strip(), translation_stale=False, translation_error=None, translation_needs_review=False)
                 existing[identity] = text.strip()
             record["completed"] = len(existing)
             self.persist_translation(job, output)
@@ -346,8 +372,18 @@ class StageRunner:
             self.boundary()
 
         self.progress("translate", 38, f"Tiếp tục dịch {len(existing)}/{len(ids)} đoạn đã lưu.")
-        result = providers.OllamaTranslator(self.settings).translate(job["segments"], job["options"], self.log,
-                                                                   existing=existing, on_batch=accepted)
+        try:
+            result = providers.OllamaTranslator(self.settings).translate(job["segments"], job["options"], self.log,
+                                                                       existing=existing, on_batch=accepted)
+        except providers.TranslationContentExhausted as error:
+            for identity in error.failed_ids:
+                item = ids.get(identity)
+                if item is not None and not item.get('translation') and not item.get('translation_error'):
+                    item.update(translation_error=f'Chưa có bản dịch hợp lệ: {error.reason}. Hãy chỉnh sửa hoặc dịch lại.',
+                                translation_needs_review=True)
+            self.persist_translation(job, output)
+            self.save_event(job)
+            raise
         accepted(result)
         if len(existing) != len(ids):
             raise ValueError("Còn đoạn chưa có bản dịch hợp lệ; các nhóm thành công đã được lưu.")
@@ -361,7 +397,25 @@ class StageRunner:
                       model_signature(self.data_dir / "models" / "vieneu-codec-gpu", providers.TTS_GPU_CODEC_FILES),
                       providers.device_mode(self.settings, "tts"))
 
+    @staticmethod
+    def require_translation_change(item, text):
+        previous = item.get('translation')
+        if (item.get('translation_error') and isinstance(previous, str)
+                and unicodedata.normalize('NFC', previous).strip() == unicodedata.normalize('NFC', text).strip()):
+            raise ValueError(f"Bản dịch đoạn {item['id']} vẫn giống nội dung đã bị báo lỗi. "
+                             f"Hãy sửa nội dung hoặc dịch lại: {item['translation_error']}")
+
+    @staticmethod
+    def require_no_translation_error(item):
+        if item.get('translation_error'):
+            raise ValueError(f"Bản dịch đoạn {item['id']} cần chỉnh sửa hoặc dịch lại: {item['translation_error']}")
+
     def speech_file(self, speech, text, options, signature, output=None, *, segment=None):
+        if segment is not None:
+            self.require_no_translation_error(segment)
+            issue = providers.translation_issue(segment.get('text'), text, options.get('target_language', 'vi'))
+            if issue is not None:
+                raise ValueError(f"Bản dịch đoạn {segment['id']} không hợp lệ: {issue}. Hãy chỉnh sửa hoặc dịch lại.")
         key = digest(signature, text, options["voice"], options["speed"])
         nonspoken = segment is not None and not providers.contains_speech(segment.get('text')) and not providers.contains_speech(text)
         if nonspoken:
@@ -406,6 +460,8 @@ class StageRunner:
         return output
 
     def stage_synthesize(self, job, force=False, **_):
+        for item in job['segments']:
+            self.require_no_translation_error(item)
         self.ensure_voice_assignments(job)
         signature = self.tts_key()
         speech = None

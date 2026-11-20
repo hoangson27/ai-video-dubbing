@@ -126,6 +126,7 @@ class ProjectEdits:
                     merged[section] = dict(before_presentation[section], **supplied[section])
             presentation = normalize_presentation(merged)
         before_options = dict(job["options"])
+        before_options.setdefault('target_language', 'vi')
         before_settings = dict(job.get("settings", {}))
         options = job_options(dict(before_options, **(request.get("options") or {})))
         settings = dict(before_settings, **(request.get("settings") or {}))
@@ -156,7 +157,7 @@ class ProjectEdits:
             invalidate(job, "extract", translations=True)
         elif "source_language" in changed_options or changed_settings & {"whisper_model", "asr_device", "hardware_mode"}:
             invalidate(job, "transcribe", translations=True)
-        elif changed_options & {"style", "glossary"} or changed_settings & {"ollama_model", "translation_device"}:
+        elif changed_options & {"style", "glossary", 'target_language'} or changed_settings & {"ollama_model", "translation_device"}:
             invalidate(job, "translate", translations=True)
         elif changed_options & {"voice", "speed", "voice_mode", "male_voice", "female_voice"} or changed_settings & {"tts_model_path", "tts_device"}:
             invalidate(job, "synthesize")
@@ -190,6 +191,7 @@ class ProjectEdits:
         item = self.find_segment(job, request.get("segment_id"))
         action = request["action"]
         if action == "regenerate_segment":
+            self.require_no_translation_error(item)
             if not item.get("translation") or item.get("translation_stale"):
                 raise ValueError("Đoạn chưa có bản dịch hợp lệ.")
             signature = self.tts_key()
@@ -210,14 +212,16 @@ class ProjectEdits:
                 text = request.get("text", "")
             if not isinstance(text, str) or not text.strip() or len(text) > 2000:
                 raise ValueError("Bản dịch phải có từ 1 đến 2.000 ký tự.")
-            if not providers.valid_translation(item['text'], text):
-                raise ValueError(f"Bản dịch đoạn {item['id']} cần có chữ hoặc số để tạo giọng; hãy chỉnh sửa hoặc dịch lại.")
-            item.update(translation=text.strip(), translation_stale=False, translation_needs_review=False,
+            if not providers.valid_translation(item['text'], text, job['options'].get('target_language', 'vi')):
+                raise ValueError(f"Bản dịch đoạn {item['id']} cần có nội dung tiếng Việt hợp lệ; hãy chỉnh sửa hoặc dịch lại.")
+            self.require_translation_change(item, text)
+            item.update(translation=text.strip(), translation_stale=False, translation_needs_review=False, translation_error=None,
                         translation_manual=action == "edit_segment", audio_path=None, audio_key=None, audio_manual=False, warning=None)
             item.setdefault("edits", []).append({"kind": action, "created": time.time(), "revision": job.get("revision", 0) + 1})
             invalidate(job, "synthesize")
             self.persist_translation(job)
-            if all(providers.valid_translation(segment['text'], segment.get('translation'))
+            if all(not segment.get('translation_error')
+                   and providers.valid_translation(segment['text'], segment.get('translation'), job['options'].get('target_language', 'vi'))
                    and not segment.get("translation_stale") for segment in job["segments"]):
                 job["translation_identity"] = self.effective_translation_identity(job)
                 job["translation_key"] = self.stage_key(job, "translate")
@@ -241,6 +245,8 @@ class ProjectEdits:
             self.reconcile_translation(job)
         directory = self.jobs.directory(job["id"])
         if stage in ("extract", "synthesize"):
+            if stage == 'synthesize':
+                self.require_no_translation_error(self.find_segment(job, request.get('segment_id')))
             self.validate_wav(path, job["metadata"]["duration"] if stage == "extract" else None, source_audio=stage == "extract")
             folder = "02-audio" if stage == "extract" else "05-voice"
             output = directory / folder / f"import-{uuid.uuid4().hex}.wav"
@@ -286,20 +292,24 @@ class ProjectEdits:
                     text = row.get("translation", row.get("text"))
                     if identity in updates or not isinstance(text, str) or not text.strip() or len(text) > 2000:
                         raise ValueError("ID hoặc nội dung bản dịch không hợp lệ.")
-                    if not providers.valid_translation(item['text'], text):
-                        raise ValueError(f"Bản dịch đoạn {identity} cần có chữ hoặc số để tạo giọng.")
+                    if not providers.valid_translation(item['text'], text, job['options'].get('target_language', 'vi')):
+                        raise ValueError(f"Bản dịch đoạn {identity} cần có nội dung tiếng Việt hợp lệ.")
+                    self.require_translation_change(item, text)
                     if path.suffix.lower() == ".srt" and (abs(row["start"] - item["start"]) > .05 or abs(row["end"] - item["end"]) > .05):
                         raise ValueError("Mốc thời gian bản dịch SRT không khớp transcript.")
                     updates[identity] = text.strip()
                 for identity, text in updates.items():
-                    self.find_segment(job, identity).update(translation=text, translation_manual=True, translation_stale=False, audio_path=None, audio_key=None, audio_manual=False)
+                    self.find_segment(job, identity).update(translation=text, translation_manual=True, translation_stale=False,
+                                                           translation_error=None, translation_needs_review=False,
+                                                           audio_path=None, audio_key=None, audio_manual=False)
                 invalidate(job, "synthesize")
                 job["translation_identity"] = self.effective_translation_identity(job)
                 job["translation_key"] = self.stage_key(job, "translate")
                 self.persist_translation(job)
         ready = True
         if stage == "translate":
-            ready = all(providers.valid_translation(item['text'], item.get('translation'))
+            ready = all(not item.get('translation_error')
+                        and providers.valid_translation(item['text'], item.get('translation'), job['options'].get('target_language', 'vi'))
                         and not item.get("translation_stale") for item in job["segments"])
         if stage == "synthesize":
             ready = self.voices_valid(job)

@@ -35,6 +35,7 @@ export interface SourceDraft { text: string; start: number; end: number }
 
 export interface Options {
   source_language: string
+  target_language?: 'vi'
   voice: string
   speed: number
   style: string
@@ -55,6 +56,7 @@ export interface Segment {
   warning?: string | null
   translation_stale?: boolean
   translation_needs_review?: boolean
+  translation_error?: string | null
   voice_gender?: VoiceGender
   voice_gender_confidence?: number
   voice_gender_override?: VoiceGenderOverride
@@ -247,7 +249,7 @@ export function voiceModeBlock(report: CheckReport | null, options?: Partial<Opt
 
 export function projectOptionsChanged(draft: Options, saved: Options) {
   const normalize = (value: Options): Record<string, unknown> => ({
-    ...value, voice_mode: value.voice_mode ?? 'single', male_voice: value.male_voice ?? '', female_voice: value.female_voice ?? '',
+    ...value, target_language: value.target_language ?? 'vi', voice_mode: value.voice_mode ?? 'single', male_voice: value.male_voice ?? '', female_voice: value.female_voice ?? '',
   })
   const left = normalize(draft), right = normalize(saved)
   return [...new Set([...Object.keys(left), ...Object.keys(right)])].some((key) => left[key] !== right[key])
