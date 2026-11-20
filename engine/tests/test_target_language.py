@@ -43,66 +43,72 @@ class TargetLanguageTests(unittest.TestCase):
             fixture.engine.update_project(job, {'options': {'target_language': 'zh', 'speed': 1.1}})
         self.assertEqual(job, before)
 
-    def test_resume_repairs_foreign_checkpoint_and_preserves_manual_line_and_good_audio(self):
-        for rejected in ('穿著一件', 'Áo màu 藍色', '« Ce dont tu as', '— Where are you going?'):
-            with self.subTest(rejected=rejected):
+    def test_resume_reuses_flagged_foreign_checkpoint_and_preserves_manual_line_and_audio(self):
+        for text in ('robe bleue', '— Where are you going?'):
+            with self.subTest(text=text):
                 fixture = test_projects.ProjectTests()
                 fixture.setUp()
                 try:
                     project = fixture.create()
                     fixture.engine.dispatch({'action': 'run', 'job_id': project['id']})
                     job = fixture.engine.jobs.load(project['id'])
-                    good = job['segments'][0]
+                    good, flagged = job['segments']
                     good['translation_manual'] = True
                     audio = Path(good['audio_path'])
                     original_audio = audio.read_bytes()
-                    bad = job['segments'][1]
-                    bad.update(translation=rejected, translation_stale=False, audio_path=None, audio_key=None)
+                    flagged.update(translation=text, translation_error='Cần kiểm tra ngôn ngữ',
+                                   translation_needs_review=True, translation_stale=False, audio_path=None, audio_key=None)
                     job.update(status='failed', stage='synthesize')
                     fixture.engine.persist_translation(job)
                     fixture.engine.jobs.save(job)
-                    self.assertFalse(fixture.engine.valid_stage(job, 'translate'))
+                    self.assertTrue(fixture.engine.valid_stage(job, 'translate'))
                     with patch.object(providers, 'transcribe', side_effect=AssertionError('ASR reran')):
                         result = fixture.engine.dispatch({'action': 'run', 'job_id': project['id']})
                     self.assertEqual(result['status'], 'completed')
                     self.assertEqual(result['options']['target_language'], 'vi')
-                    self.assertEqual([row['translation'] for row in result['segments']], ['Việt 0', 'Việt 1'])
+                    self.assertEqual(result['segments'][1]['translation'], text)
+                    self.assertTrue(result['segments'][1]['translation_error'])
                     self.assertTrue(result['segments'][0]['translation_manual'])
                     self.assertEqual(result['segments'][0]['audio_path'], str(audio))
                     self.assertEqual(audio.read_bytes(), original_audio)
-                    # The repaired line matches its original text, so its existing WAV is reusable too.
-                    self.assertEqual(fixture.calls, {'translate': 2, 'tts': 2})
+                    self.assertEqual(fixture.calls, {'translate': 1, 'tts': 3})
                 finally:
                     fixture.doCleanups()
 
-    def test_direct_mux_cannot_publish_an_invalid_old_translation(self):
+    def test_direct_mux_preserves_flagged_subtitle_text(self):
         fixture = test_projects.ProjectTests()
         fixture.setUp()
         self.addCleanup(fixture.doCleanups)
         project = fixture.create()
         fixture.engine.dispatch({'action': 'run', 'job_id': project['id']})
         job = fixture.engine.jobs.load(project['id'])
-        job['segments'][1]['translation'] = '穿著一件'
+        job['segments'][1].update(translation='穿著一件', translation_error='Không phải tiếng Việt')
         fixture.engine.persist_translation(job)
         fixture.engine.jobs.save(job)
         exports = len(job['exports'])
-        with patch.object(fixture.engine.media, 'mux', side_effect=AssertionError('Invalid subtitles were published')):
-            with self.assertRaisesRegex(ValueError, 'translate|dịch'):
-                fixture.engine.dispatch({'action': 'run_stage', 'job_id': project['id'], 'stage': 'mux', 'force': True})
-        self.assertEqual(len(fixture.engine.jobs.load(project['id'])['exports']), exports)
+        result = fixture.engine.dispatch({'action': 'run_stage', 'job_id': job['id'], 'stage': 'mux', 'force': True})
+        self.assertEqual(len(result['exports']), exports + 1)
+        self.assertIn('穿著一件', Path(result['artifacts']['subtitles_srt']).read_text(encoding='utf-8'))
+        self.assertTrue(result['segments'][1]['translation_error'])
 
-    def test_regenerate_checks_actual_source_before_tts_or_cache_reuse(self):
+    def test_explicit_regeneration_uses_flagged_renderable_text(self):
         fixture = test_projects.ProjectTests()
         fixture.setUp()
         self.addCleanup(fixture.doCleanups)
         project = fixture.create()
         fixture.engine.dispatch({'action': 'run', 'job_id': project['id']})
         job = fixture.engine.jobs.load(project['id'])
-        job['segments'][1].update(text='qui comptent pour moi.', translation='qui comptent pour moi.')
+        text = 'qui comptent pour moi.'
+        job['segments'][1].update(text=text, translation=text, translation_error='Câu tiếng Pháp')
         job['translation_key'] = fixture.engine.stage_key(job, 'translate')
         job['stages']['translate']['key'] = job['translation_key']
         fixture.engine.persist_translation(job)
         fixture.engine.jobs.save(job)
-        with patch.object(providers.VieNeuSpeech, 'synthesize', side_effect=AssertionError('Foreign source copy reached TTS')):
-            with self.assertRaisesRegex(ValueError, 'đoạn 1.*tiếng Pháp'):
-                fixture.engine.dispatch({'action': 'regenerate_segment', 'job_id': project['id'], 'segment_id': '1'})
+        previous = job['segments'][1]['audio_path']
+        with patch.object(providers.VieNeuSpeech, 'synthesize', autospec=True,
+                          side_effect=providers.VieNeuSpeech.synthesize) as speech:
+            result = fixture.engine.dispatch({'action': 'regenerate_segment', 'job_id': project['id'], 'segment_id': '1'})
+        self.assertEqual(speech.call_args.args[1], text)
+        self.assertNotEqual(result['segments'][1]['audio_path'], previous)
+        self.assertTrue(Path(result['segments'][1]['audio_path']).is_file())
+        self.assertTrue(result['segments'][1]['translation_error'])

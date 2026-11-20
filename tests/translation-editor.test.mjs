@@ -92,6 +92,39 @@ test('translation errors show a review count and their reason beside the affecte
   assert.match(html, /Lời gốc hoặc ngữ cảnh đã thay đổi/)
 })
 
+test('language review warnings retain editable output and allow voice generation and export', async (t) => {
+  const job = makeJob(1, [0])
+  job.segments[0].translation = 'This output can be reviewed manually.'
+  job.segments[0].translation_error = 'Bản dịch có thể chưa phải tiếng Việt.'
+  const html = await render(editorProps(job, { exportReady: true }))
+  assert.match(html, /Cảnh báo không chặn xử lý/)
+  assert.match(html, /Bạn có thể sửa bản dịch tại đây/)
+  assert.match(html, /This output can be reviewed manually\./)
+
+  const actions = []
+  const editor = editorState(job, {
+    exportReady: true,
+    onRegenerate: (segment) => actions.push(['regenerate', segment.id]),
+    onExport: () => actions.push(['export']),
+    onSave: (segment) => actions.push(['save', segment.id]),
+  })
+  t.after(editor.unmount)
+  editor.button('Cần kiểm tra (1)').props.onClick()
+  await vue.nextTick()
+  assert.equal(editor.button('Tạo lại giọng').props.disabled, false)
+  assert.equal(editor.button('Xuất video').props.disabled, false)
+  editor.button('Tạo lại giọng').props.onClick()
+  editor.button('Xuất video').props.onClick()
+  const translation = editor.nodes().find((node) => node.type === 'textarea' && node.props?.maxlength === '2000')
+  assert.equal(translation.props.disabled, false)
+  translation.props['onUpdate:modelValue']('Tôi đã sửa bản dịch.')
+  await vue.nextTick()
+  assert.equal(editor.props.drafts['cue-0'], 'Tôi đã sửa bản dịch.')
+  assert.equal(editor.button('Lưu đoạn').props.disabled, false)
+  editor.button('Lưu đoạn').props.onClick()
+  assert.deepEqual(actions, [['regenerate', 'cue-0'], ['export'], ['save', 'cue-0']])
+})
+
 test('review filter resets pagination and shows only error segments across the project', async (t) => {
   const editor = editorState(makeJob(65, [1, 33, 64]))
   t.after(editor.unmount)

@@ -74,6 +74,7 @@ defineEmits<{
           <button class="btn small" :class="{ primary: showOnlyErrors }" :aria-pressed="showOnlyErrors" @click="showOnlyErrors = !showOnlyErrors"><StudioIcon name="alert" :size="16" /> Cần kiểm tra ({{ errorSegments.length }})</button>
           <button v-if="showOnlyErrors" class="btn small" @click="showOnlyErrors = false">Xem tất cả</button>
         </div>
+        <p v-if="errorSegments.length" class="micro">Cảnh báo không chặn xử lý. Bạn có thể sửa bản dịch tại đây.</p>
       </div>
       <button class="btn primary" :disabled="busy || !(exportReady ?? ready) || dirty" @click="$emit('export')">
         <StudioIcon name="download" :size="18" /> {{ job.output ? 'Xuất lại video' : 'Xuất video' }}

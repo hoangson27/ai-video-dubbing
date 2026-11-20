@@ -298,9 +298,10 @@ function Invoke-DependencyInventory {
         $rows.Add((New-DependencyRow $name $name.ToUpper() $status $detail))
     }
 
-    foreach ($package in @('faster-whisper', 'ctranslate2', 'av', 'vieneu', 'onnxruntime', 'numpy', 'soundfile', 'lingua-language-detector')) {
+    foreach ($package in @('faster-whisper', 'ctranslate2', 'av', 'vieneu', 'onnxruntime', 'numpy', 'soundfile')) {
         $rows.Add((New-DependencyRow $package $package 'unchecked' 'Chờ môi trường Python 3.11 của ứng dụng để kiểm tra phiên bản và nạp thư viện.'))
     }
+    $rows.Add((New-DependencyRow 'lingua-language-detector' 'lingua-language-detector' 'unchecked' 'Gợi ý rà soát ngôn ngữ; cần môi trường Python để kiểm tra, không bắt buộc để xử lý video.' -Required $false))
     $whisperName = Get-InventorySetting $settings 'whisper_model' 'large-v3-turbo'
     if ($whisperName -match '^[a-z0-9][a-z0-9.-]{0,59}$') {
         $whisperPath = Join-Path $dataDir "models\whisper\$whisperName"

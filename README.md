@@ -134,7 +134,7 @@ Trong **Kiểm tra hệ thống**, chọn **Kiểm tra lại**. **Bắt đầu x
 | --- | --- | --- |
 | Nhận dạng | `faster-whisper==1.2.1`, CTranslate2 `4.8.5`, PyAV `18.1.0`, Whisper `large-v3-turbo` đa ngôn ngữ | [faster-whisper](https://github.com/SYSTRAN/faster-whisper) · [CTranslate2](https://github.com/OpenNMT/CTranslate2) · [PyAV](https://github.com/PyAV-Org/PyAV/releases/tag/v18.1.0) |
 | Dịch | Qwen 2.5 3B hoặc 7B, JSON schema qua Ollama loopback | [3B và giấy phép Qwen](https://ollama.com/library/qwen2.5:3b) · [7B Apache 2.0](https://ollama.com/library/qwen2.5:7b) · [Structured outputs](https://docs.ollama.com/capabilities/structured-outputs) |
-| Kiểm tra ngôn ngữ bản dịch | `lingua-language-detector==2.1.1`, nhận biết Việt/Anh/Pháp offline; Setup tự cài | [Lingua 2.1.1](https://github.com/pemistahl/lingua-py/tree/v2.1.1) |
+| Gợi ý rà soát ngôn ngữ | `lingua-language-detector==2.1.1`, nhận biết Việt/Anh/Pháp offline để đưa ra cảnh báo; Setup tự cài | [Lingua 2.1.1](https://github.com/pemistahl/lingua-py/tree/v2.1.1) |
 | Giọng đọc | SDK `vieneu==3.8.3`, VieNeu-TTS v3 Turbo 48 kHz với revision model cố định | [SDK Apache 2.0](https://github.com/pnnbao97/VieNeu-TTS) · [Weights Apache 2.0](https://huggingface.co/pnnbao-ump/VieNeu-TTS-v3-Turbo) |
 | Codec TTS | OpenMOSS Nano ONNX cho CPU, OpenMOSS Nano cho CUDA, revision cố định | [ONNX và giấy phép](https://huggingface.co/OpenMOSS-Team/MOSS-Audio-Tokenizer-Nano-ONNX) · [PyTorch và giấy phép](https://huggingface.co/OpenMOSS-Team/MOSS-Audio-Tokenizer-Nano) |
 
@@ -142,11 +142,11 @@ Giọng hiển thị lấy từ preset của VieNeu-TTS. Engine dùng model loca
 
 ## Sử dụng
 
-**Ngôn ngữ đích mặc định là Tiếng Việt (`vi`)**, bao gồm khi mở dự án cũ. Bộ dịch yêu cầu JSON theo từng ID, ràng buộc chữ Latin/tiếng Việt và kiểm tra phản hồi trước khi lưu. Bộ nhận biết ngôn ngữ offline phát hiện các đoạn tiếng Anh/Pháp đủ rõ; tên riêng, số và nội dung ngắn còn mơ hồ được xử lý thận trọng. Chỉ các đoạn tự động bị từ chối được thử lại, tối đa bốn lượt. Lượt cuối dùng chỉ dẫn tiếng Việt và đúng câu nguồn. Bản sửa tay được giữ; nếu không hợp lệ, ứng dụng yêu cầu chỉnh sửa.
+**Ngôn ngữ đích mặc định là Tiếng Việt (`vi`)**, bao gồm khi mở dự án cũ. Bộ dịch yêu cầu JSON theo từng ID và xử lý các đoạn theo nhóm. Mỗi đoạn chỉ được dịch một lần trong mỗi lượt chạy; ứng dụng giữ nguyên kết quả trả về và không tự dịch lại vì nghi ngờ sai ngôn ngữ. Bộ nhận biết ngôn ngữ offline gợi ý các đoạn cần rà soát, có xét đến tên riêng, số và nội dung ngắn còn mơ hồ. Bản sửa tay được giữ.
 
-Trước TTS, engine kiểm tra bản dịch với câu nguồn và kết quả chuẩn hóa thật của VieNeu trước khi nạp model; chữ số Unicode được chuyển sang ASCII để đọc. Thiếu bộ kiểm tra ngôn ngữ sẽ có hướng dẫn chạy **Thiết lập tự động**. Các kiểm tra này giúp chặn đầu ra sai định dạng/ngôn ngữ và nội dung không đọc được; chất lượng ngữ nghĩa vẫn cần nghe/xem lại.
+Trước TTS, engine chuẩn hóa văn bản theo VieNeu, chuyển chữ số Unicode sang ASCII và kiểm tra nội dung đọc không rỗng. Cảnh báo ngôn ngữ không chặn tạo giọng hoặc xuất video. Lỗi kỹ thuật như phản hồi JSON sai cấu trúc, nội dung rỗng hoặc tệp audio không hợp lệ vẫn được báo để xử lý. Chất lượng bản dịch và giọng đọc cần nghe/xem lại.
 
-Trong **Lời thoại**, chọn **Cần kiểm tra (N)** để lọc các đoạn được đánh dấu lỗi và đọc lý do. Sửa rồi lưu hoặc bấm **Dịch lại** từng đoạn. Cờ lỗi được lưu cùng dự án và chỉ gỡ sau khi có nội dung thay thế hợp lệ; những đoạn còn cờ sẽ chặn tạo giọng và xuất video. **Xem tất cả** trở lại toàn bộ lời thoại.
+Trong **Lời thoại**, chọn **Cần kiểm tra (N)** để lọc các đoạn có cảnh báo và đọc lý do. Số thứ tự vẫn theo vị trí gốc của đoạn trong dự án. Bạn có thể sửa rồi lưu hoặc chủ động bấm **Dịch lại** từng đoạn. Cảnh báo được lưu cùng dự án để hỗ trợ rà soát; bạn vẫn có thể tiếp tục tạo giọng và xuất video khi còn cảnh báo. **Xem tất cả** trở lại toàn bộ lời thoại.
 
 ### Chọn cách dùng giọng đọc
 

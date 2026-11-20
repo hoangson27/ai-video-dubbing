@@ -1,12 +1,13 @@
 import unittest
+import wave
 from pathlib import Path
 from unittest.mock import patch
 
 import test_projects
 from dubbing import providers
 from dubbing.jobs import read_json
+from dubbing.providers import VieNeuSpeech as RealVieNeuSpeech
 from test_workflow import tone
-import wave
 
 
 class TTSResumeTests(unittest.TestCase):
@@ -23,11 +24,11 @@ class TTSResumeTests(unittest.TestCase):
                               "options": {"voice": "Hải Đăng"}})
         return project
 
-    def punctuation_checkpoint(self, project, *, manual=False):
+    def flagged_checkpoint(self, project, *, manual=False, text='«'):
         job = self.engine.jobs.load(project["id"])
         item = job["segments"][1]
-        item.update(translation="«", translation_stale=False, translation_manual=manual,
-                    audio_path=None, audio_key=None, audio_manual=False)
+        item.update(translation=text, translation_error='Cần kiểm tra bản dịch', translation_needs_review=True,
+                    translation_stale=False, translation_manual=manual, audio_path=None, audio_key=None, audio_manual=False)
         job.update(status="failed", stage="synthesize", output=None)
         job["stages"]["synthesize"].update(status="failed", completed=1, total=2)
         for stage in ("align", "mux"):
@@ -36,43 +37,26 @@ class TTSResumeTests(unittest.TestCase):
         self.engine.jobs.save(job)
         return self.engine.jobs.load(project["id"])
 
-    def test_resume_repairs_only_bad_automatic_translation_and_reuses_good_voice(self):
+    def test_resume_synthesizes_only_missing_voice_and_retains_flagged_translation(self):
         project = self.create()
         self.engine.dispatch({"action": "run", "job_id": project["id"]})
-        job = self.punctuation_checkpoint(project)
+        job = self.flagged_checkpoint(project, text='robe bleue')
         good_voice = Path(job["segments"][0]["audio_path"])
         good_bytes = good_voice.read_bytes()
         saved_translation = Path(job["artifacts"]["translation"])
         saved_bytes = saved_translation.read_bytes()
-        self.assertFalse(self.engine.valid_stage(job, "translate"),
-                         "A ready receipt cannot validate a punctuation-only translation of speech.")
-        batches = []
-
-        class RepairTranslator:
-            def __init__(self, settings):
-                pass
-
-            def translate(self, segments, options, emit, *, existing=None, on_batch=None):
-                result = dict(existing or {})
-                missing = [item["id"] for item in segments if item["id"] not in result]
-                batches.append((dict(result), missing))
-                batch = {identity: "Đã sửa " + identity for identity in missing}
-                result.update(batch)
-                if on_batch:
-                    on_batch(batch)
-                return result
-
+        self.assertTrue(self.engine.valid_stage(job, "translate"))
         with patch.object(providers, "transcribe", side_effect=AssertionError("ASR reran")), \
-                patch.object(providers, "OllamaTranslator", RepairTranslator):
+                patch.object(providers, "OllamaTranslator", side_effect=AssertionError("Cached text was retranslated")):
             done = self.engine.dispatch({"action": "run", "job_id": project["id"]})
         self.assertEqual(done["status"], "completed")
-        self.assertEqual(batches, [({"0": "Việt 0"}, ["1"])])
-        self.assertEqual([item["translation"] for item in done["segments"]], ["Việt 0", "Đã sửa 1"])
+        self.assertEqual([item["translation"] for item in done["segments"]], ["Việt 0", "robe bleue"])
+        self.assertTrue(done["segments"][1]["translation_error"])
         self.assertEqual(done["segments"][0]["audio_path"], str(good_voice))
         self.assertEqual(good_voice.read_bytes(), good_bytes)
         self.assertEqual(self.fixture.calls["tts"], 3)
         self.assertEqual(saved_translation.read_bytes(), saved_bytes)
-        self.assertEqual(read_json(Path(done["artifacts"]["translation"]))["segments"][1]["translation"], "Đã sửa 1")
+        self.assertEqual(read_json(Path(done["artifacts"]["translation"]))["segments"][1]["translation"], "robe bleue")
 
     def test_mid_synthesis_failure_keeps_checkpoints_and_retry_names_only_failed_segment(self):
         project = self.create()
@@ -123,26 +107,26 @@ class TTSResumeTests(unittest.TestCase):
         self.assertIn("Hải Đăng", message)
         self.assertIn("sóng âm trống hoặc không hợp lệ", message)
 
-    def test_manual_punctuation_translation_requests_edit_without_automatic_overwrite(self):
+    def test_unrenderable_manual_punctuation_reports_tts_failure_and_preserves_text(self):
         project = self.create()
         self.engine.dispatch({"action": "run", "job_id": project["id"]})
-        job = self.punctuation_checkpoint(project, manual=True)
+        job = self.flagged_checkpoint(project, manual=True)
         translation = Path(job["artifacts"]["translation"])
         translation_bytes = translation.read_bytes()
         first_voice = job["segments"][0]["audio_path"]
-        with patch.object(providers, "transcribe", side_effect=AssertionError("ASR reran")), \
-                patch.object(providers, "OllamaTranslator", side_effect=AssertionError("Manual translation overwritten")), \
-                patch.object(providers, "VieNeuSpeech", side_effect=AssertionError("Invalid translation reached TTS")):
-            with self.assertRaises((ValueError, RuntimeError)) as raised:
+        with patch.object(providers, "OllamaTranslator", side_effect=AssertionError("Manual translation overwritten")), \
+                patch.object(providers, "VieNeuSpeech", RealVieNeuSpeech), \
+                patch.object(RealVieNeuSpeech, "_load", side_effect=AssertionError("Empty speech loaded a model")):
+            with self.assertRaisesRegex(RuntimeError, r"(?i)đoạn\s+1\b"):
                 self.engine.dispatch({"action": "run", "job_id": project["id"]})
         saved = self.engine.jobs.load(project["id"])
+        self.assertEqual(saved["stages"]["translate"]["status"], "ready")
+        self.assertEqual(saved["stages"]["synthesize"]["status"], "failed")
         self.assertEqual(saved["segments"][1]["translation"], "«")
         self.assertTrue(saved["segments"][1]["translation_manual"])
+        self.assertTrue(saved["segments"][1]["translation_error"])
         self.assertEqual(saved["segments"][0]["audio_path"], first_voice)
         self.assertEqual(translation.read_bytes(), translation_bytes)
-        message = str(raised.exception)
-        self.assertRegex(message, r"(?i)(?:đoạn|segment)\s+1\b")
-        self.assertRegex(message.lower(), r"sửa|chỉnh|dịch lại")
 
     def test_nonspoken_source_is_silent_in_batch_and_regeneration(self):
         project = self.create()
@@ -165,10 +149,10 @@ class TTSResumeTests(unittest.TestCase):
                 self.assertGreater(audio.getnframes(), 0)
                 self.assertEqual(audio.readframes(audio.getnframes()), bytes(round(.4 * 48000) * 2))
 
-    def test_repair_preserves_selected_manual_recording(self):
+    def test_resume_preserves_selected_manual_recording_for_unrenderable_text(self):
         project = self.create()
         self.engine.dispatch({'action': 'run', 'job_id': project['id']})
-        job = self.punctuation_checkpoint(project)
+        job = self.flagged_checkpoint(project)
         imported = Path(self.engine.jobs.directory(project['id'])) / '05-voice' / 'my-take.wav'
         tone(imported, .2)
         job['segments'][1].update(audio_path=str(imported), audio_key='manual-take', audio_manual=True)

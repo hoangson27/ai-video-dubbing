@@ -74,6 +74,7 @@ $request = [pscustomobject]@{ data_dir = $fixture; settings = [pscustomobject]@{
 $report = Invoke-DependencyInventory $request
 Assert-Inventory (($report.checks | Where-Object { $_.id -eq 'voice_gender' }).required -eq $false) 'Optional voice classifier must not become a single-voice prerequisite.'
 Assert-Inventory (($report.checks | Where-Object { $_.id -eq 'whisper_gpu_runtime' }).required -eq $false) 'Project-local Whisper GPU runtime must be optional for CPU readiness.'
+Assert-Inventory (($report.checks | Where-Object { $_.id -eq 'lingua-language-detector' }).required -eq $false) 'Advisory language checks must not become a processing prerequisite.'
 $expected = @('python','venv','ffmpeg','ffprobe','faster-whisper','ctranslate2','av','vieneu','onnxruntime','numpy','soundfile','lingua-language-detector','whisper_model','whisper_cuda','tts_model','tts_voices','ollama','ollama_service','qwen')
 foreach ($id in $expected) { Assert-Inventory ([bool]($report.checks | Where-Object { $_.id -eq $id })) "Report omitted $id when Python3.11 was absent." }
 $pythonRow = $report.checks | Where-Object { $_.id -eq 'python' }
@@ -86,6 +87,7 @@ Write-Output 'PASS: full dependency inventory survives absent3.11 and stopped Ol
 
 # A real Engine response replaces bootstrap guesses and remains the readiness authority.
 $venvRuntime = [pscustomobject]@{ major = 3; minor = 11; version = '3.11.9'; bits = 64; path = (Join-Path $fixture 'venv\Scripts\python.exe'); venv = $true }
+$languageDetectorStatus = 'missing'
 function Get-PythonCandidates { @($venvRuntime.path) }
 function Get-PythonProbe { $venvRuntime }
 function Invoke-InventoryProcess {
@@ -94,6 +96,7 @@ function Invoke-InventoryProcess {
         @{ name = 'Python'; status = 'installed'; detail = '3.11.9' },
         @{ name = 'Virtual environment'; status = 'installed'; detail = 'venv' },
         @{ name = 'numpy'; status = 'installed'; detail = 'numpy2' },
+        @{ name = 'lingua-language-detector'; status = $languageDetectorStatus; detail = 'Optional language review unavailable'; required = $false },
         @{ name = 'Whisper GPU runtime'; status = 'installed'; detail = 'Project-local CUDA12/cuDNN9'; required = $false },
         @{ name = 'Ollama'; status = 'installed'; detail = 'Local service connected' },
         @{ name = 'Qwen'; status = 'installed'; detail = 'Model ready' }
@@ -108,3 +111,13 @@ Assert-Inventory (($report.checks | Where-Object { $_.id -eq 'whisper_gpu_runtim
 Assert-Inventory (($report.checks | Where-Object { $_.id -eq 'ollama' }).status -eq 'installed') 'A running service is sufficient when local CLI path is unavailable.'
 Assert-Inventory ($report.voices.Count -eq 1 -and $report.hardware.ram_gb -eq 32) 'Engine voices/hardware must be merged.'
 Write-Output 'PASS: Python check merges detail and readiness into bootstrap inventory'
+
+foreach ($status in 'missing', 'incompatible') {
+    $languageDetectorStatus = $status
+    $report = Invoke-DependencyInventory $request
+    $languageRow = $report.checks | Where-Object { $_.id -eq 'lingua-language-detector' }
+    Assert-Inventory $report.ready 'An unavailable advisory checker must preserve Engine readiness.'
+    Assert-Inventory ($languageRow.status -eq $status -and $languageRow.required -eq $false) 'The unavailable language checker must remain visible and optional.'
+    Assert-Inventory (($report.checks | Where-Object { $_.id -eq 'numpy' }).required -eq $true) 'Other AI packages must remain required.'
+}
+Write-Output 'PASS: optional language checker status does not block readiness'

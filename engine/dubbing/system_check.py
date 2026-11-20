@@ -161,9 +161,10 @@ def check(settings: dict, data_dir: Path) -> dict:
         ("onnxruntime", "onnxruntime", None),
         ("numpy", "numpy", None),
         ("soundfile", "soundfile", None),
-        ("lingua-language-detector", "lingua", providers.LANGUAGE_DETECTOR_VERSION),
     ):
         add(distribution, *_package(distribution, module, pinned))
+    language_status, language_detail = _package("lingua-language-detector", "lingua", providers.LANGUAGE_DETECTOR_VERSION)
+    checks.append({"name": "lingua-language-detector", "status": language_status, "detail": language_detail, "required": False})
 
     try:
         directory = providers.whisper_weights(settings, data_dir)

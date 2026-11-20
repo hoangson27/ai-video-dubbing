@@ -1,6 +1,20 @@
 # Kiểm thử AI Video Dubbing
 
+## Dịch một lượt, cảnh báo không chặn xử lý — 20/11/2026
+
+Chính sách hiện tại theo yêu cầu mới của người dùng thay thế việc thử lại và chặn ngôn ngữ bên dưới: đích vẫn là tiếng Việt, nhưng mỗi đoạn đang cần dịch chỉ được gửi một lượt, có thể theo nhóm. Giữ nguyên chuỗi model trả về, kể cả tiếng khác, khoảng trắng hoặc chuỗi trống; gắn cờ để người dùng xem/sửa. Chuỗi đã lưu được dùng lại khi tiếp tục, cả khi có cờ; không tự dịch lại vì cờ. Một lần người dùng bấm **Dịch lại**, sửa nguồn hoặc chủ động chạy lại bước là yêu cầu mới. Dữ liệu cũ chưa có chuỗi kết quả không được tự coi là đã dịch xong chỉ vì có cờ lỗi.
+
+`translation_error` là tên trường cũ giữ để tương thích; giờ có ý nghĩa cảnh báo. Nó không làm mất hiệu lực receipt/cache, không chặn sửa/nhập bản dịch, nhập WAV, tạo giọng, đồng bộ hay xuất. Gỡ cả kiểm tra ngôn ngữ trong provider TTS. Bộ phát hiện ngôn ngữ không tải/nạp được hoặc lỗi khi tính điểm chỉ sinh cảnh báo; dependency này là tùy chọn đối với trạng thái sẵn sàng, Setup vẫn cài bình thường. Hủy/tạm dừng và ngôn ngữ đích không hỗ trợ vẫn giữ hành vi riêng.
+
+Không thay đổi ID, lời gốc hoặc start/end khi dịch. Schema chỉ yêu cầu chuỗi JSON, không ép khoảng ký tự Latin. JSON lỗi cấu trúc, lỗi kết nối/model, văn bản thực sự không tạo được chunk SDK, waveform rỗng/không hữu hạn và tệp không hợp lệ vẫn là lỗi kỹ thuật; không thêm lần gọi model để chữa chúng và không chèn âm thanh giả cho lời thoại. Đổi nội dung dịch làm recording cũ cần tạo lại kể cả khi có cờ; recording không đổi vẫn được dùng lại và tệp recording cũ được giữ trên đĩa.
+
+Kiểm thử RED→GREEN xác nhận giữ nguyên đầu ra ngoại ngữ, lưu cờ trong artifact, tiếp tục hết pipeline với text đọc được, sửa/nhập/dịch lại không bị chặn vì ngôn ngữ, dùng lại checkpoint có cờ, số thứ tự/mốc thời gian giữ nguyên và không dùng recording cũ cho lời đã đổi. Kiểm thử cuối: **248 bài Python — 244 đạt,4 bỏ qua theo môi trường**; **57/57 UI**; **vue-tsc + Vite build** đạt; **8 nhóm kiểm kê PowerShell** đạt. Log: `.verification/advisory-python-full.log`, `advisory-pipeline-red.log`, `advisory-edges-red.log`, `advisory-recording-red.log`, `advisory-pipeline-final.log`, `vi-output-one-pass-provider-focused.log`.
+
+Lượt thật với daemon thuộc project trên127.0.0.1:11435: Qwen3B nhận đúng **1 yêu cầu chat cho3 đoạn**, trả ba chuỗi tiếng Pháp; cả ba chuỗi được giữ nguyên và nhận cảnh báo. Thử riêng câu tiếng Pháp có cờ `robe bleue` qua VieNeu ONNX/CPU tạo được38400 frame ở48kHz, peak PCM16=18408. Snapshot ID/start/end không đổi; SHA-256 manifest dự án người dùng trước/sau không đổi. Bằng chứng: `.verification/advisory-live-2026-11-20/result.json` và `advisory-live-proof.log`. Đây là kiểm tra hành vi một lượt/cảnh báo/TTS, không phải nghiệm thu độ đúng nghĩa hoặc toàn bộ video người dùng.
+
 ## Ngôn ngữ đích tiếng Việt và kiểm tra trước TTS — 19–20/11/2026
+
+Phần này ghi lại chính sách chặn cũ để truy vết; chính sách đang dùng là **Dịch một lượt, cảnh báo không chặn xử lý** ở trên.
 
 Ngôn ngữ đích được lưu rõ là `vi` trong dự án mới và mặc định khi mở dự án cũ; đọc dự án cũ không ghi lại manifest hoặc đổi cache dịch. VieNeu hiện chỉ hỗ trợ đích tiếng Việt. Schema sinh bản dịch dùng các khoảng ký tự Latin/tiếng Việt có neo, tách dấu ngoặc kép ASCII và backslash khỏi giá trị để giữ ranh giới JSON. Sau khi sinh vẫn kiểm tra JSON, ID, chữ/số, hệ chữ và ngôn ngữ; không dựa hoàn toàn vào grammar của backend.
 

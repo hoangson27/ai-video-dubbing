@@ -1,5 +1,7 @@
 # Vietnamese translation output and pre-TTS validation
 
+Historical plan: the retry and hard language gates here were superseded by the user's20/11 request. Current behavior is in `2026-11-20-single-pass-advisory-translation.md`: one automatic pass, retained output, advisory flags, no language-based TTS/export block.
+
 User request: target language defaults to Vietnamese; fix generated translations and validate before TTS. Existing failure2269 contains Chinese and VieNeu normalization returns no chunks. Audit found36 CJK-containing automatic translations, some mixed with Vietnamese.
 
 ## Decisions

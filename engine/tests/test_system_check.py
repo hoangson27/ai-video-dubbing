@@ -25,7 +25,7 @@ class SystemCheckTests(unittest.TestCase):
         rows = {item['name']: item for item in report['checks']}
         self.assertEqual(rows['Whisper CUDA']['status'], 'installed')
 
-    def _device_check(self, settings, detector_status=None):
+    def _device_check(self, settings, detector_status=None, full_report=False):
         with tempfile.TemporaryDirectory() as temp, ExitStack() as patches:
             data = Path(temp)
             for target, name, value in (
@@ -46,15 +46,26 @@ class SystemCheckTests(unittest.TestCase):
                 patches.enter_context(patch.object(system_check, '_package', side_effect=lambda distribution, *_:
                     (detector_status, 'Chạy Thiết lập tự động.') if distribution == 'lingua-language-detector'
                     else ('installed', 'fixture')))
-            return {item["name"]: item for item in system_check.check(settings, data)["checks"]}
+            if full_report:
+                patches.enter_context(patch.object(system_check.sys, 'version_info', (3, 11)))
+                patches.enter_context(patch.object(system_check.sys, 'prefix', str(data / 'venv')))
+                patches.enter_context(patch.object(system_check.sys, 'base_prefix', str(data / 'runtime')))
+                patches.enter_context(patch.object(system_check.struct, 'calcsize', return_value=8))
+                patches.enter_context(patch.object(system_check, 'resolve_tool', side_effect=lambda _, name: name))
+                patches.enter_context(patch.object(system_check, '_command', side_effect=lambda args: f'{args[0]} version fixture'))
+            report = system_check.check(settings, data)
+            return report if full_report else {item["name"]: item for item in report["checks"]}
 
-    def test_language_detector_is_a_required_setup_dependency(self):
+    def test_language_detector_status_remains_visible_without_blocking_readiness(self):
         for status in ('installed', 'missing', 'incompatible'):
             with self.subTest(status=status):
-                checks = self._device_check({'asr_device': 'cpu', 'tts_device': 'cpu'}, detector_status=status)
+                report = self._device_check({'asr_device': 'cpu', 'tts_device': 'cpu'}, detector_status=status, full_report=True)
+                checks = {item['name']: item for item in report['checks']}
                 self.assertIn('lingua-language-detector', checks)
                 self.assertEqual(checks['lingua-language-detector']['status'], status)
-                self.assertTrue(checks['lingua-language-detector'].get('required', True))
+                self.assertFalse(checks['lingua-language-detector'].get('required', True))
+                self.assertTrue(report['ready'])
+                self.assertTrue(checks['numpy'].get('required', True))
                 if status != 'installed':
                     self.assertIn('Thiết lập', checks['lingua-language-detector']['detail'])
 

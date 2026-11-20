@@ -23,7 +23,7 @@ def chat(translations):
 
 
 class TranslationTests(unittest.TestCase):
-    def test_resume_preserves_valid_existing_ids_and_retries_only_bad_values(self):
+    def test_resume_reuses_existing_strings_and_requests_only_missing_values(self):
         saved = []
         requested = []
 
@@ -35,14 +35,14 @@ class TranslationTests(unittest.TestCase):
                 prompt = json.loads(payload["messages"][1]["content"])
                 self.assertEqual(prompt["previous_translations"], {"1": "Bản sửa tay"})
                 self.assertEqual(payload["options"]["temperature"], 0)
-                self.assertEqual(payload["format"]["properties"]["2"]["minLength"], 1)
+                self.assertEqual(payload["format"]["properties"]["2"], {"type": "string"})
                 return chat({"2": "Bạn đi đâu?"})
             return {}
 
         with patch.object(providers, "ollama_request", side_effect=request):
             result = providers.OllamaTranslator({}).translate(
                 SEGMENTS, {}, lambda *_: None,
-                existing={"1": "Bản sửa tay", "2": " ", "unknown": "ignored"}, on_batch=saved.append,
+                existing={"1": "Bản sửa tay", "2": None, "unknown": "ignored"}, on_batch=saved.append,
             )
         self.assertEqual(requested, [["2"]])
         self.assertEqual(saved, [{"2": "Bạn đi đâu?"}])
@@ -55,10 +55,12 @@ class TranslationTests(unittest.TestCase):
             )
         self.assertEqual(result, {"1": "Một", "2": "Hai"})
 
-    def test_partial_callback_precedes_retry_and_survives_later_failure(self):
+    def test_completed_batch_survives_a_later_batch_technical_failure_without_retry(self):
         saved = {}
         requests = []
         logs = []
+        segments = [{"id": str(index), "start": index, "end": index + 1, "text": "Bonjour."} for index in range(9)]
+        first_batch = {str(index): f"Việt {index}" for index in range(8)}
 
         def request(endpoint, payload=None, **_):
             if endpoint == "/api/tags":
@@ -67,21 +69,21 @@ class TranslationTests(unittest.TestCase):
                 return {}
             requests.append(payload["format"]["required"])
             if len(requests) == 1:
-                response = chat({"2": " ", "1": "Chào Lina."})
+                response = chat(first_batch)
                 response.update(prompt_eval_count=123, eval_count=17, total_duration=9000000)
                 return response
-            self.assertEqual(saved, {"1": "Chào Lina."})
-            self.assertEqual(payload["format"]["required"], ["2"])
-            return chat({"2": ""})
+            self.assertEqual(saved, first_batch)
+            self.assertEqual(payload["format"]["required"], ["8"])
+            raise RuntimeError('transport failure')
 
         with patch.object(providers, "ollama_request", side_effect=request), patch.object(providers.time, "sleep"):
-            with self.assertRaisesRegex(RuntimeError, "2"):
+            with self.assertRaisesRegex(RuntimeError, "8"):
                 providers.OllamaTranslator({}).translate(
-                    SEGMENTS, {}, lambda level, message: logs.append(message), on_batch=saved.update,
+                    segments, {}, lambda level, message: logs.append(message), on_batch=saved.update,
                 )
-        self.assertEqual(saved, {"1": "Chào Lina."})
-        self.assertLessEqual(len(requests), 5)
-        self.assertTrue(any("1/2" in message for message in logs))
+        self.assertEqual(saved, first_batch)
+        self.assertEqual(requests, [[str(index) for index in range(8)], ["8"]])
+        self.assertTrue(any("8/9" in message for message in logs))
         self.assertTrue(any("123" in message and "17" in message for message in logs))
         self.assertFalse(any(SEGMENTS[0]["text"] in message for message in logs))
 
@@ -107,10 +109,10 @@ class TranslationTests(unittest.TestCase):
         with patch.object(providers, "ollama_request", side_effect=request):
             with self.assertRaises(Paused):
                 providers.OllamaTranslator({}).translate(SEGMENTS, {}, lambda *_: None, on_batch=checkpoint)
-        self.assertEqual(saved, {"1": "Chào Lina."})
+        self.assertEqual(saved, {"1": "Chào Lina.", "2": ""})
         self.assertEqual(len(chats), 1)
 
-    def test_repeated_invalid_group_is_split_without_changing_id_mapping(self):
+    def test_empty_group_is_saved_without_split_or_second_request(self):
         segments = [{"id": str(i), "start": i, "end": i + 1, "text": f"Line {i}"} for i in range(1, 5)]
         requests = []
         saved = []
@@ -128,30 +130,48 @@ class TranslationTests(unittest.TestCase):
 
         with patch.object(providers, "ollama_request", side_effect=request), patch.object(providers.time, "sleep"):
             result = providers.OllamaTranslator({}).translate(segments, {}, lambda *_: None, on_batch=saved.append)
-        self.assertEqual(requests, [["1", "2", "3", "4"], ["1", "2", "3", "4"], ["1", "2"], ["3", "4"]])
-        self.assertEqual(result, {"1": "Câu 1", "2": "Câu 2", "3": "Câu 3", "4": "Câu 4"})
-        self.assertEqual(saved, [{"1": "Câu 1", "2": "Câu 2"}, {"3": "Câu 3", "4": "Câu 4"}])
+        self.assertEqual(requests, [["1", "2", "3", "4"]])
+        self.assertEqual(result, {"1": "", "2": "", "3": "", "4": ""})
+        self.assertEqual(saved, [{"1": "", "2": "", "3": "", "4": ""}])
 
-    def test_duplicate_or_extra_ids_cannot_commit_a_partially_valid_response(self):
-        for content in ('{"1":"Good","1":"Duplicate","2":"Good"}', '{"1":"Good","2":"Good","99":"Bad"}'):
+    def test_duplicate_or_nonobject_json_is_a_single_request_technical_failure(self):
+        for content in ('{"1":"Good","1":"Duplicate","2":"Good"}', '["Good", "Other"]'):
             with self.subTest(content=content):
                 saved = []
                 response = chat({})
                 response["message"]["content"] = content
-                replies = iter([response, chat({"2": "Hai", "1": "Một"})])
+                requests = []
 
                 def request(endpoint, payload=None, **_):
                     if endpoint == "/api/tags":
                         return {"models": [MODEL]}
                     if endpoint == "/api/chat":
-                        self.assertEqual(saved, [])
-                        return next(replies)
+                        requests.append(payload)
+                        return response
                     return {}
 
                 with patch.object(providers, "ollama_request", side_effect=request), patch.object(providers.time, "sleep"):
-                    result = providers.OllamaTranslator({}).translate(SEGMENTS, {}, lambda *_: None, on_batch=saved.append)
-                self.assertEqual(result, {"1": "Một", "2": "Hai"})
-                self.assertEqual(saved, [{"1": "Một", "2": "Hai"}])
+                    with self.assertRaises(providers.TranslationContentExhausted):
+                        providers.OllamaTranslator({}).translate(SEGMENTS, {}, lambda *_: None, on_batch=saved.append)
+                self.assertEqual(saved, [])
+                self.assertEqual(len(requests), 1)
+
+    def test_extra_ids_are_ignored_while_requested_strings_are_saved(self):
+        saved, requests = [], []
+
+        def request(endpoint, payload=None, **_):
+            if endpoint == '/api/tags':
+                return {'models': [MODEL]}
+            if endpoint == '/api/chat':
+                requests.append(payload)
+                return chat({'1': '你好', '2': ' robe bleue ', '99': 'extra'})
+            return {}
+
+        with patch.object(providers, 'ollama_request', side_effect=request):
+            result = providers.OllamaTranslator({}).translate(SEGMENTS, {}, lambda *_: None, on_batch=saved.append)
+        self.assertEqual(result, {'1': '你好', '2': ' robe bleue '})
+        self.assertEqual(saved, [result])
+        self.assertEqual(len(requests), 1)
 
     def test_timing_logs_do_not_expose_provider_error_body(self):
         logs = []
@@ -197,12 +217,13 @@ class TranslationTests(unittest.TestCase):
             )
         self.assertEqual(options[0]["num_gpu"], 0)
 
-    def test_retries_invalid_ids_and_preserves_association(self):
+    def test_reordered_reply_preserves_id_association_in_one_request(self):
         translations = {"2": "Bạn đi đâu?", "1": "Chào Lina."}
-        responses = [{"models": [MODEL]}, chat({"99": "Chào"}), chat(translations), {}]
-        with patch.object(providers, "ollama_request", side_effect=responses), patch.object(providers.time, "sleep"):
+        responses = [{"models": [MODEL]}, chat(translations), {}]
+        with patch.object(providers, "ollama_request", side_effect=responses) as request:
             result = providers.OllamaTranslator({}).translate(SEGMENTS, {}, lambda *_: None)
         self.assertEqual(result, translations)
+        self.assertEqual(len([call for call in request.call_args_list if call.args[0] == '/api/chat']), 1)
 
     def test_single_segment_has_adjacent_context_and_only_its_id(self):
         def request(endpoint, payload=None, **_):
