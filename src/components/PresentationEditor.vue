@@ -7,6 +7,7 @@ import type { Presentation } from '../presentation'
 defineProps<{
   busy: boolean; dirty: boolean; previewBlock: string; duration: number
   media: { url: string } | null; rendering?: boolean; cancelling: boolean
+  compact?: boolean
 }>()
 const value = defineModel<Presentation>({ required: true })
 const start = defineModel<number>('start', { required: true })
@@ -19,7 +20,7 @@ defineEmits<{ save: []; preview: []; cancel: []; mediaError: [] }>()
 </script>
 
 <template>
-  <section class="panel presentation-panel" aria-labelledby="presentation-heading">
+  <section class="panel presentation-panel" :class="{ 'presentation-compact': compact }" aria-labelledby="presentation-heading">
     <div class="panel-title presentation-heading">
       <div><h2 id="presentation-heading"><StudioIcon name="volume" /> Âm lượng và phụ đề</h2><p class="micro">Lưu riêng cho dự án. Xem thử cả hình và âm thanh trước khi xuất.</p></div>
       <span class="chip" :class="dirty ? 'warn' : 'good'">{{ dirty ? 'Chưa lưu' : 'Đã lưu' }}</span>
@@ -35,7 +36,7 @@ defineEmits<{ save: []; preview: []; cancel: []; mediaError: [] }>()
         </div>
       </div>
       <label class="checkbox-field"><input v-model="value.subtitles.enabled" type="checkbox" /><span>Hiển thị phụ đề tiếng Việt trong video xuất</span></label>
-      <div class="subtitle-fields">
+      <details class="subtitle-style" :open="!compact"><summary>Kiểu chữ và vị trí phụ đề</summary><div class="subtitle-fields">
         <label>Kiểu chữ<select v-model="value.subtitles.font_family"><option v-for="font in subtitleFonts" :key="font" :value="font">{{ font }}</option></select></label>
         <label>Cỡ chữ<input v-model.number="value.subtitles.font_size" type="number" min="12" max="120" step="1" /></label>
         <label>Màu chữ<input v-model="value.subtitles.color" type="color" /></label>
@@ -47,6 +48,7 @@ defineEmits<{ save: []; preview: []; cancel: []; mediaError: [] }>()
       </div>
       <div class="panel-actions"><label class="checkbox-field"><input v-model="value.subtitles.bold" type="checkbox" /><span>In đậm</span></label><label class="checkbox-field"><input v-model="value.subtitles.italic" type="checkbox" /><span>In nghiêng</span></label></div>
       <p class="micro">Cỡ chữ và lề theo khung 1920 × 1080, tự co giãn theo kích thước video.</p>
+      </details>
     </fieldset>
     <p v-if="validation" class="micro warn-text" role="alert">{{ validation }}</p>
     <div class="presentation-actions form-grid">
@@ -72,6 +74,18 @@ defineEmits<{ save: []; preview: []; cancel: []; mediaError: [] }>()
 .subtitle-fields input[type=color] { width: 100%; height: 42px; padding: 4px; }
 .presentation-actions { display: flex; align-items: end; flex-wrap: wrap; gap: 12px; margin: 18px 0 10px; }
 .presentation-actions label { max-width: 190px; }
+.subtitle-style summary { color: var(--muted); font-size: 12px; font-weight: 600; }
+.subtitle-style .subtitle-fields { margin-top: 12px; }
+.presentation-compact { padding: 0; border: 0; border-radius: 0; margin: 0 0 16px; background: transparent; }
+.presentation-compact .presentation-heading { gap: 8px; align-items: center; }
+.presentation-compact .presentation-heading h2 { font-size: 13px; }
+.presentation-compact .presentation-heading p { display: none; }
+.presentation-compact .volume-fields { grid-template-columns: minmax(0, 1fr); gap: 12px; }
+.presentation-compact .volume-row input[type=number] { flex-basis: 56px; max-width: 56px; padding: 5px 7px; }
+.presentation-compact .subtitle-fields { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
+.presentation-compact .presentation-actions { display: grid; gap: 10px; margin-top: 14px; }
+.presentation-compact .presentation-actions label { max-width: none; }
+.presentation-compact .micro { font-size: 11px; }
 @media (max-width: 850px) { .subtitle-fields { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
 @media (max-width: 550px) { .volume-fields, .subtitle-fields { grid-template-columns: minmax(0, 1fr); } .presentation-heading { flex-wrap: wrap; } }
 </style>

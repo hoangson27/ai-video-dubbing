@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { isTauri } from '@tauri-apps/api/core'
 import { listen } from '@tauri-apps/api/event'
 import type { UnlistenFn } from '@tauri-apps/api/event'
@@ -10,6 +10,13 @@ import SettingsForm from './components/SettingsForm.vue'
 import SystemCheck from './components/SystemCheck.vue'
 import TranscriptEditor from './components/TranscriptEditor.vue'
 import PresentationEditor from './components/PresentationEditor.vue'
+import ProjectOptions from './components/ProjectOptions.vue'
+import ProjectLibrary from './components/ProjectLibrary.vue'
+import WorkflowColumn from './components/WorkflowColumn.vue'
+import ProcessingTime from './components/ProcessingTime.vue'
+import { columnForStage, columnStatus, stageActionBlock, studioColumns } from './studio'
+import type { StudioColumnId } from './studio'
+import { jobStatusLabels, stages, timestamp } from './workflow'
 import { presentationChanged, presentationDefaults, presentationPreviewBlock, presentationValidation } from './presentation'
 import type { Presentation } from './presentation'
 import { cancelEngine, engine, mediaUrl, pauseEngine, pickArtifact, pickDirectory, pickVideo } from './native'
@@ -17,23 +24,13 @@ import { applyDependencySettings, defaultSettings, hasDraftChange, mergeProjectU
 import type { CheckReport, DependencyInstallation, EngineEvent, Job, Metadata, Options, ProjectMode, Segment, Settings, SourceDraft, StageId, VoiceGenderOverride } from './workflow'
 
 const pages = [
-  { id: 'home', label: 'Bàn dựng', icon: 'film', title: 'Lồng tiếng video', description: 'Chọn video nguồn, thiết lập bản dịch và giọng đọc tiếng Việt.' },
-  { id: 'processing', label: 'Dự án', icon: 'activity', title: 'Dự án video', description: 'Xem kết quả từng bước, tiếp tục xử lý và mở các phiên bản đã xuất.' },
-  { id: 'editor', label: 'Lời thoại', icon: 'lines', title: 'Chỉnh lời thoại', description: 'Rà soát bản dịch, nghe từng đoạn và xuất lại video.' },
-  { id: 'system', label: 'Hệ thống', icon: 'pulse', title: 'Kiểm tra hệ thống', description: 'Xem tình trạng phần mềm, mô hình và khả năng tăng tốc trên máy này.' },
-  { id: 'settings', label: 'Cài đặt', icon: 'gear', title: 'Cài đặt', description: 'Chọn công cụ, mô hình và thư mục lưu video.' },
+  { id: 'home', label: 'Bàn làm việc', icon: 'film', title: 'Bàn làm việc', description: 'Theo dõi video từ lời gốc đến bản lồng tiếng hoàn chỉnh.' },
+  { id: 'projects', label: 'Video của tôi', icon: 'folder', title: 'Video của tôi', description: 'Mở lại dự án, tiếp tục xử lý và xem các bản xuất.' },
+  { id: 'system', label: 'Thiết lập', icon: 'pulse', title: 'Chuẩn bị để sử dụng', description: 'Ứng dụng tự kiểm tra và chuẩn bị những thành phần cần thiết.' },
+  { id: 'settings', label: 'Cài đặt', icon: 'gear', title: 'Cài đặt', description: 'Tùy chọn mặc định và nơi lưu dự án.' },
 ] as const
-type Page = (typeof pages)[number]['id']
+type Page = (typeof pages)[number]['id'] | 'processing' | 'editor'
 type Activity = 'check' | 'install' | 'select' | 'probe' | 'proxy' | 'voice' | 'run' | 'jobs' | 'edit' | 'export' | 'directory' | 'audio' | 'project' | 'presentation'
-
-const languages = [
-  ['auto', 'Tự động nhận diện'], ['zh', 'Tiếng Trung'], ['en', 'Tiếng Anh'],
-  ['ja', 'Tiếng Nhật'], ['ko', 'Tiếng Hàn'], ['vi', 'Tiếng Việt'],
-  ['fr', 'Tiếng Pháp'], ['de', 'Tiếng Đức'], ['es', 'Tiếng Tây Ban Nha'],
-] as const
-const deviceFields = [
-  { key: 'asr_device', label: 'Nhận dạng' }, { key: 'translation_device', label: 'Dịch thoại' }, { key: 'tts_device', label: 'Tạo giọng' },
-] as const
 
 const storageKey = 'dubbing.settings.v1'
 function loadSettings(): Settings {
@@ -61,8 +58,12 @@ const pausing = ref(false)
 const resultMedia = ref<{ path: string; url: string; video: boolean } | null>(null)
 const deleteConfirm = ref<Job | null>(null)
 const report = ref<CheckReport | null>(null)
-const tab = ref<Page>('system')
-const currentPage = computed(() => pages.find((page) => page.id === tab.value) ?? pages[0])
+const tab = ref<Page>('home')
+const detailsOpen = ref(false)
+const boardElement = ref<HTMLElement | null>(null)
+const activeColumn = ref<StudioColumnId>('video')
+const selectedCueId = ref('')
+const seekRequest = ref<{ time: number; nonce: number } | null>(null)
 const activity = ref<Activity | null>(null)
 const busy = computed(() => activity.value !== null)
 const ready = computed(() => report.value?.ready ?? false)
@@ -74,11 +75,13 @@ const videoError = ref(false)
 const voiceUrl = ref('')
 const segmentAudio = ref<{ id: string; url: string } | null>(null)
 const currentJob = ref<Job | null>(null)
+let displayedJobId = ''
 const jobs = ref<Job[]>([])
 const drafts = ref<Record<string, string>>({})
 const pendingByJob = new Map<string, Record<string, string>>()
 const sourceDrafts = ref<Record<string, SourceDraft>>({})
 const pendingSourceByJob = new Map<string, Record<string, SourceDraft>>()
+const pendingProjectByJob = new Map<string, { options: Options; settings: Settings }>()
 const presentationDraft = ref<Presentation>(presentationDefaults())
 const pendingPresentationByJob = new Map<string, Presentation>()
 const presentationStart = ref(0)
@@ -98,6 +101,8 @@ const projectDirty = computed(() => !!currentJob.value && (
 ))
 const progress = ref(0)
 const stage = ref('')
+const progressCue = ref<{ stage: string; id: string } | null>(null)
+const followColumns = ref(true)
 const processMessage = ref('')
 const processingSource = ref('')
 const logs = ref<string[]>([])
@@ -110,14 +115,67 @@ const error = ref('')
 const hint = ref('')
 const unlisten: UnlistenFn[] = []
 let disposed = false
+let artifactPreviewRequest = 0
+let segmentPreviewRequest = 0
 
 const basename = (path: string) => path.split(/[\\/]/).at(-1) || path
 const filename = computed(() => basename(source.value))
 const startBlock = computed(() => processingBlock(report.value, metadata.value, options.value.voice, options.value))
 
 function navigate(page: Page) {
-  tab.value = page
+  if (page === 'processing' || page === 'editor') {
+    tab.value = 'home'
+    if (page === 'editor') focusColumn('translation')
+  } else tab.value = page
 }
+
+function focusColumn(id: StudioColumnId) {
+  activeColumn.value = id
+  tab.value = 'home'
+  void nextTick(() => {
+    boardElement.value?.querySelector<HTMLElement>('#column-' + id)?.scrollIntoView({
+      behavior: window.matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth', block: 'nearest', inline: 'start',
+    })
+  })
+}
+
+function selectCue(segment: Segment) { selectedCueId.value = segment.id }
+function seekCue(segment: Segment) {
+  selectedCueId.value = segment.id
+  seekRequest.value = { time: segment.start, nonce: (seekRequest.value?.nonce ?? 0) + 1 }
+}
+const processing = computed(() => activity.value === 'run' || activity.value === 'export')
+const allDirty = computed(() => editorDirty.value || sourceDirty.value || projectDirty.value || presentationDirty.value)
+const runDisabledReason = computed(() => {
+  if (!currentJob.value) return 'Chọn video để bắt đầu.'
+  if (busy.value) return 'Chờ tác vụ hiện tại hoàn tất.'
+  if (allDirty.value) return 'Lưu các thay đổi trước khi xử lý.'
+  if (currentJob.value.legacy) return 'Chuyển dữ liệu cũ thành dự án trong Chi tiết xử lý.'
+  return startBlock.value
+})
+const activeStageLabel = computed(() => stages.find((item) => item.id === stage.value)?.label || 'Đang xử lý')
+const selectedCue = computed(() => currentJob.value?.segments.find((item) => item.id === selectedCueId.value) ?? currentJob.value?.segments[0])
+const translatedCount = computed(() => currentJob.value?.segments.filter((item) => typeof item.translation === 'string').length ?? 0)
+const speechCount = computed(() => currentJob.value?.segments.filter((item) => !!item.audio_path).length ?? 0)
+const reviewCount = computed(() => currentJob.value?.segments.filter((item) => !!item.translation_error || !!item.translation_needs_review || !!item.translation_stale).length ?? 0)
+function rerun(id: StageId) { return currentJob.value?.stages?.[id]?.status === 'ready' }
+function runBlock(id: StageId) { return stageActionBlock(currentJob.value, id, ready.value, exportReady.value, busy.value, allDirty.value, rerun(id)) }
+function openDetails(id?: StageId) { if (id) selectStage(id); detailsOpen.value = true }
+function closeDetails() { detailsOpen.value = false }
+function showEditor() { closeDetails(); focusColumn('translation') }
+function openBoard() { closeDetails(); focusColumn('video') }
+function readColumnScroll() {
+  const board = boardElement.value
+  if (!board) return
+  const left = board.getBoundingClientRect().left
+  const columns = [...board.querySelectorAll<HTMLElement>('[data-column]')]
+  const nearest = columns.sort((a, b) => Math.abs(a.getBoundingClientRect().left - left) - Math.abs(b.getBoundingClientRect().left - left))[0]
+  if (nearest) activeColumn.value = nearest.dataset.column as StudioColumnId
+}
+watch(() => currentJob.value?.id, () => { selectedCueId.value = currentJob.value?.segments[0]?.id || ''; seekRequest.value = null; progressCue.value = null; followColumns.value = true; artifactPreviewRequest++; segmentPreviewRequest++ })
+watch(() => currentJob.value?.segments, (segments) => {
+  if (!segments?.some((item) => item.id === selectedCueId.value)) selectedCueId.value = segments?.[0]?.id || ''
+})
 
 function errorMessage(cause: unknown) {
   return typeof cause === 'string' ? cause : cause instanceof Error ? cause.message : 'Đã xảy ra lỗi khi chạy tác vụ.'
@@ -232,13 +290,9 @@ async function inspectSource(path: string) {
   usingProxy.value = false
   videoError.value = false
   activity.value = 'probe'
-  try {
-    sourceUrl.value = await mediaUrl(path)
-  } catch {
-    videoError.value = true
-  }
   const job = await engine(settings.value, 'create_project', { source: path, options: { ...options.value }, copy_source: copySource.value })
   showJob(job)
+  await loadSourceMedia(job)
   source.value = job.source
   metadata.value = job.metadata ?? await engine(settings.value, 'probe', { source: path })
   selectedStage.value = 'probe'
@@ -281,6 +335,8 @@ function previewVoice(voice = options.value.voice) {
 }
 
 function rememberDrafts(job: Job) {
+  if (projectDirty.value) pendingProjectByJob.set(job.id, { options: { ...options.value }, settings: { ...projectSettings.value } })
+  else pendingProjectByJob.delete(job.id)
   if (presentationChanged(presentationDraft.value, job.presentation)) pendingPresentationByJob.set(job.id, presentationDefaults(presentationDraft.value))
   else pendingPresentationByJob.delete(job.id)
   const changed = job.segments.filter((segment) => hasDraftChange(drafts.value[segment.id], segment.translation))
@@ -321,7 +377,16 @@ function storeJob(job: Job) {
 }
 
 function showJob(job: Job) {
+  const changedProject = currentJob.value?.id !== job.id
+  if (!changedProject && currentJob.value && displayedJobId === job.id) rememberDrafts(currentJob.value)
   storeJob(job)
+  if (changedProject) {
+    usingProxy.value = false
+    videoError.value = false
+    sourceUrl.value = ''
+    selectedCueId.value = job.segments[0]?.id || ''
+    seekRequest.value = null
+  }
   segmentAudio.value = null
   stage.value = job.stage
   progress.value = job.status === 'completed' ? 100 : 0
@@ -330,18 +395,33 @@ function showJob(job: Job) {
   processingSource.value = job.source
   source.value = job.source
   metadata.value = job.metadata ?? null
-  options.value = { ...job.options, target_language: job.options.target_language ?? 'vi' }
+  const projectDraft = pendingProjectByJob.get(job.id)
+  const savedOptions = projectDraft?.options ?? job.options
+  options.value = { ...savedOptions, target_language: savedOptions.target_language ?? 'vi' }
   mode.value = job.mode ?? 'auto'
-  projectSettings.value = { ...settings.value, ...job.settings }
+  projectSettings.value = projectDraft?.settings ? { ...projectDraft.settings } : { ...settings.value, ...job.settings }
+  displayedJobId = job.id
   resultMedia.value = null
   selectedStage.value = (['probe', 'extract', 'transcribe', 'translate', 'synthesize', 'align', 'mux'].includes(job.stage) ? job.stage : 'probe') as StageId
+}
+
+async function loadSourceMedia(job: Job) {
+  usingProxy.value = false
+  sourceUrl.value = ''
+  videoError.value = false
+  try {
+    const url = await mediaUrl(job.source)
+    if (currentJob.value?.id === job.id && currentJob.value.source === job.source) sourceUrl.value = url
+  } catch {
+    if (currentJob.value?.id === job.id) videoError.value = true
+  }
 }
 
 function openJob(job: Job) {
   void perform('jobs', async () => {
     showJob(await engine(settings.value, 'get_job', { job_id: job.id }))
     navigate('processing')
-    try { sourceUrl.value = await mediaUrl(job.source); videoError.value = false } catch { sourceUrl.value = ''; videoError.value = true }
+    if (currentJob.value) await loadSourceMedia(currentJob.value)
   })
 }
 
@@ -365,6 +445,7 @@ function processVideo(_retry = false) {
     processingSource.value = saved?.source || source.value
     progress.value = 0
     stage.value = ''
+    progressCue.value = null
     processMessage.value = 'Đang khởi động engine'
     logs.value = []
     cancelling.value = false
@@ -376,7 +457,7 @@ function processVideo(_retry = false) {
       const job = await engine(settings.value, 'run', { job_id: saved.id, verify_packets, mode: mode.value, ...(stopAfter.value ? { stop_after: stopAfter.value } : {}) })
       canCancel.value = false
       showJob(job)
-      if (job.status === 'completed') navigate('editor')
+      if (job.status === 'completed') focusColumn('result')
     } catch (cause) {
       canCancel.value = false
       processMessage.value = cancelling.value ? 'Đã gửi yêu cầu hủy xử lý.' : 'Tác vụ đã dừng.'
@@ -430,6 +511,7 @@ function runStage(id: StageId, force = false) {
     freezePreviousTiming(job)
     selectedStage.value = id
     stage.value = id
+    progressCue.value = null
     progress.value = 0
     logs.value = []
     processMessage.value = 'Đang chuẩn bị chạy bước đã chọn'
@@ -471,6 +553,7 @@ function updateProject(nextMode?: ProjectMode) {
     storeJob(updated)
     if (nextMode) mode.value = nextMode
     else {
+      pendingProjectByJob.delete(job.id)
       options.value = { ...updated.options }
       projectSettings.value = { ...settings.value, ...updated.settings }
       hint.value = 'Đã lưu tùy chọn. Các bước bị ảnh hưởng được đánh dấu cần cập nhật.'
@@ -553,9 +636,12 @@ function selectStage(id: StageId) {
 }
 
 async function previewArtifact(path: string) {
+  const jobId = currentJob.value?.id
+  const request = ++artifactPreviewRequest
   try {
-    resultMedia.value = { path, url: await mediaUrl(path), video: /\.(mp4|mkv|mov|webm)$/i.test(path) }
-  } catch (cause) { error.value = errorMessage(cause) }
+    const url = await mediaUrl(path)
+    if (currentJob.value?.id === jobId && request === artifactPreviewRequest) resultMedia.value = { path, url, video: /\.(mp4|mkv|mov|webm)$/i.test(path) }
+  } catch (cause) { if (currentJob.value?.id === jobId && request === artifactPreviewRequest) error.value = errorMessage(cause) }
 }
 
 type ProjectAction = 'open_project_folder' | 'open_project_output' | 'forget_project' | 'delete_project' | 'clean_project'
@@ -572,6 +658,7 @@ function manageProject(action: ProjectAction, confirmed = false, target: Job | n
       if (action === 'delete_project') {
         pendingByJob.delete(job.id)
         pendingSourceByJob.delete(job.id)
+        pendingProjectByJob.delete(job.id)
         pendingPresentationByJob.delete(job.id)
       } else if (currentJob.value?.id === job.id) rememberDrafts(job)
       if (currentJob.value?.id === job.id) {
@@ -607,6 +694,7 @@ function duplicateProject() {
     const path = await pickVideo()
     if (!path) return
     showJob(await engine(settings.value, 'create_project', { source: path, options: { ...options.value }, copy_source: copySource.value, new_project: true }))
+    if (currentJob.value) await loadSourceMedia(currentJob.value)
     navigate('processing')
   })
 }
@@ -617,7 +705,7 @@ function openProject() {
     if (!path) return
     showJob(await engine(settings.value, 'open_project', { path }))
     navigate('processing')
-    try { sourceUrl.value = await mediaUrl(source.value); videoError.value = false } catch { sourceUrl.value = ''; videoError.value = true }
+    if (currentJob.value) await loadSourceMedia(currentJob.value)
   })
 }
 
@@ -628,8 +716,7 @@ function relinkSource() {
     const path = await pickVideo()
     if (!path) return
     showJob(await engine(settings.value, 'relink_source', { job_id: job.id, source: path }))
-    sourceUrl.value = await mediaUrl(path)
-    videoError.value = false
+    if (currentJob.value) await loadSourceMedia(currentJob.value)
     hint.value = 'Đã xác minh và liên kết lại đúng video nguồn.'
   })
 }
@@ -671,10 +758,13 @@ function editSegment(action: 'save' | 'translate' | 'regenerate', segment: Segme
 async function previewSegment(segment: Segment) {
   const path = segment.audio_path
   if (!path) return
+  const jobId = currentJob.value?.id
+  const request = ++segmentPreviewRequest
   try {
     segmentAudio.value = null
-    segmentAudio.value = { id: segment.id, url: await mediaUrl(path) }
-  } catch (cause) { error.value = errorMessage(cause) }
+    const url = await mediaUrl(path)
+    if (currentJob.value?.id === jobId && request === segmentPreviewRequest) segmentAudio.value = { id: segment.id, url }
+  } catch (cause) { if (currentJob.value?.id === jobId && request === segmentPreviewRequest) error.value = errorMessage(cause) }
 }
 
 function exportJob() {
@@ -684,6 +774,7 @@ function exportJob() {
     freezePreviousTiming(job)
     progress.value = 0
     stage.value = ''
+    progressCue.value = null
     processMessage.value = 'Đang chuẩn bị xuất video'
     processingSource.value = job.source
     logs.value = []
@@ -695,7 +786,7 @@ function exportJob() {
       const updated = await engine(settings.value, 'export', { job_id: job.id, verify_packets: settings.value.verify_packets })
       canCancel.value = false
       showJob(updated)
-      if (updated.status === 'completed') navigate('editor')
+      if (updated.status === 'completed') focusColumn('result')
     } catch (cause) {
       canCancel.value = false
       try {
@@ -750,7 +841,12 @@ function onEngineEvent(payload: EngineEvent) {
   if (payload.type === 'progress') {
     canCancel.value = payload.progress < 100
     progress.value = Math.max(0, Math.min(100, payload.progress))
+    if (stage.value !== payload.stage) progressCue.value = null
     stage.value = payload.stage
+    if (['translate', 'synthesize'].includes(payload.stage) && typeof payload.segment_id === 'string'
+      && currentJob.value?.segments.some((segment) => segment.id === payload.segment_id)) {
+      progressCue.value = { stage: payload.stage, id: payload.segment_id }
+    }
     processMessage.value = payload.message
   }
   if (payload.type === 'log' || payload.type === 'progress') {
@@ -783,6 +879,7 @@ onMounted(async () => {
   }
   if (disposed) return
   const returning = localStorage.getItem('dubbing.seenSystemCheck') === 'yes'
+  if (!returning) tab.value = 'system'
   await checkSystem(returning)
 })
 
@@ -793,167 +890,147 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-    <div class="studio">
-    <aside class="rail">
-      <div class="brand">
-        <div class="brand-mark"><StudioIcon name="wave" :size="25" /></div>
-        <div><strong>AI Video Dubbing</strong><span>Studio lồng tiếng</span></div>
-      </div>
-      <nav aria-label="Khu vực làm việc">
-        <button v-for="page in pages" :key="page.id" type="button" :aria-current="tab === page.id ? 'page' : undefined"
-          @click="navigate(page.id)">
-          <StudioIcon :name="page.icon" :size="19" /> <span>{{ page.label }}</span>
-          <i v-if="page.id === 'processing' && (activity === 'run' || activity === 'export')" class="running-dot" aria-label="Đang chạy"></i>
+  <div class="studio-app">
+    <header class="app-bar">
+      <a class="brand" href="#" aria-label="AI Video Dubbing — bàn làm việc" @click.prevent="navigate('home')">
+        <span class="brand-mark"><StudioIcon name="wave" :size="23" /></span>
+        <strong>AI Video Dubbing</strong>
+      </a>
+      <nav class="app-navigation" aria-label="Khu vực làm việc">
+        <button v-for="page in pages" :key="page.id" type="button" :aria-current="tab === page.id ? 'page' : undefined" @click="navigate(page.id)">
+          <StudioIcon :name="page.icon" :size="17" /><span>{{ page.label }}</span>
+          <i v-if="page.id === 'home' && processing" class="running-dot" aria-label="Đang xử lý"></i>
         </button>
       </nav>
-      <div class="rail-footer"><StudioIcon name="shield" :size="17" /> <span>Xử lý trên máy</span></div>
-    </aside>
+      <button type="button" class="chip system-chip" :class="{ good: ready, warn: !ready }" @click="navigate('system')">
+        <span class="status-dot" aria-hidden="true"></span>
+        {{ activity === 'install' ? 'Đang thiết lập' : ready ? 'Sẵn sàng' : activity === 'check' ? 'Đang kiểm tra' : 'Cần thiết lập' }}
+      </button>
+    </header>
 
-    <main class="workspace">
-      <header class="workspace-header">
-        <div>
-          <h1>{{ currentPage.title }}</h1>
-          <p>{{ currentPage.description }}</p>
+    <div v-if="error || hint" :role="error ? 'alert' : 'status'" class="notice app-notice" :class="{ error: error, info: !error }">
+      <StudioIcon :name="error ? 'alert' : 'check'" :size="18" /><span>{{ error || hint }}</span>
+      <button class="plain-icon" type="button" aria-label="Đóng thông báo" @click="error = ''; hint = ''"><StudioIcon name="close" :size="17" /></button>
+    </div>
+
+    <main v-if="tab === 'home'" class="board-workspace">
+      <section class="project-toolbar" aria-label="Điều khiển dự án">
+        <div class="project-identity">
+          <span class="project-eyebrow">{{ currentJob ? 'Dự án đang mở' : 'Lồng tiếng tiếng Việt' }}</span>
+          <h1 :title="currentJob?.title || filename">{{ currentJob?.title || filename || 'Bắt đầu với một video' }}</h1>
+          <div class="project-state">
+            <span v-if="currentJob" class="chip" :class="processing ? 'active' : currentJob.status === 'failed' ? 'error' : currentJob.output ? 'good' : 'neutral'">{{ processing ? 'Đang xử lý' : jobStatusLabels[currentJob.status] }}</span>
+            <span v-if="allDirty" class="micro warn-text">Có thay đổi chưa lưu</span>
+            <span v-else-if="currentJob" class="micro"><StudioIcon name="check" :size="13" /> Kết quả đã lưu trong dự án</span>
+            <span v-else class="micro">Chọn video, chọn giọng và để ứng dụng xử lý.</span>
+          </div>
         </div>
-        <button type="button" class="chip system-chip" :class="{ good: ready, warn: !ready }" @click="navigate('system')">
-          <span class="status-dot" aria-hidden="true"></span>
-          {{ activity === 'install' ? 'Đang cài đặt môi trường' : ready ? 'Hệ thống sẵn sàng' : activity === 'check' ? 'Đang kiểm tra hệ thống' : 'Kiểm tra hệ thống' }}
-        </button>
-      </header>
-      <div v-if="error || hint" :role="error ? 'alert' : 'status'" class="notice top-notice" :class="{ error: error, warn: !error }">
-        <StudioIcon :name="error ? 'alert' : 'pulse'" :size="19" />
-        <span>{{ error || hint }}</span>
-        <button class="plain-icon" type="button" aria-label="Đóng thông báo" @click="error = ''; hint = ''"><StudioIcon name="close" :size="17" /></button>
+        <div class="project-toolbar-actions">
+          <button class="btn" type="button" :disabled="busy" @click="chooseVideo"><StudioIcon name="file" :size="16" /> Thêm video</button>
+          <button v-if="currentJob" class="btn" type="button" @click="openDetails()"><StudioIcon name="activity" :size="16" /> Chi tiết xử lý</button>
+          <template v-if="processing">
+            <button class="btn primary" :disabled="pausing || cancelling" @click="pause"><StudioIcon name="stop" :size="16" /> {{ pausing ? 'Đang lưu để tạm dừng…' : 'Tạm dừng để chỉnh sửa' }}</button>
+            <button class="btn danger" :disabled="cancelling || !canCancel" @click="cancel">{{ cancelling ? 'Đang dừng…' : 'Dừng ngay' }}</button>
+          </template>
+          <button v-else class="btn primary" type="button" :disabled="!!runDisabledReason" :title="runDisabledReason" @click="processVideo()"><StudioIcon name="play" :size="17" /> {{ mode === 'manual' ? 'Chạy bước đã chọn' : currentJob?.status === 'paused' ? 'Tiếp tục tự động' : 'Chạy tự động' }}</button>
+        </div>
+      </section>
+
+      <div class="board-context">
+        <div class="mode-controls">
+          <label>Chế độ <select :value="mode" :disabled="busy || !currentJob || currentJob.legacy" @change="updateProject(($event.target as HTMLSelectElement).value as ProjectMode)"><option value="auto">Tự động toàn bộ</option><option value="manual">Từng bước</option></select></label>
+          <label v-if="mode === 'auto'">Dừng sau <select v-model="stopAfter" :disabled="busy"><option value="">Video hoàn chỉnh</option><option v-for="item in stages.slice(0, -1)" :key="item.id" :value="item.id">{{ item.label }}</option></select></label>
+          <button v-else class="text-button" type="button" @click="openDetails(selectedStage)">Bước đang chọn: {{ stages.find(item => item.id === selectedStage)?.label }}</button>
+        </div>
+        <ProcessingTime v-if="currentJob" :timing="currentJob.timing" :active="processing" compact />
+        <p v-if="!processing && runDisabledReason && currentJob" class="micro run-reason">{{ runDisabledReason }}</p>
       </div>
 
-      <PresentationEditor v-if="currentJob && (tab === 'home' || tab === 'processing' || tab === 'editor')"
-        v-model="presentationDraft" v-model:start="presentationStart" :busy="busy" :dirty="presentationDirty"
-        :preview-block="previewPresentationBlock" :duration="currentJob.metadata?.duration || 0" :media="presentationMedia"
-        :rendering="activity === 'presentation'" :cancelling="cancelling" @save="savePresentation" @preview="previewPresentation" @cancel="cancel"
-        @media-error="error = 'Không phát được bản xem thử.'" />
+      <div v-if="currentJob?.source_available === false" class="notice warn board-alert"><StudioIcon name="alert" :size="18" /><span>Không tìm thấy video gốc. Chọn lại video để tiếp tục.</span><button class="btn small" :disabled="busy" @click="relinkSource">Chọn lại video</button></div>
+      <div v-if="currentJob?.legacy" class="notice warn board-alert"><StudioIcon name="folder" :size="18" /><span>Dự án từ phiên bản cũ cần được chuyển sang thư mục riêng.</span><button class="btn small" :disabled="busy" @click="migrateProject">Chuyển thành dự án</button></div>
+      <div v-if="currentJob?.error && !processing" class="notice error board-alert"><StudioIcon name="alert" :size="18" /><span>{{ currentJob.error }}</span><button class="btn small" @click="openDetails()">Xem chi tiết</button></div>
 
-      <template v-if="tab === 'home'">
-        <div class="source-project-bar form-grid">
-          <label class="checkbox-field"><input v-model="copySource" type="checkbox" :disabled="busy" /><span>Sao chép video gốc vào dự án khi chọn video<span class="micro">Bỏ chọn để tham chiếu tệp gốc và tiết kiệm dung lượng.</span></span></label>
-          <button v-if="currentJob" class="btn" @click="navigate('processing')"><StudioIcon name="folder" :size="17" /> Mở các bước của dự án</button>
-        </div>
-        <div class="split home-split">
-          <VideoSource :filename="filename" :metadata="metadata" :video-url="sourceUrl" :video-error="videoError"
-            :using-proxy="usingProxy" :busy="busy" :probing="activity === 'probe'" @pick="chooseVideo"
-            @failed="videoError = true" @proxy="preparePreview" />
-          <section class="panel options-panel">
-            <div class="panel-title"><h2><StudioIcon name="wave" /> Tùy chọn lồng tiếng</h2></div>
-            <fieldset class="form-grid" :disabled="busy">
-              <label v-if="metadata?.audio_tracks.length">Track âm thanh dùng để nhận dạng
-                <select v-model.number="options.audio_track"><option :value="undefined">Track âm thanh đầu tiên</option><option v-for="(track, index) in metadata.audio_tracks" :key="track.index" :value="track.index">Track {{ index + 1 }} · {{ track.codec || 'Âm thanh' }}{{ track.language && track.language !== 'und' ? ' · ' + track.language : '' }}</option></select>
-              </label>
-              <div class="grid grid-cols-2 gap-3 language-fields">
-                <label>Ngôn ngữ nguồn
-                  <select v-model="options.source_language">
-                    <option v-for="[value, label] in languages" :key="value" :value="value">{{ label }}</option>
-                  </select>
-                </label>
-                <label>Ngôn ngữ đích<select v-model="options.target_language"><option value="vi">Tiếng Việt</option></select></label>
-              </div>
-              <label>Chế độ giọng đọc
-                <select :value="options.voice_mode || 'single'" @change="setVoiceMode(($event.target as HTMLSelectElement).value as 'single' | 'gender')"><option value="single">Một giọng cho toàn bộ video</option><option value="gender">Hai giọng theo nam/nữ trong video</option></select>
-              </label>
-              <div v-if="options.voice_mode === 'gender'" class="form-grid">
-                <div v-for="choice in [{ key: 'male_voice' as const, gender: 'male', label: 'Giọng nam' }, { key: 'female_voice' as const, gender: 'female', label: 'Giọng nữ' }]" :key="choice.key">
-                  <label :for="choice.key">{{ choice.label }}</label>
-                  <div class="input-row"><select :id="choice.key" v-model="options[choice.key]" @change="voiceUrl = ''"><option value="" disabled>Chọn giọng</option><option v-for="voice in report?.voices.filter((voice) => !voice.gender || voice.gender === 'unknown' || voice.gender === choice.gender)" :key="voice.id" :value="voice.id">{{ voice.label }}</option></select><button class="btn" type="button" :disabled="!ready || !options[choice.key]" @click="previewVoice(options[choice.key])"><StudioIcon name="volume" :size="17" /> Nghe thử</button></div>
-                </div>
-                <p class="micro">Tự ước lượng giọng nguồn theo từng đoạn. Đoạn không rõ dùng giọng dự phòng; có thể sửa nhãn trong Lời thoại.</p>
-                <button v-if="!report?.checks.some((item) => item.id === 'voice_gender' && item.status === 'installed')" class="btn small" type="button" @click="navigate('system')">Thiết lập mô hình nam/nữ</button>
-              </div>
-              <div>
-                <label for="voice">{{ options.voice_mode === 'gender' ? 'Giọng dự phòng khi không xác định được' : 'Giọng đọc' }}</label>
-                <div class="input-row">
-                  <select id="voice" v-model="options.voice" :disabled="!report?.voices.length" @change="voiceUrl = ''">
-                    <option value="" disabled>{{ report?.voices.length ? 'Chọn giọng' : 'Chưa có giọng khả dụng' }}</option>
-                    <option v-for="voice in report?.voices" :key="voice.id" :value="voice.id">{{ voice.label }}</option>
-                  </select>
-                  <button class="btn" type="button" :disabled="!ready || !options.voice" @click="previewVoice(options.voice)">
-                    <StudioIcon name="volume" :size="17" /> {{ activity === 'voice' ? 'Đang tạo' : 'Nghe thử' }}
-                  </button>
-                </div>
-              </div>
-              <audio v-if="voiceUrl" :key="voiceUrl" :src="voiceUrl" controls autoplay aria-label="Mẫu giọng đọc"
-                @error="error = 'Không phát được mẫu giọng đọc.'" />
-              <label class="range-label">
-                <span>Tốc độ đọc <output>{{ options.speed.toFixed(2) }}×</output></span>
-                <input v-model.number="options.speed" type="range" min="0.85" max="1.20" step="0.05" @input="voiceUrl = ''" />
-              </label>
-              <details class="advanced">
-                <summary>Văn phong và thuật ngữ</summary>
-                <div class="form-grid mt-3">
-                  <label>Văn phong <input v-model.trim="options.style" placeholder="Ví dụ: tự nhiên, ngắn gọn" maxlength="500" /></label>
-                  <label>Thuật ngữ
-                    <textarea v-model.trim="options.glossary" rows="3" placeholder="Mỗi dòng một thuật ngữ, ví dụ: rendering = kết xuất" maxlength="5000" />
-                  </label>
-                </div>
-              </details>
-              <details class="advanced">
-                <summary>Mô hình và thiết bị của dự án</summary>
-                <div class="form-grid mt-3">
-                  <label>Mô hình nhận dạng
-                    <select v-model="projectSettings.whisper_model"><option value="large-v3-turbo">Whisper Large v3 Turbo (mặc định)</option><option value="small">Whisper Small</option><option value="medium">Whisper Medium</option><option value="large-v3">Whisper Large v3</option><option v-if="!['large-v3-turbo', 'small', 'medium', 'large-v3'].includes(projectSettings.whisper_model)" :value="projectSettings.whisper_model">{{ projectSettings.whisper_model }}</option></select>
-                    <span class="micro">Đổi model sẽ đánh dấu bước nhận dạng và các bước sau cần cập nhật.</span>
-                  </label>
-                  <label>Mô hình dịch
-                    <select v-model="projectSettings.ollama_model"><option value="qwen2.5:3b">Qwen 2.5 · 3B (mặc định)</option><option value="qwen2.5:7b">Qwen 2.5 · 7B</option><option v-if="!['qwen2.5:3b', 'qwen2.5:7b'].includes(projectSettings.ollama_model)" :value="projectSettings.ollama_model">{{ projectSettings.ollama_model }}</option></select>
-                  </label>
-                  <div class="device-fields"><label v-for="field in deviceFields" :key="field.key">{{ field.label }}<select v-model="projectSettings[field.key]"><option value="auto">Tự động</option><option value="cpu">CPU</option><option value="gpu">GPU</option></select></label></div>
-                </div>
-              </details>
-            </fieldset>
-            <div class="launch">
-              <button v-if="currentJob && projectDirty" class="btn" type="button" :disabled="busy" @click="updateProject()"><StudioIcon name="check" :size="17" /> Lưu tùy chọn dự án</button>
-              <button class="btn primary" type="button" :disabled="busy || !!startBlock || !currentJob || projectDirty || editorDirty || sourceDirty || presentationDirty" @click="processVideo()">
-                <StudioIcon name="play" :size="18" /> {{ mode === 'manual' ? 'Chạy bước đã chọn' : 'Chạy tự động' }}
-              </button>
-              <p class="micro">{{ projectDirty ? 'Lưu tùy chọn trước khi xử lý.' : startBlock || 'Xem các bước để chọn chế độ từng bước hoặc dừng sau một kết quả.' }}</p>
+      <nav class="column-navigation" aria-label="Chuyển tới công đoạn">
+        <button v-for="(column, index) in studioColumns" :key="column.id" :aria-current="activeColumn === column.id ? 'step' : undefined" @click="focusColumn(column.id)">
+          <span class="column-nav-number">{{ index + 1 }}</span>{{ column.title }}
+          <span v-if="columnStatus(currentJob, column.id, stage, processing) === 'ready'" class="nav-done" aria-label="Đã có kết quả"><StudioIcon name="check" :size="14" /></span>
+          <span v-else-if="column.id === 'translation' && reviewCount" class="review-badge">{{ reviewCount }}</span>
+        </button>
+        <span class="scroll-instruction"><StudioIcon name="arrow" :size="15" /> Cuộn ngang để xem các bước</span>
+      </nav>
+
+      <div ref="boardElement" class="workflow-board" tabindex="0" aria-label="Năm công đoạn lồng tiếng, cuộn ngang" @scroll.passive="readColumnScroll">
+        <WorkflowColumn v-for="(column, index) in studioColumns" :id="column.id" :key="column.id" :title="column.title" :description="column.description" :index="index" :status="columnStatus(currentJob, column.id, stage, processing)">
+          <template v-if="column.id === 'video'">
+            <VideoSource :filename="filename" :metadata="metadata" :video-url="sourceUrl" :video-error="videoError" :using-proxy="usingProxy" :busy="busy" :probing="activity === 'probe'" :seek-request="seekRequest" compact @pick="chooseVideo" @failed="videoError = true" @proxy="preparePreview" />
+            <div v-if="currentJob" class="column-section">
+              <h3>Tùy chọn lồng tiếng</h3>
+              <ProjectOptions v-model="options" v-model:project-settings="projectSettings" :busy="busy" :ready="ready" :report="report" :metadata="metadata" :voice-url="voiceUrl" :activity="activity" @clear-voice="voiceUrl = ''" @preview-voice="previewVoice" @voice-mode="setVoiceMode" @system="navigate('system')" @audio-error="error = 'Không phát được mẫu giọng đọc.'" />
+              <button v-if="projectDirty" class="btn primary column-save" :disabled="busy" @click="updateProject()"><StudioIcon name="check" :size="16" /> Lưu tùy chọn</button>
             </div>
-          </section>
-        </div>
-        <div class="studio-note"><StudioIcon name="shield" :size="17" />
-          <span>Video nguồn được giữ nguyên. Ứng dụng tạo một tệp riêng và sao chép luồng hình khi xuất.</span>
-        </div>
-      </template>
+            <details class="column-details"><summary>Lưu video và thư mục</summary><label class="checkbox-field"><input v-model="copySource" type="checkbox" :disabled="busy" /><span>Sao chép video gốc khi thêm dự án mới<span class="micro">Giữ một bản riêng trong thư mục dự án.</span></span></label><button v-if="currentJob" class="btn small" :disabled="busy" @click="manageProject('open_project_folder')"><StudioIcon name="folder" :size="15" /> Mở thư mục dự án</button></details>
+            <div v-if="currentJob?.artifacts?.source_audio" class="column-section"><h3>Âm thanh đã tách</h3><button class="btn small" @click="previewArtifact(currentJob.artifacts.source_audio)"><StudioIcon name="volume" :size="15" /> Nghe âm thanh gốc</button><audio v-if="resultMedia && !resultMedia.video && resultMedia.path === currentJob.artifacts.source_audio" :src="resultMedia.url" controls aria-label="Âm thanh gốc đã tách" /></div>
+          </template>
 
-      <ProcessMonitor v-else-if="tab === 'processing'" :job="currentJob" :jobs="jobs" :filename="basename(processingSource)"
-        :progress="progress" :stage="stage" :message="processMessage" :logs="logs" :active="activity === 'run' || activity === 'export'"
-        :busy="busy" :cancelling="cancelling" :can-cancel="canCancel" :ready="ready" @cancel="cancel" @retry="processVideo(true)"
-        :pausing="pausing" :selected-stage="selectedStage" :mode="mode" :stop-after="stopAfter" :dirty="editorDirty || sourceDirty || projectDirty || presentationDirty" :media="resultMedia"
-        @open="openJob" @editor="navigate('editor')" @home="navigate('home')" @refresh="refreshHistory" @pause="pause"
-        @select-stage="selectStage" @run-stage="runStage" @mode="updateProject" @stop-after="stopAfter = $event"
-        @import-artifact="importArtifact" @preview="previewArtifact" @manage="manageProject" @delete-project="manageProject('delete_project', false, $event)" @migrate="migrateProject" @duplicate="duplicateProject"
-        @open-project="openProject" @relink="relinkSource"
-        @media-error="error = 'Không phát được tệp kết quả. Kiểm tra tệp trong thư mục dự án.'" />
+          <template v-else-if="column.id === 'source' || column.id === 'translation' || column.id === 'voice'">
+            <div v-if="currentJob?.segments.length" class="column-count"><strong>{{ column.id === 'source' ? currentJob.segments.length : column.id === 'translation' ? translatedCount : speechCount }}</strong><span>{{ column.id === 'source' ? 'đoạn lời gốc' : column.id === 'translation' ? '/ ' + currentJob.segments.length + ' đoạn đã dịch' : '/ ' + currentJob.segments.length + ' đoạn có giọng' }}</span></div>
+            <TranscriptEditor v-model:drafts="drafts" v-model:source-drafts="sourceDrafts" v-model:follow-enabled="followColumns" synchronized-follow :view="column.id" :selected-id="selectedCueId" embedded :job="currentJob" :busy="busy" :ready="ready" :export-ready="exportReady" :dirty="allDirty" :processing="processing" :active-stage="stage" :progress-id="progressCue?.id" :audio="segmentAudio" :pausing="pausing"
+              @select="selectCue" @seek="seekCue" @save="editSegment('save', $event)" @translate="editSegment('translate', $event)" @regenerate="editSegment('regenerate', $event)" @preview="previewSegment" @export="exportJob" @save-source="editSource" @import-audio="importArtifact('synthesize', $event.id)" @pause="pause" @voice-gender="setSegmentVoice" @home="focusColumn('video')" @history="navigate('projects')" @audio-error="error = 'Không phát được âm thanh của đoạn này.'" />
+            <template v-if="column.id === 'voice' && currentJob?.artifacts?.dubbed"><div class="column-section"><h3>Giọng đọc đã đồng bộ</h3><button class="btn small" @click="previewArtifact(currentJob.artifacts.dubbed)"><StudioIcon name="volume" :size="15" /> Nghe toàn bộ</button><audio v-if="resultMedia && !resultMedia.video && resultMedia.path === currentJob.artifacts.dubbed" :src="resultMedia.url" controls aria-label="Giọng đọc đã đồng bộ" /></div></template>
+          </template>
 
-      <TranscriptEditor v-else-if="tab === 'editor'" v-model:drafts="drafts" v-model:source-drafts="sourceDrafts" :job="currentJob" :busy="busy" :ready="ready" :export-ready="exportReady" :dirty="editorDirty || sourceDirty || projectDirty || presentationDirty"
-        :processing="activity === 'run' || activity === 'export'"
-        :audio="segmentAudio" @save="editSegment('save', $event)" @translate="editSegment('translate', $event)"
-        @regenerate="editSegment('regenerate', $event)" @preview="previewSegment" @export="exportJob"
-        @save-source="editSource" @import-audio="importArtifact('synthesize', $event.id)" @pause="pause" :pausing="pausing"
-        @voice-gender="setSegmentVoice"
-        @home="navigate('home')" @history="navigate('processing')" @audio-error="error = 'Không phát được âm thanh của đoạn này.'" />
+          <template v-else>
+            <template v-if="currentJob">
+              <div class="output-preview">
+                <video v-if="resultMedia?.video" :key="resultMedia.url" class="result-video" :src="resultMedia.url" controls aria-label="Video kết quả" @error="error = 'Không phát được video kết quả.'" />
+                <div v-else class="output-placeholder"><StudioIcon :name="currentJob.output ? 'check' : 'film'" :size="30" /><h3>{{ currentJob.output ? 'Video đã sẵn sàng' : 'Bản lồng tiếng của bạn' }}</h3><p>{{ currentJob.output ? 'Mở bản xuất để xem kết quả.' : 'Hoàn tất tạo giọng và đồng bộ để xem thử hoặc xuất video.' }}</p><button v-if="currentJob.output" class="btn primary" @click="previewArtifact(currentJob.output)"><StudioIcon name="play" :size="16" /> Xem video đã xuất</button></div>
+              </div>
+              <PresentationEditor v-model="presentationDraft" v-model:start="presentationStart" :busy="busy" :dirty="presentationDirty" :preview-block="previewPresentationBlock" :duration="currentJob.metadata?.duration || 0" :media="presentationMedia" :rendering="activity === 'presentation'" :cancelling="cancelling" compact @save="savePresentation" @preview="previewPresentation" @cancel="cancel" @media-error="error = 'Không phát được bản xem thử.'" />
+              <p v-if="reviewCount" class="notice warn"><StudioIcon name="alert" :size="17" /><span>{{ reviewCount }} đoạn cần xem lại. Cảnh báo không chặn xuất video.</span></p>
+              <details v-if="currentJob.warnings?.length" class="column-details"><summary>{{ currentJob.warnings.length }} lưu ý đồng bộ</summary><ul class="plain-list"><li v-for="(warning, warningIndex) in currentJob.warnings" :key="warningIndex">{{ warning }}</li></ul></details>
+              <details v-if="currentJob.exports?.length" class="column-details"><summary>Các bản đã xuất ({{ currentJob.exports.length }})</summary><ol class="export-history"><li v-for="(item, outputIndex) in [...currentJob.exports].reverse()" :key="item.path"><div><strong>Bản {{ currentJob.exports.length - outputIndex }}</strong><p :title="item.path">{{ basename(item.path) }}</p></div><button class="btn small" @click="previewArtifact(item.path)">Xem</button></li></ol></details>
+              <button class="btn small" :disabled="busy || !currentJob.output" @click="manageProject('open_project_output')"><StudioIcon name="folder" :size="15" /> Mở video trong thư mục</button>
+            </template>
+            <div v-else class="column-empty"><StudioIcon name="download" :size="30" /><h3>Kết quả xuất hiện ở đây</h3><p>Mỗi video có thư mục riêng chứa lời thoại, giọng đọc và các bản xuất.</p></div>
+          </template>
 
-      <SettingsForm v-else-if="tab === 'settings'" v-model="settingsDraft" :busy="busy" :dirty="settingsDirty"
-        @choose-directory="chooseDirectory" @save="saveSettings" />
-
-      <SystemCheck v-else :report="report" :busy="busy" :checking="activity === 'check'" :installation="installation"
-        :whisper-model="settings.whisper_model" :ollama-model="settings.ollama_model" :asr-device="settings.asr_device || settings.hardware_mode" @check="checkSystem()"
-        @install="installDependencies" @cancel="cancelInstallation" @settings="navigate('settings')" @home="navigate('home')" />
-
+          <template #actions>
+            <template v-if="column.id === 'video' && currentJob">
+              <p v-if="runBlock('extract')" class="micro action-reason">{{ runBlock('extract') }}</p><button class="btn primary" :disabled="!!runBlock('extract')" @click="runStage('extract', rerun('extract'))">{{ rerun('extract') ? 'Tách lại âm thanh' : 'Tách âm thanh' }}</button><button class="text-button" @click="openDetails('probe')">Thông tin video và đầu ra</button>
+            </template>
+            <template v-else-if="column.id === 'source' || column.id === 'translation'">
+              <p v-if="runBlock(column.id === 'source' ? 'transcribe' : 'translate')" class="micro action-reason">{{ runBlock(column.id === 'source' ? 'transcribe' : 'translate') }}</p>
+              <button class="btn primary" :disabled="!!runBlock(column.id === 'source' ? 'transcribe' : 'translate')" @click="runStage(column.id === 'source' ? 'transcribe' : 'translate', rerun(column.id === 'source' ? 'transcribe' : 'translate'))">{{ column.id === 'source' ? (rerun('transcribe') ? 'Nhận dạng lại lời gốc' : 'Nhận dạng lời gốc') : (rerun('translate') ? 'Dịch lại toàn bộ' : 'Dịch sang tiếng Việt') }}</button>
+              <button class="text-button" :disabled="busy || allDirty || !currentJob || currentJob.legacy" @click="importArtifact(column.id === 'source' ? 'transcribe' : 'translate')">Nhập {{ column.id === 'source' ? 'lời gốc' : 'bản dịch' }} từ SRT / JSON</button>
+            </template>
+            <template v-else-if="column.id === 'voice'">
+              <p v-if="runBlock('synthesize') && runBlock('align')" class="micro action-reason">{{ runBlock('synthesize') }}</p><button class="btn primary" :disabled="!!runBlock('synthesize')" @click="runStage('synthesize', rerun('synthesize'))">{{ rerun('synthesize') ? 'Tạo lại toàn bộ giọng' : 'Tạo giọng đọc' }}</button><button class="btn" :disabled="!!runBlock('align')" :title="runBlock('align')" @click="runStage('align', rerun('align'))">{{ rerun('align') ? 'Đồng bộ lại với video' : 'Đồng bộ với video' }}</button>
+            </template>
+            <template v-else-if="column.id === 'result'">
+              <p v-if="runBlock('mux')" class="micro action-reason">{{ runBlock('mux') }}</p><button class="btn primary" :disabled="!!runBlock('mux')" @click="exportJob"><StudioIcon name="download" :size="17" /> {{ currentJob?.output ? 'Xuất lại video' : 'Xuất video' }}</button>
+            </template>
+          </template>
+        </WorkflowColumn>
+      </div>
+      <footer class="board-footer"><span><StudioIcon name="shield" :size="14" /> Xử lý trên máy · Kết quả được lưu theo từng bước</span><button v-if="processing" class="text-button" @click="focusColumn(columnForStage(stage))">{{ activeStageLabel }} · {{ Math.round(progress) }}% — {{ processMessage }}</button><span v-else-if="selectedCue" class="micro">Đang chọn đoạn {{ timestamp(selectedCue.start) }}</span></footer>
     </main>
-    <div v-if="deleteConfirm" class="dialog-backdrop" @keydown.esc="deleteConfirm = null">
-      <section class="panel project-dialog" role="alertdialog" aria-modal="true" aria-labelledby="delete-heading" aria-describedby="delete-description">
-        <h2 id="delete-heading">Đưa dự án vào Thùng rác?</h2>
-        <p id="delete-description">Thư mục “{{ deleteConfirm.title || basename(deleteConfirm.source) }}”, lời thoại, âm thanh và mọi bản xuất bên trong sẽ được đưa vào Thùng rác. Video nguồn tham chiếu bên ngoài được giữ nguyên.</p>
-        <p class="artifact-path">{{ deleteConfirm.directory }}</p>
-        <div class="panel-actions"><button class="btn" autofocus @click="deleteConfirm = null">Giữ dự án</button><button class="btn danger" :disabled="busy" @click="manageProject('delete_project', true)">Đưa vào Thùng rác</button></div>
+
+    <main v-else class="page-workspace">
+      <div v-if="currentJob" class="page-back"><button class="text-button" @click="navigate('home')">Về dự án đang mở <StudioIcon name="arrow" :size="14" /></button></div>
+      <ProjectLibrary v-if="tab === 'projects'" :jobs="jobs" :current-id="currentJob?.id" :busy="busy" @open="openJob" @refresh="refreshHistory" @create="chooseVideo" @open-project="openProject" @delete-project="manageProject('delete_project', false, $event)" />
+      <SettingsForm v-else-if="tab === 'settings'" v-model="settingsDraft" :busy="busy" :dirty="settingsDirty" @choose-directory="chooseDirectory" @save="saveSettings" />
+      <SystemCheck v-else :report="report" :busy="busy" :checking="activity === 'check'" :installation="installation" :whisper-model="settings.whisper_model" :ollama-model="settings.ollama_model" :asr-device="settings.asr_device || settings.hardware_mode" @check="checkSystem()" @install="installDependencies" @cancel="cancelInstallation" @settings="navigate('settings')" @home="navigate('home')" />
+    </main>
+
+    <div v-if="detailsOpen" class="dialog-backdrop" @click.self="closeDetails" @keydown.esc="closeDetails">
+      <section class="detail-dialog" role="dialog" aria-modal="true" aria-labelledby="details-heading" tabindex="-1">
+        <header class="dialog-heading"><div><h2 id="details-heading">Chi tiết xử lý và dữ liệu</h2><p class="micro">Kết quả từng bước, nhập tệp, thư mục và nhật ký.</p></div><button class="btn icon-btn" aria-label="Đóng chi tiết xử lý" autofocus @click="closeDetails"><StudioIcon name="close" :size="19" /></button></header>
+        <ProcessMonitor :job="currentJob" :jobs="jobs" :filename="basename(processingSource)" :progress="progress" :stage="stage" :message="processMessage" :logs="logs" :active="processing" :busy="busy" :cancelling="cancelling" :can-cancel="canCancel" :ready="ready" :pausing="pausing" :selected-stage="selectedStage" :mode="mode" :stop-after="stopAfter" :dirty="allDirty" :media="resultMedia"
+          @cancel="cancel" @retry="processVideo(true)" @open="openJob" @editor="showEditor" @home="openBoard" @refresh="refreshHistory" @pause="pause" @select-stage="selectStage" @run-stage="runStage" @mode="updateProject" @stop-after="stopAfter = $event" @import-artifact="importArtifact" @preview="previewArtifact" @manage="manageProject" @delete-project="manageProject('delete_project', false, $event)" @migrate="migrateProject" @duplicate="duplicateProject" @open-project="openProject" @relink="relinkSource" @media-error="error = 'Không phát được kết quả. Kiểm tra tệp trong thư mục dự án.'" />
       </section>
+    </div>
+    <div v-if="deleteConfirm" class="dialog-backdrop confirm-backdrop" @keydown.esc="deleteConfirm = null">
+      <section class="panel project-dialog" role="alertdialog" aria-modal="true" aria-labelledby="delete-heading" aria-describedby="delete-description"><h2 id="delete-heading">Đưa dự án vào Thùng rác?</h2><p id="delete-description">Thư mục “{{ deleteConfirm.title || basename(deleteConfirm.source) }}”, lời thoại, âm thanh và các bản xuất bên trong sẽ được đưa vào Thùng rác. Video nguồn tham chiếu bên ngoài được giữ nguyên.</p><p class="artifact-path">{{ deleteConfirm.directory }}</p><div class="panel-actions"><button class="btn" autofocus @click="deleteConfirm = null">Giữ dự án</button><button class="btn danger" :disabled="busy" @click="manageProject('delete_project', true)">Đưa vào Thùng rác</button></div></section>
     </div>
   </div>
 </template>

@@ -65,6 +65,26 @@ test('old projects render a truthful empty state rather than invented elapsed ti
   assert.ok(!html.includes('00:00:00'))
 })
 
+test('compact timing shows total and latest run without the full timing grid', async () => {
+  const html = await renderToString(createSSRApp(module.exports.default, {
+    timing: { ...snapshot, elapsed_ms: 90000, run_elapsed_ms: 30000, finished_at: 130, active_since: null, status: 'completed' }, active: false, compact: true,
+  }))
+  assert.match(html, /00:01:30/)
+  assert.match(html, /00:00:30/)
+  assert.match(html, /Tổng/)
+  assert.match(html, /Lượt gần nhất/)
+  assert.doesNotMatch(html, /class="timing-grid"/)
+})
+
+test('compact interrupted and old project timers remain truthful', async () => {
+  const interrupted = await renderToString(createSSRApp(module.exports.default, { timing: snapshot, active: false, compact: true }))
+  assert.match(interrupted, /00:00:10/)
+  assert.match(interrupted, /gián đoạn/)
+  const empty = await renderToString(createSSRApp(module.exports.default, { active: false, compact: true }))
+  assert.match(empty, /Chưa có dữ liệu thời gian/)
+  assert.doesNotMatch(empty, /00:00:00/)
+})
+
 test('mounted timer ticks while running and releases its interval when leaving the screen', async () => {
   let now = 115000, tick, cleared = false
   const oldNow = Date.now, oldWindow = globalThis.window

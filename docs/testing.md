@@ -1,5 +1,34 @@
 # Kiểm thử AI Video Dubbing
 
+## Đồng bộ theo dõi ba cột — 25/11/2026
+
+Đạt **125/125 UI tests** và build TypeScript/Vite. Log: `.verification/sync-follow-ui.log`, `.verification/sync-follow-build.log`.
+
+Lời gốc, Bản dịch và Giọng đọc dùng cùng progress ID và tùy chọn Theo dõi mới nhất trong App. Tắt hoặc xem thủ công ở một cột tạm dừng cả nhóm; bật lại từ cột bất kỳ xóa các bộ lọc cục bộ và đưa cả ba tới cùng đoạn. Kiểm thử gồm trang cuối 90/90 của fixture 2696 đoạn, cùng ID qua chuyển bước dịch/tạo giọng, tìm kiếm và bộ lọc cảnh báo ở các cột khác, checkpoint không tự bật lại theo dõi, đổi dự án đặt lại mặc định, và giữ nguyên video/bản nháp. Không thay đổi engine hay chính sách dịch.
+
+
+## Tự theo dõi kết quả dịch và giọng đọc — 25/11/2026
+
+Đạt 122/122 UI tests, 7/7 kiểm thử App tích hợp, 6/6 test progress Python hiện tại và build TypeScript/Vite. Log `.verification/live-follow-ui.log`, `.verification/live-follow-integration.log`, `.verification/live-follow-python.log`, `.verification/live-follow-build.log`.
+
+- Progress event có thêm `segment_id` tùy chọn; event cũ giữ nguyên hình dạng. Bản dịch dùng ID cuối theo thứ tự transcript trong nhóm đã nhận, không dùng số lượng hoàn tất làm chỉ số. Giọng đọc gửi ID ở mỗi progress, cả khi dùng WAV thủ công/cache, giữ nguyên nhịp checkpoint.
+- Cột đang chạy tự chuyển trang 30 đoạn và cuộn dọc tới đúng ID. Có nút bật/tắt Theo dõi mới nhất, giữ vị trí khi xem thủ công và kiểm tra lại project/stage/ID trước khi cuộn sau nextTick.
+- Theo dõi không phát sinh select/seek, không đổi bản nháp hoặc vị trí video, không cuộn ngang hay điều khiển cột khác. Bộ lọc ngôn ngữ vẫn chỉ cảnh báo.
+- Kiểm tra bằng fixture Python, component Vue và App đầy đủ với 2696 đoạn; không chạy AI hoặc sửa dữ liệu dự án thật.
+
+## Giao diện năm cột ngang — 20/11/2026
+
+Kết quả: **106/106 UI tests đạt**, kiểm tra TypeScript và build production đạt. Log: `.verification/horizontal-ui-final.log`, `.verification/horizontal-build-final.log`.
+
+- Bàn làm việc thay sidebar/trang xử lý rời bằng năm cột không xuống hàng: Video gốc, Lời gốc, Bản dịch, Giọng đọc, Kết quả. Cuộn ngang ở 1280px; ở 1920px đủ năm cột với vùng nội dung cuộn riêng và nút bước cố định.
+- Thư viện dự án có tìm kiếm, mở/xóa có xác nhận. Danh sách trả về không kèm cues không được báo sai 0 đoạn; dùng receipt nhận dạng hoặc số đoạn đã nạp.
+- Bộ soạn lời thoại có tìm kiếm, phân trang, liên kết chọn cùng ID qua ba cột và seek video; bản xem trước 90 giây báo giới hạn thay vì tua nhầm. Bộ lọc gồm translation_error, translation_needs_review và translation_stale, giữ cảnh báo mềm.
+- Bản nháp nguồn/bản dịch/tùy chọn/model/âm lượng giữ qua chuyển dự án. Không báo chưa lưu chỉ vì chuỗi model có khoảng trắng đầu/cuối. Kết quả chưa có/null hiển thị an toàn; chuỗi rỗng đã được model trả về được giữ/đếm riêng với đoạn chưa xử lý.
+- Preview media kiểm tra ID dự án và thứ tự request để kết quả cũ không đè dự án mới. Chuyển video xóa cờ proxy cũ, nguồn video mới được resolve lại cả khi nhân bản.
+- Test tích hợp mount App và toàn bộ SFC với fixture 2696 đoạn; chỉ giả lập ranh giới OS/Tauri. Không đọc/ghi dự án thật trong test.
+- Kiểm tra desktop thật bằng dữ liệu có sẵn chỉ dùng check/list/get/media URL và điều hướng; không bấm chạy/dịch/lưu/xuất/xóa. Đã kiểm tra 1280×860 và cửa sổ phóng to 1920×1030; nhật ký build/test ở `.verification/horizontal-*`.
+
+
 ## Dịch một lượt, cảnh báo không chặn xử lý — 20/11/2026
 
 Chính sách hiện tại theo yêu cầu mới của người dùng thay thế việc thử lại và chặn ngôn ngữ bên dưới: đích vẫn là tiếng Việt, nhưng mỗi đoạn đang cần dịch chỉ được gửi một lượt, có thể theo nhóm. Giữ nguyên chuỗi model trả về, kể cả tiếng khác, khoảng trắng hoặc chuỗi trống; gắn cờ để người dùng xem/sửa. Chuỗi đã lưu được dùng lại khi tiếp tục, cả khi có cờ; không tự dịch lại vì cờ. Một lần người dùng bấm **Dịch lại**, sửa nguồn hoặc chủ động chạy lại bước là yêu cầu mới. Dữ liệu cũ chưa có chuỗi kết quả không được tự coi là đã dịch xong chỉ vì có cờ lỗi.

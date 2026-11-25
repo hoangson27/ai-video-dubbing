@@ -152,7 +152,7 @@ export interface DependencyInstallation {
 }
 
 export type EngineEvent =
-  | { type: 'progress'; stage: string; progress: number; message: string }
+  | { type: 'progress'; stage: string; progress: number; message: string; segment_id?: string }
   | { type: 'log'; level: string; message: string }
   | { type: 'project'; data: Job }
 
@@ -227,7 +227,7 @@ export function mergeProjectUpdate(current: Job, update: Partial<Job> & Pick<Job
 export function reconcileDrafts(previous: Segment[], incoming: Segment[], drafts: Record<string, string>) {
   const oldText = new Map(previous.map((segment) => [segment.id, segment.translation]))
   return Object.fromEntries(incoming.map((segment) => [
-    segment.id, hasDraftChange(drafts[segment.id], oldText.get(segment.id) ?? segment.translation) ? drafts[segment.id]! : segment.translation,
+    segment.id, hasDraftChange(drafts[segment.id], oldText.get(segment.id) ?? segment.translation) ? drafts[segment.id]! : segment.translation ?? '',
   ]))
 }
 
@@ -263,8 +263,8 @@ export function processingBlock(report: CheckReport | null, metadata: Metadata |
   return voiceModeBlock(report, options)
 }
 
-export function hasDraftChange(draft: string | undefined, translation: string) {
-  return draft !== undefined && draft.trim() !== translation
+export function hasDraftChange(draft: string | null | undefined, translation: string | null | undefined) {
+  return typeof draft === 'string' && draft.trim() !== (translation ?? '').trim()
 }
 
 export function dependencySummary(checks: Pick<DependencyCheck, 'status'>[]) {

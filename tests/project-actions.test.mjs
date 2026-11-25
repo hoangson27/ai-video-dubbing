@@ -7,6 +7,7 @@ import ts from 'typescript'
 import * as vue from 'vue'
 import * as workflow from '../src/workflow.ts'
 import * as presentation from '../src/presentation.ts'
+import * as studio from '../src/studio.ts'
 import { processingTime } from '../src/timing.ts'
 
 // Exercise the actual App handlers without mounting a WebView or touching real projects.
@@ -28,6 +29,7 @@ function appState(failure, response = {}) {
     if (name === 'vue') return { ...vue, onMounted() {}, onBeforeUnmount() {} }
     if (name === './workflow') return workflow
     if (name === './presentation') return presentation
+    if (name === './studio') return studio
     if (name === './native') return native
     if (name === '@tauri-apps/api/core') return { isTauri: () => false }
     if (name === '@tauri-apps/api/event') return { listen: async () => () => {} }
@@ -54,6 +56,35 @@ function appState(failure, response = {}) {
 
 const settled = () => new Promise(setImmediate)
 
+test('structured progress follows cue IDs only during a matching live operation and resets on stage or project changes', async () => {
+  const { app, first, second } = appState()
+  first.segments = [{ id: 'cue-1', text: 'First', start: 0, end: 1, translation: 'Một' }, { id: 'cue-45', text: 'Original', start: 2, end: 3, translation: '' }]
+  app.showJob(first)
+  await vue.nextTick()
+  const output = { type: 'progress', stage: 'translate', progress: 42, message: 'Translated a batch', segment_id: 'cue-45' }
+  app.onEngineEvent(output)
+  assert.equal(app.progressCue.value, null, 'Idle events must not move a column')
+  app.activity.value = 'run'
+  app.onEngineEvent(output)
+  assert.deepEqual(app.progressCue.value, { stage: 'translate', id: 'cue-45' })
+  assert.equal(app.selectedCueId.value, 'cue-1')
+  assert.equal(app.seekRequest.value, null, 'Following output must not seek or play the source video')
+  app.onEngineEvent({ ...output, segment_id: 'unknown-cue' })
+  assert.deepEqual(app.progressCue.value, { stage: 'translate', id: 'cue-45' })
+  app.onEngineEvent({ type: 'progress', stage: 'synthesize', progress: 52, message: 'Preparing voice' })
+  assert.equal(app.progressCue.value, null)
+  app.onEngineEvent({ ...output, stage: 'synthesize' })
+  assert.deepEqual(app.progressCue.value, { stage: 'synthesize', id: 'cue-45' })
+  app.followColumns.value = false
+  app.onEngineEvent({ type: 'project', data: { ...first } })
+  await vue.nextTick()
+  assert.equal(app.followColumns.value, false, 'A checkpoint must preserve the shared manual pause')
+  app.showJob(second)
+  await vue.nextTick()
+  assert.equal(app.progressCue.value, null)
+  assert.equal(app.followColumns.value, true, 'A new project starts synchronized following enabled')
+})
+
 test('new and legacy project forms default to Vietnamese without changing saved options', () => {
   const { app, calls, first } = appState()
   assert.equal(app.options.value.target_language, 'vi')
@@ -62,6 +93,82 @@ test('new and legacy project forms default to Vietnamese without changing saved 
   assert.equal(first.options.target_language, undefined)
   assert.equal(workflow.projectOptionsChanged(app.options.value, first.options), false)
   assert.deepEqual(calls, [])
+})
+
+test('opening a different video clears the former proxy and selected cue state', async () => {
+  const { app, first, second } = appState()
+  app.showJob(first)
+  app.usingProxy.value = true
+  app.sourceUrl.value = 'media:old-proxy.mp4'
+  app.selectedCueId.value = 'old-cue'
+  app.seekRequest.value = { time: 95, nonce: 1 }
+  app.showJob(second)
+  await vue.nextTick()
+  assert.equal(app.usingProxy.value, false)
+  assert.equal(app.sourceUrl.value, '')
+  assert.equal(app.selectedCueId.value, '')
+  assert.equal(app.seekRequest.value, null)
+})
+
+test('opening verbatim model output containing surrounding whitespace does not invent unsaved edits', () => {
+  const { app, first } = appState()
+  first.segments = [{ id: 'raw', text: 'Source', start: 0, end: 1, translation: '  Xin chào\n' }]
+  app.showJob(first)
+  assert.equal(app.drafts.value.raw, '  Xin chào\n')
+  assert.equal(app.editorDirty.value, false)
+  assert.equal(app.allDirty.value, false)
+})
+
+test('media requested for a previous project cannot replace the current project preview', async () => {
+  const { app, first, second } = appState()
+  app.showJob(first)
+  const artifact = app.previewArtifact('D:\\first-output.mp4')
+  const speech = app.previewSegment({ id: 'cue', audio_path: 'D:\\first-cue.wav' })
+  const source = app.loadSourceMedia(first)
+  app.showJob(second)
+  await Promise.all([artifact, speech, source])
+  assert.equal(app.resultMedia.value, null)
+  assert.equal(app.segmentAudio.value, null)
+  assert.equal(app.sourceUrl.value, '')
+  await app.loadSourceMedia(second)
+  assert.equal(app.sourceUrl.value, 'media:D:\\second.mp4')
+})
+
+test('project option and model drafts survive switches and clear after an explicit save', async () => {
+  const response = {}
+  const { app, first, second, calls } = appState(undefined, response)
+  app.showJob(first)
+  app.options.value.glossary = 'Alice = An'
+  app.projectSettings.value.whisper_model = 'small'
+  assert.equal(app.projectDirty.value, true)
+  app.showJob(second)
+  assert.notEqual(app.options.value.glossary, 'Alice = An')
+  app.showJob(first)
+  assert.equal(app.options.value.glossary, 'Alice = An')
+  assert.equal(app.projectSettings.value.whisper_model, 'small')
+  assert.equal(app.projectDirty.value, true)
+  Object.assign(response, first, { options: { ...app.options.value }, settings: { whisper_model: 'small' } })
+  app.updateProject()
+  await settled()
+  assert.equal(calls[0].action, 'update_project')
+  assert.equal(app.projectDirty.value, false)
+  app.showJob(second)
+  app.showJob({ ...response, options: { ...response.options, glossary: 'New saved glossary' } })
+  assert.equal(app.options.value.glossary, 'New saved glossary')
+})
+
+test('reopening the current project preserves its newest option draft instead of an older snapshot', () => {
+  const { app, first, second } = appState()
+  app.showJob(first)
+  app.options.value.glossary = 'First draft'
+  app.showJob(second)
+  app.showJob(first)
+  app.options.value.glossary = 'Second draft'
+  app.projectSettings.value.whisper_model = 'medium'
+  app.showJob({ ...first })
+  assert.equal(app.options.value.glossary, 'Second draft')
+  assert.equal(app.projectSettings.value.whisper_model, 'medium')
+  assert.equal(app.projectDirty.value, true)
 })
 
 test('presentation drafts survive project events and switching projects, and block automatic export', async () => {

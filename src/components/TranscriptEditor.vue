@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import StudioIcon from './StudioIcon.vue'
 import ProcessingTime from './ProcessingTime.vue'
-import { computed, ref, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue'
 import { hasDraftChange, sourceEditBlock, timestamp } from '../workflow'
 import type { Job, Segment, SourceDraft, VoiceGenderOverride } from '../workflow'
 
@@ -14,30 +14,134 @@ const props = defineProps<{
   audio: { id: string; url: string } | null
   pausing: boolean
   processing?: boolean
+  activeStage?: string
+  progressId?: string
+  synchronizedFollow?: boolean
+  view?: 'source' | 'translation' | 'voice'
+  selectedId?: string
+  embedded?: boolean
 }>()
 
 const drafts = defineModel<Record<string, string>>('drafts', { required: true })
 const sourceDrafts = defineModel<Record<string, SourceDraft>>('sourceDrafts', { required: true })
+const followEnabled = defineModel<boolean>('followEnabled', { default: true })
 const page = ref(1)
 const pageSize = 30
 const showOnlyErrors = ref(false)
+const search = ref('')
+const selectedCueId = ref(props.selectedId || props.job?.segments[0]?.id)
+const cueList = ref<HTMLOListElement | null>(null)
+const followControls = ref<HTMLElement | null>(null)
+const followedCueId = ref<string>()
+const followStageActive = computed(() => !!props.processing && (
+  props.synchronizedFollow
+    ? ['source', 'translation', 'voice'].includes(props.view ?? '') && ['translate', 'synthesize'].includes(props.activeStage ?? '')
+    : (props.view === 'translation' && props.activeStage === 'translate') || (props.view === 'voice' && props.activeStage === 'synthesize')
+))
+const following = computed(() => followStageActive.value && followEnabled.value)
+let changingFollowFilters = false
+let followRequest = 0
+const showSource = computed(() => !props.view || props.view === 'source')
+const showTranslation = computed(() => !props.view || props.view === 'translation')
+const showVoice = computed(() => !props.view || props.view === 'voice')
 const segmentNumbers = computed(() => new Map(props.job?.segments.map((segment, index) => [segment.id, index + 1]) ?? []))
-const errorSegments = computed(() => props.job?.segments.filter((segment) => !!segment.translation_error) ?? [])
-const filteredSegments = computed(() => showOnlyErrors.value ? errorSegments.value : props.job?.segments ?? [])
+const errorSegments = computed(() => props.job?.segments.filter((segment) => !!(segment.translation_error || segment.translation_needs_review || segment.translation_stale)) ?? [])
+const filteredSegments = computed(() => {
+  const segments = showOnlyErrors.value ? errorSegments.value : props.job?.segments ?? []
+  const query = search.value.trim().toLocaleLowerCase('vi')
+  return query ? segments.filter((segment) => [segmentNumbers.value.get(segment.id), segment.text, drafts.value[segment.id] ?? segment.translation].join(' ').toLocaleLowerCase('vi').includes(query)) : segments
+})
 const pageCount = computed(() => Math.max(1, Math.ceil(filteredSegments.value.length / pageSize)))
 const visibleSegments = computed(() => filteredSegments.value.slice((page.value - 1) * pageSize, page.value * pageSize))
-function turnPage(direction: number) {
-  page.value = Math.max(1, Math.min(pageCount.value, page.value + direction))
-  window.scrollTo({ top: 0 })
+function revealSelection(id?: string) {
+  if (!id || !props.job?.segments.some((segment) => segment.id === id)) return
+  selectedCueId.value = id
+  if (!filteredSegments.value.some((segment) => segment.id === id)) {
+    search.value = ''
+    showOnlyErrors.value = false
+  }
+  page.value = Math.floor(filteredSegments.value.findIndex((segment) => segment.id === id) / pageSize) + 1
 }
-watch(() => props.job?.id, () => { page.value = 1; showOnlyErrors.value = false })
-watch(showOnlyErrors, () => { page.value = 1 })
+function pauseFollow() {
+  if (followStageActive.value) followEnabled.value = false
+}
+function clearFollowFilters() {
+  changingFollowFilters = true
+  search.value = ''
+  showOnlyErrors.value = false
+  changingFollowFilters = false
+}
+function toggleFollow() {
+  if (followEnabled.value) pauseFollow()
+  else {
+    clearFollowFilters()
+    followEnabled.value = true
+  }
+}
+function changePage(delta: number) {
+  pauseFollow()
+  page.value += delta
+}
+function pauseOnWheel(event: WheelEvent) {
+  if (event.deltaY < 0) pauseFollow()
+}
+watch([search, showOnlyErrors], () => {
+  if (!changingFollowFilters) pauseFollow()
+  page.value = 1
+}, { flush: 'sync' })
+watch(() => props.job?.id, () => {
+  clearFollowFilters()
+  page.value = 1
+  selectedCueId.value = props.job?.segments[0]?.id
+  followedCueId.value = undefined
+  followEnabled.value = true
+}, { flush: 'sync' })
+revealSelection(props.selectedId)
+watch([() => props.job?.id, () => props.selectedId], async ([jobId, id], [previousJobId, previousId]) => {
+  if (id === previousId) return
+  const initialSelection = !previousId && id === props.job?.segments[0]?.id
+  if (jobId === previousJobId && !initialSelection) pauseFollow()
+  revealSelection(id)
+  if (initialSelection || !id || selectedCueId.value !== id) return
+  await nextTick()
+  if (props.job?.id === jobId && props.selectedId === id && selectedCueId.value === id) {
+    cueList.value?.querySelector?.('[data-selected="true"]')?.scrollIntoView?.({ block: 'nearest', inline: 'nearest' })
+  }
+})
+watch(() => props.job?.segments[0]?.id, (id) => { if (!selectedCueId.value) selectedCueId.value = id })
 watch(pageCount, (count) => { if (page.value > count) page.value = count })
+watch([following, () => props.progressId, () => props.job?.id, () => props.activeStage, () => props.view], async ([active, id, jobId]) => {
+  const request = ++followRequest
+  if (!active || !id) return
+  const index = props.job?.segments.findIndex((segment) => segment.id === id) ?? -1
+  followedCueId.value = index < 0 ? undefined : id
+  if (index < 0) return
+  const stage = props.activeStage
+  const view = props.view
+  clearFollowFilters()
+  page.value = Math.floor(index / pageSize) + 1
+  await nextTick()
+  if (request !== followRequest || !following.value || props.job?.id !== jobId || props.progressId !== id || props.activeStage !== stage || props.view !== view) return
+  const body = cueList.value?.closest?.('.column-body') as HTMLElement | null
+  const row = cueList.value?.querySelector?.('[data-followed="true"]') as HTMLElement | null
+  if (!body || !row) return
+  const bodyBounds = body.getBoundingClientRect()
+  const rowBounds = row.getBoundingClientRect()
+  const bodyTop = bodyBounds.top + body.clientTop
+  const visibleBottom = bodyTop + body.clientHeight
+  const visibleTop = Math.max(bodyTop, Math.min(visibleBottom, followControls.value?.getBoundingClientRect().bottom ?? bodyTop))
+  const offset = rowBounds.top < visibleTop ? rowBounds.top - visibleTop : Math.max(0, rowBounds.bottom - visibleBottom)
+  const top = Math.max(0, Math.min(body.scrollHeight - body.clientHeight, body.scrollTop + offset))
+  if (top === body.scrollTop) return
+  if (body.scrollTo) body.scrollTo({ top, behavior: 'auto' })
+  else body.scrollTop = top
+}, { immediate: true, flush: 'post' })
+onBeforeUnmount(() => { followRequest++ })
 const sourceChanged = (segment: Segment) => {
   const draft = sourceDrafts.value[segment.id]
   return !!draft && (draft.text !== segment.text || draft.start !== segment.start || draft.end !== segment.end)
 }
-defineEmits<{
+const emit = defineEmits<{
   save: [segment: Segment]
   translate: [segment: Segment]
   regenerate: [segment: Segment]
@@ -50,95 +154,165 @@ defineEmits<{
   importAudio: [segment: Segment]
   pause: []
   voiceGender: [segment: Segment, gender: VoiceGenderOverride]
+  select: [segment: Segment]
+  seek: [segment: Segment]
 }>()
+
+function selectSegment(segment: Segment) {
+  pauseFollow()
+  selectedCueId.value = segment.id
+  emit('select', segment)
+  emit('seek', segment)
+}
 </script>
 
 <template>
-  <div v-if="!job?.segments.length" class="panel empty-panel">
+  <div class="cue-editor" :class="{ embedded }">
+  <div v-if="!job?.segments.length" class="cue-empty">
     <StudioIcon name="lines" :size="34" />
     <h2>Chưa có đoạn thoại để chỉnh sửa</h2>
     <p>Mở dự án đã nhận dạng lời thoại hoặc xử lý video mới.</p>
-    <div class="flex flex-wrap justify-center gap-2">
+    <div v-if="!embedded" class="cue-actions">
       <button class="btn" @click="$emit('history')"><StudioIcon name="clock" :size="16" /> Xem công việc</button>
       <button class="btn primary" @click="$emit('home')">Về bàn dựng <StudioIcon name="arrow" :size="17" /></button>
     </div>
   </div>
   <template v-else>
-    <ProcessingTime :timing="job.timing" :active="!!processing" />
-    <section class="panel editor-summary">
-      <div class="min-w-0">
-        <h2>{{ job.segments.length }} đoạn thoại</h2>
+    <ProcessingTime v-if="!embedded" :timing="job.timing" :active="!!processing" />
+    <div v-if="followStageActive" ref="followControls" class="cue-actions cue-follow-controls">
+      <button class="btn small" :class="{ primary: followEnabled }" :aria-pressed="followEnabled" aria-label="Theo dõi mới nhất" @click="toggleFollow"><StudioIcon name="activity" :size="15" /> Theo dõi mới nhất</button>
+    </div>
+    <section class="cue-summary">
+      <div>
+        <p v-if="!embedded" class="cue-count">{{ job.segments.length }} đoạn thoại</p>
         <p v-if="dirty" class="micro warn-text">Lưu các đoạn và tùy chọn đã sửa trước khi xuất lại.</p>
-        <p v-else class="micro">Sửa lời gốc, mốc thời gian và bản dịch trước khi tạo giọng.</p>
-        <div class="flex flex-wrap gap-2 mt-3">
+        <p v-else-if="!embedded" class="micro">Sửa lời gốc, mốc thời gian và bản dịch trước khi tạo giọng.</p>
+        <label class="cue-search"><input v-model="search" type="search" aria-label="Tìm đoạn thoại" placeholder="Tìm lời gốc, bản dịch hoặc số đoạn" /></label>
+        <div v-if="!embedded || view === 'translation'" class="cue-actions">
           <button class="btn small" :class="{ primary: showOnlyErrors }" :aria-pressed="showOnlyErrors" @click="showOnlyErrors = !showOnlyErrors"><StudioIcon name="alert" :size="16" /> Cần kiểm tra ({{ errorSegments.length }})</button>
           <button v-if="showOnlyErrors" class="btn small" @click="showOnlyErrors = false">Xem tất cả</button>
         </div>
-        <p v-if="errorSegments.length" class="micro">Cảnh báo không chặn xử lý. Bạn có thể sửa bản dịch tại đây.</p>
+        <p v-if="errorSegments.length && (!embedded || view === 'translation')" class="micro">Cảnh báo không chặn xử lý. Bạn có thể sửa bản dịch tại đây.</p>
       </div>
-      <button class="btn primary" :disabled="busy || !(exportReady ?? ready) || dirty" @click="$emit('export')">
+      <button v-if="!embedded" class="btn primary" :disabled="busy || !(exportReady ?? ready) || dirty" @click="$emit('export')">
         <StudioIcon name="download" :size="18" /> {{ job.output ? 'Xuất lại video' : 'Xuất video' }}
       </button>
-      <p v-if="job.output" class="output-path"><StudioIcon name="check" :size="17" /> <span>{{ job.output }}</span></p>
+      <p v-if="job.output && !embedded" class="output-path"><StudioIcon name="check" :size="17" /> <span>{{ job.output }}</span></p>
     </section>
-    <div v-if="busy && job.status === 'running'" class="notice warn live-editor"><StudioIcon name="activity" :size="18" /><span>Kết quả đang được lưu theo nhóm. Tạm dừng để chỉnh sửa.</span><button class="btn small" :disabled="pausing" @click="$emit('pause')">{{ pausing ? 'Chờ lưu và tạm dừng' : 'Tạm dừng an toàn' }}</button></div>
-    <details v-if="job.warnings.length" class="panel warning-list">
+    <div v-if="busy && job.status === 'running'" class="notice warn cue-live"><StudioIcon name="activity" :size="18" /><span>Kết quả đang được lưu theo nhóm. Tạm dừng để chỉnh sửa.</span><button class="btn small" :disabled="pausing" @click="$emit('pause')">{{ pausing ? 'Chờ lưu và tạm dừng' : 'Tạm dừng an toàn' }}</button></div>
+    <details v-if="job.warnings.length && !embedded" class="cue-warnings">
       <summary><StudioIcon name="alert" :size="18" /> {{ job.warnings.length }} cảnh báo đồng bộ</summary>
       <ul><li v-for="(warning, index) in job.warnings" :key="index">{{ warning }}</li></ul>
     </details>
-    <nav class="transcript-pagination" aria-label="Phân trang lời thoại">
+    <nav class="cue-pagination" aria-label="Phân trang lời thoại">
       <span class="micro">Đoạn {{ filteredSegments.length ? (page - 1) * pageSize + 1 : 0 }}–{{ Math.min(page * pageSize, filteredSegments.length) }} / {{ filteredSegments.length }}</span>
-      <div><button class="btn small" :disabled="page <= 1" @click="page--">Trước</button><label>Trang <input v-model.number="page" type="number" min="1" :max="pageCount" @change="page = Math.max(1, Math.min(pageCount, Math.floor(Number(page) || 1)))" /> / {{ pageCount }}</label><button class="btn small" :disabled="page >= pageCount" @click="page++">Sau</button></div>
+      <div><button class="btn small" :disabled="page <= 1" @click="changePage(-1)">Trước</button><span>{{ page }} / {{ pageCount }}</span><button class="btn small" :disabled="page >= pageCount" @click="changePage(1)">Sau</button></div>
     </nav>
     <p v-if="showOnlyErrors && !filteredSegments.length" class="notice">Không có đoạn dịch cần kiểm tra. Chọn Xem tất cả để tiếp tục chỉnh sửa.</p>
-    <ol class="segment-list" :start="(page - 1) * pageSize + 1" aria-label="Danh sách đoạn thoại">
-      <li v-for="segment in visibleSegments" :key="segment.id" class="panel segment">
-        <div class="segment-time">
-          <span class="cue">{{ String(segmentNumbers.get(segment.id)).padStart(2, '0') }}</span>
-          <StudioIcon name="clock" :size="16" />
-          <time>{{ timestamp(segment.start) }}</time>
-          <span aria-hidden="true">–</span>
-          <time>{{ timestamp(segment.end) }}</time>
-        </div>
-        <div class="segment-text">
-          <label v-if="job.options.voice_mode === 'gender'">Giọng nguồn của đoạn
+    <p v-if="search && !filteredSegments.length" class="notice">Không tìm thấy đoạn phù hợp. Thử lời gốc, bản dịch hoặc số đoạn.</p>
+    <ol ref="cueList" class="cue-list" aria-label="Danh sách đoạn thoại" @wheel.passive="pauseOnWheel">
+      <li v-for="segment in visibleSegments" :key="segment.id" class="cue-row" :data-selected="selectedCueId === segment.id" :data-followed="following && followedCueId === segment.id" :value="segmentNumbers.get(segment.id)">
+        <button class="cue-select" :data-cue-id="segment.id" :aria-pressed="selectedCueId === segment.id" :aria-label="'Chọn đoạn ' + segmentNumbers.get(segment.id) + ' và xem tại mốc này'" @click="selectSegment(segment)">
+          <span class="cue-row-heading"><span class="cue">{{ String(segmentNumbers.get(segment.id)).padStart(2, '0') }}</span><time>{{ timestamp(segment.start) }}–{{ timestamp(segment.end) }}</time><span v-if="following && followedCueId === segment.id" class="cue-following">Đang theo dõi</span><span v-if="sourceChanged(segment) || hasDraftChange(drafts[segment.id], segment.translation)" class="cue-draft">Chưa lưu</span></span>
+          <span v-if="view !== 'voice'" class="cue-original">{{ segment.text || 'Chưa có lời gốc' }}</span>
+          <span v-if="view !== 'source'" class="cue-preview">{{ drafts[segment.id] || segment.translation || 'Chưa có bản dịch' }}</span>
+          <span v-if="view === 'voice'" class="cue-audio-state">{{ segment.audio_path ? 'Đã có giọng đọc' : 'Chưa tạo giọng' }}</span>
+        </button>
+        <div v-if="selectedCueId === segment.id" class="cue-form">
+          <label v-if="showVoice && job.options.voice_mode === 'gender'">Giọng nguồn của đoạn
             <select :value="segment.voice_gender_override || 'auto'" :disabled="busy || job.legacy || sourceChanged(segment)" @change="$emit('voiceGender', segment, ($event.target as HTMLSelectElement).value as VoiceGenderOverride)"><option value="auto">Tự động</option><option value="male">Giọng nam</option><option value="female">Giọng nữ</option><option value="unknown">Dùng giọng dự phòng</option></select>
             <span class="micro">Ước lượng: {{ segment.voice_gender === 'male' ? 'giọng nam' : segment.voice_gender === 'female' ? 'giọng nữ' : 'chưa xác định' }}<template v-if="segment.voice_gender_confidence !== undefined"> · {{ Math.round(segment.voice_gender_confidence * 100) }}%</template><template v-if="segment.voice_used"> · Giọng đã tạo: {{ segment.voice_used }}</template></span>
           </label>
-          <div v-if="sourceDrafts[segment.id]" class="original form-grid">
+          <div v-if="showSource && sourceDrafts[segment.id]" class="cue-source-fields">
             <label>Lời gốc<textarea v-model="sourceDrafts[segment.id]!.text" :disabled="busy" maxlength="10000" rows="3" /></label>
-            <div class="source-timing"><label>Bắt đầu (giây)<input v-model.number="sourceDrafts[segment.id]!.start" :disabled="busy" type="number" min="0" step="0.001" /></label><label>Kết thúc (giây)<input v-model.number="sourceDrafts[segment.id]!.end" :disabled="busy" type="number" min="0" step="0.001" /></label></div>
+            <div class="cue-timing"><label>Bắt đầu (giây)<input v-model.number="sourceDrafts[segment.id]!.start" :disabled="busy" type="number" min="0" step="0.001" /></label><label>Kết thúc (giây)<input v-model.number="sourceDrafts[segment.id]!.end" :disabled="busy" type="number" min="0" step="0.001" /></label></div>
             <p v-if="sourceChanged(segment) && sourceEditBlock(sourceDrafts[segment.id]!, job.metadata?.duration)" class="micro warn-text">{{ sourceEditBlock(sourceDrafts[segment.id]!, job.metadata?.duration) }}</p>
             <button class="btn small" :disabled="busy || !sourceChanged(segment) || !!sourceEditBlock(sourceDrafts[segment.id]!, job.metadata?.duration)" @click="$emit('saveSource', segment)"><StudioIcon name="check" :size="15" /> Lưu lời gốc và thời gian</button>
           </div>
-          <label>Bản dịch tiếng Việt
+          <label v-if="showTranslation">Bản dịch tiếng Việt
             <textarea v-model="drafts[segment.id]" :disabled="busy" maxlength="2000" rows="3" />
           </label>
-        </div>
-        <p v-if="segment.warning" class="notice warn"><StudioIcon name="alert" :size="17" /> {{ segment.warning }}</p>
-        <p v-if="segment.translation_error" class="notice warn"><StudioIcon name="alert" :size="17" /> Cần kiểm tra bản dịch: {{ segment.translation_error }}</p>
-        <p v-if="segment.translation_stale || (segment.translation_needs_review && !segment.translation_error)" class="notice warn"><StudioIcon name="alert" :size="17" /> {{ segment.translation_stale ? 'Lời gốc đã thay đổi. Cập nhật bản dịch đoạn này trước khi tạo giọng.' : 'Lời gốc hoặc ngữ cảnh đã thay đổi. Rà soát bản dịch đoạn này.' }}</p>
-        <div class="segment-actions">
-          <button class="btn small" :disabled="busy || !hasDraftChange(drafts[segment.id], segment.translation) || !drafts[segment.id]?.trim()" @click="$emit('save', segment)">
+        <div class="cue-actions">
+          <button v-if="showTranslation" class="btn small" :disabled="busy || !hasDraftChange(drafts[segment.id], segment.translation) || !drafts[segment.id]?.trim()" @click="$emit('save', segment)">
             <StudioIcon name="check" :size="15" /> Lưu đoạn
           </button>
-          <button class="btn small" :disabled="busy || !ready || sourceChanged(segment) || hasDraftChange(drafts[segment.id], segment.translation)" @click="$emit('translate', segment)">
+          <button v-if="showTranslation" class="btn small" :disabled="busy || !ready || sourceChanged(segment) || hasDraftChange(drafts[segment.id], segment.translation)" @click="$emit('translate', segment)">
             <StudioIcon name="refresh" :size="15" /> Dịch lại
           </button>
-          <button class="btn small" :disabled="busy || !ready || sourceChanged(segment) || !drafts[segment.id]?.trim()" @click="$emit('regenerate', segment)">
+          <button v-if="showVoice" class="btn small" :disabled="busy || !ready || sourceChanged(segment) || !drafts[segment.id]?.trim()" @click="$emit('regenerate', segment)">
             <StudioIcon name="wave" :size="16" /> {{ hasDraftChange(drafts[segment.id], segment.translation) ? 'Lưu và tạo giọng' : 'Tạo lại giọng' }}
           </button>
-          <button v-if="segment.audio_path" class="btn small" :disabled="hasDraftChange(drafts[segment.id], segment.translation)" @click="$emit('preview', segment)">
+          <button v-if="showVoice && segment.audio_path" class="btn small" :disabled="hasDraftChange(drafts[segment.id], segment.translation)" @click="$emit('preview', segment)">
             <StudioIcon name="volume" :size="16" /> Nghe đoạn
           </button>
-          <button class="btn small" :disabled="busy || sourceChanged(segment) || hasDraftChange(drafts[segment.id], segment.translation) || !segment.translation?.trim() || job.legacy" @click="$emit('importAudio', segment)"><StudioIcon name="folder" :size="16" /> Nhập WAV cho đoạn</button>
+          <button v-if="showVoice" class="btn small" :disabled="busy || sourceChanged(segment) || hasDraftChange(drafts[segment.id], segment.translation) || !segment.translation?.trim() || job.legacy" @click="$emit('importAudio', segment)"><StudioIcon name="folder" :size="16" /> Nhập WAV cho đoạn</button>
         </div>
-        <audio v-if="audio?.id === segment.id" :key="audio.url" :src="audio.url" controls autoplay
+        <audio v-if="showVoice && audio?.id === segment.id" :key="audio.url" :src="audio.url" controls autoplay
           :aria-label="'Âm thanh đoạn ' + segmentNumbers.get(segment.id)" @error="$emit('audioError')" />
+        </div>
+        <template v-if="!embedded || selectedCueId === segment.id">
+          <p v-if="segment.warning" class="notice warn cue-advisory"><StudioIcon name="alert" :size="17" /> {{ segment.warning }}</p>
+          <p v-if="segment.translation_error" class="notice warn cue-advisory"><StudioIcon name="alert" :size="17" /> Cần kiểm tra bản dịch: {{ segment.translation_error }}</p>
+          <p v-if="segment.translation_stale || (segment.translation_needs_review && !segment.translation_error)" class="notice warn cue-advisory"><StudioIcon name="alert" :size="17" /> {{ segment.translation_stale ? 'Lời gốc đã thay đổi. Cập nhật bản dịch đoạn này trước khi tạo giọng.' : 'Lời gốc hoặc ngữ cảnh đã thay đổi. Rà soát bản dịch đoạn này.' }}</p>
+        </template>
+        <p v-else-if="segment.warning || segment.translation_error || segment.translation_needs_review || segment.translation_stale" class="cue-review-badge"><StudioIcon name="alert" :size="12" /> Cần xem lại</p>
       </li>
     </ol>
-    <nav v-if="pageCount > 1" class="transcript-pagination" aria-label="Trang tiếp theo của lời thoại">
-      <span class="micro">Trang {{ page }} / {{ pageCount }}</span><div><button class="btn small" :disabled="page <= 1" @click="turnPage(-1)">Trang trước</button><button class="btn small" :disabled="page >= pageCount" @click="turnPage(1)">Trang sau</button></div>
+    <nav v-if="pageCount > 1" class="cue-pagination" aria-label="Trang tiếp theo của lời thoại">
+      <span class="micro">Trang {{ page }} / {{ pageCount }}</span><div><button class="btn small" :disabled="page <= 1" @click="changePage(-1)">Trang trước</button><button class="btn small" :disabled="page >= pageCount" @click="changePage(1)">Trang sau</button></div>
     </nav>
   </template>
+  </div>
 </template>
+
+<style scoped>
+.cue-editor { min-width: 0; color: var(--text); }
+.cue-summary { display: grid; gap: 12px; padding-bottom: 12px; }
+.cue-summary > div { min-width: 0; }
+.cue-count { margin: 0 0 6px; font-weight: 650; }
+.cue-editor .micro { color: var(--muted); font-size: 12px; line-height: 1.5; margin: 6px 0; }
+.cue-editor .warn-text { color: var(--amber); }
+.cue-search { display: flex; align-items: center; gap: 8px; margin: 10px 0; padding: 0 10px; background: var(--field); border: 1px solid var(--line); border-radius: 7px; color: var(--muted); }
+.cue-search input { border: 0; min-width: 0; width: 100%; padding: 9px 0; background: transparent; color: var(--text); font-size: 12px; }
+.cue-search:focus-within { outline: 2px solid var(--accent); outline-offset: 2px; }
+.cue-search input:focus { outline: none; box-shadow: none; }
+.cue-actions { display: flex; flex-wrap: wrap; gap: 6px; }
+.cue-follow-controls { position: sticky; top: -14px; z-index: 2; padding: 14px 0 8px; background: var(--panel); }
+.cue-editor .btn { justify-content: center; }
+.cue-editor .btn.small { min-height: 30px; font-size: 12px; padding: 5px 8px; }
+.cue-pagination { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; padding: 10px 0; font-size: 11px; color: var(--muted); }
+.cue-pagination > div { display: flex; align-items: center; gap: 7px; }
+.cue-list { list-style: none; padding: 0; margin: 0; display: grid; gap: 7px; }
+.cue-row { border: 1px solid var(--line); border-radius: 8px; background: var(--panel); overflow: hidden; min-width: 0; }
+.cue-row[data-selected="true"] { border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent); }
+.cue-row[data-followed="true"] { border-color: var(--accent); }
+.cue-select { display: grid; gap: 5px; width: 100%; padding: 10px; border: 0; border-radius: 0; background: transparent; color: var(--text); text-align: left; cursor: pointer; font: inherit; }
+.cue-select:hover { background: var(--field); }
+.cue-select:focus-visible { outline: 2px solid var(--accent); outline-offset: -3px; }
+.cue-row-heading { display: flex; align-items: center; gap: 7px; color: var(--muted); font-size: 10px; }
+.cue { color: var(--accent); font-weight: 700; font-size: 11px; min-width: 20px; }
+.cue-draft { margin-left: auto; color: var(--amber); font-size: 10px; }
+.cue-following { color: var(--accent); font-size: 10px; }
+.cue-original, .cue-preview { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; overflow-wrap: anywhere; font-size: 12px; line-height: 1.55; }
+.cue-original { color: var(--muted); }
+.cue-preview { color: var(--text); }
+.cue-audio-state { font-size: 11px; color: var(--muted); }
+.cue-review-badge { display: inline-flex; align-items: center; gap: 4px; margin: 0 10px 9px; padding: 2px 6px; border-radius: 4px; background: var(--field); color: var(--amber); font-size: 10px; line-height: 1.5; }
+.cue-form { display: grid; gap: 10px; padding: 10px; border-top: 1px solid var(--line); background: var(--field); }
+.cue-form label { display: grid; gap: 5px; margin: 0; color: var(--text); font-size: 12px; }
+.cue-form textarea, .cue-form input, .cue-form select { min-width: 0; width: 100%; border: 1px solid var(--line); border-radius: 6px; padding: 8px; background: var(--panel); color: var(--text); font: inherit; line-height: 1.5; box-sizing: border-box; }
+.cue-form textarea { resize: vertical; min-height: 84px; }
+.cue-form :is(textarea, input, select):disabled { opacity: .65; cursor: not-allowed; }
+.cue-source-fields { display: grid; gap: 9px; }
+.cue-timing { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+.cue-form audio { width: 100%; height: 34px; }
+.cue-editor .notice { display: flex; gap: 6px; align-items: flex-start; font-size: 11px; line-height: 1.5; padding: 9px; margin: 0 0 8px; border-radius: 6px; }
+.cue-editor .notice > svg { flex-shrink: 0; }
+.cue-editor .cue-advisory { margin: 0; border: 0; border-top: 1px solid var(--line); border-radius: 0; color: var(--amber); background: var(--field); }
+.cue-live { flex-wrap: wrap; }
+.cue-warnings { margin: 10px 0; font-size: 12px; color: var(--muted); }
+.cue-warnings summary { cursor: pointer; }
+.cue-empty { display: grid; justify-items: center; gap: 12px; padding: 24px 10px; text-align: center; color: var(--muted); }
+.cue-empty h2 { margin: 0; color: var(--text); font-size: 15px; }
+.cue-empty p { margin: 0; font-size: 12px; line-height: 1.6; }
+</style>

@@ -1,9 +1,10 @@
 <script setup lang="ts">
+import { nextTick, ref, watch } from 'vue'
 import StudioIcon from './StudioIcon.vue'
 import { timestamp } from '../workflow'
 import type { Metadata } from '../workflow'
 
-defineProps<{
+const props = defineProps<{
   filename: string
   metadata: Metadata | null
   videoUrl: string
@@ -11,8 +12,54 @@ defineProps<{
   usingProxy: boolean
   busy: boolean
   probing: boolean
+  compact?: boolean
+  seekRequest?: { time: number; nonce: number } | null
 }>()
 defineEmits<{ pick: []; failed: []; proxy: [] }>()
+
+const video = ref<HTMLVideoElement | null>(null)
+const pendingSeek = ref<number | null>(null)
+const seekNotice = ref('')
+
+function applyPendingSeek() {
+  const target = pendingSeek.value
+  if (target === null) return
+  if (props.usingProxy && target >= 90) {
+    seekNotice.value = 'Bản xem trước chỉ có 90 giây đầu. Đoạn đã chọn nằm ngoài bản xem trước này.'
+    pendingSeek.value = null
+    return
+  }
+  const player = video.value
+  if (!player || player.readyState < 1 || !Number.isFinite(player.duration) || player.duration <= 0) return
+  pendingSeek.value = null
+  if (target > player.duration) {
+    seekNotice.value = 'Mốc đã chọn nằm ngoài thời lượng video đang xem.'
+    return
+  }
+  try {
+    player.currentTime = target
+    seekNotice.value = ''
+  } catch {
+    seekNotice.value = 'Chưa thể chuyển đến mốc đã chọn. Bấm lại mốc thời gian để thử lại.'
+  }
+}
+
+watch(() => props.filename, () => { pendingSeek.value = null; seekNotice.value = '' }, { flush: 'sync' })
+watch(() => props.seekRequest, (request) => {
+  pendingSeek.value = null
+  seekNotice.value = ''
+  if (!request) return
+  if (!Number.isFinite(request.time) || request.time < 0) {
+    seekNotice.value = 'Mốc thời gian đã chọn không hợp lệ.'
+    return
+  }
+  pendingSeek.value = request.time
+  applyPendingSeek()
+}, { immediate: true, flush: 'post' })
+watch([() => props.videoUrl, () => props.usingProxy], async () => {
+  await nextTick()
+  applyPendingSeek()
+}, { flush: 'post' })
 
 function size(bytes: number) {
   return new Intl.NumberFormat('vi', { maximumFractionDigits: 1 }).format(bytes / 1024 ** 2) + ' MB'
@@ -20,7 +67,7 @@ function size(bytes: number) {
 </script>
 
 <template>
-  <section class="panel source-panel" aria-labelledby="source-heading">
+  <section class="panel source-panel" :class="{ compact }" aria-labelledby="source-heading">
     <div class="panel-title flex items-center justify-between gap-3">
       <h2 id="source-heading"><StudioIcon name="film" /> Video nguồn</h2>
       <button v-if="filename" type="button" class="btn small" :disabled="busy" @click="$emit('pick')">
@@ -32,8 +79,8 @@ function size(bytes: number) {
       <span v-if="metadata">{{ size(metadata.size) }}</span>
     </div>
     <div class="viewport">
-      <video v-if="videoUrl && !videoError" :key="videoUrl" :src="videoUrl" controls preload="metadata"
-        aria-label="Xem trước video nguồn" @error="$emit('failed')" />
+      <video v-if="videoUrl && !videoError" :key="videoUrl" ref="video" :src="videoUrl" controls preload="metadata"
+        aria-label="Xem trước video nguồn" @loadedmetadata="applyPendingSeek" @canplay="applyPendingSeek" @error="$emit('failed')" />
       <div v-else class="viewport-empty">
         <div class="film-mark"><StudioIcon :name="probing ? 'clock' : 'film'" :size="32" /></div>
         <template v-if="probing">
@@ -56,20 +103,28 @@ function size(bytes: number) {
         </template>
       </div>
     </div>
-    <p v-if="usingProxy && !videoError" class="micro mt-2">Bản xem trước tương thích hiển thị tối đa 90 giây đầu.</p>
+    <p v-if="seekNotice" class="micro source-seek-notice mt-2" role="status">{{ seekNotice }}</p>
+    <p v-else-if="usingProxy && !videoError" class="micro mt-2">Bản xem trước tương thích hiển thị tối đa 90 giây đầu.</p>
     <dl v-if="metadata" class="metadata">
       <div><dt>Độ phân giải</dt><dd>{{ metadata.width }} × {{ metadata.height }}</dd></div>
-      <div><dt>Tốc độ khung hình</dt><dd>{{ metadata.fps ? metadata.fps.toFixed(2) + ' fps' : 'Chưa rõ' }}</dd></div>
+      <div v-if="!compact"><dt>Tốc độ khung hình</dt><dd>{{ metadata.fps ? metadata.fps.toFixed(2) + ' fps' : 'Chưa rõ' }}</dd></div>
       <div><dt>Thời lượng</dt><dd>{{ timestamp(metadata.duration, false) }}</dd></div>
-      <div><dt>Codec video</dt><dd>{{ metadata.codec }}</dd></div>
+      <div v-if="!compact"><dt>Codec video</dt><dd>{{ metadata.codec }}</dd></div>
     </dl>
-    <div v-if="metadata?.audio_tracks.length" class="tracks">
-      <span class="micro">Track âm thanh</span>
-      <span v-for="(track, i) in metadata.audio_tracks" :key="track.index" class="track-tag">
-        {{ i + 1 }}. {{ track.codec || 'Chưa rõ codec' }}<template v-if="track.channels"> · {{ track.channels }} kênh</template>
-        <template v-if="track.language && track.language !== 'und'"> · {{ track.language }}</template>
-      </span>
-    </div>
-    <p v-else-if="metadata" class="notice warn mt-3"><StudioIcon name="alert" :size="18" /> Video này không có track âm thanh.</p>
+    <component :is="compact ? 'details' : 'div'" v-if="metadata" class="source-technical">
+      <summary v-if="compact">Thông tin video và âm thanh</summary>
+      <dl v-if="compact" class="metadata">
+        <div><dt>Tốc độ khung hình</dt><dd>{{ metadata.fps ? metadata.fps.toFixed(2) + ' fps' : 'Chưa rõ' }}</dd></div>
+        <div><dt>Codec video</dt><dd>{{ metadata.codec }}</dd></div>
+      </dl>
+      <div v-if="metadata.audio_tracks.length" class="tracks">
+        <span class="micro">Track âm thanh</span>
+        <span v-for="(track, i) in metadata.audio_tracks" :key="track.index" class="track-tag">
+          {{ i + 1 }}. {{ track.codec || 'Chưa rõ codec' }}<template v-if="track.channels"> · {{ track.channels }} kênh</template>
+          <template v-if="track.language && track.language !== 'und'"> · {{ track.language }}</template>
+        </span>
+      </div>
+    </component>
+    <p v-if="metadata && !metadata.audio_tracks.length" class="notice warn mt-3"><StudioIcon name="alert" :size="18" /> Video này không có track âm thanh.</p>
   </section>
 </template>

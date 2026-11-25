@@ -1,5 +1,26 @@
 # AI Video Dubbing
 
+## Giao diện làm việc
+
+Thanh điều hướng gồm **Bàn làm việc**, **Video của tôi**, **Thiết lập** và **Cài đặt**. Bàn làm việc đặt năm công đoạn cạnh nhau theo chiều ngang:
+
+| Cột | Thao tác chính |
+| --- | --- |
+| Video gốc | Chọn/xem video, chọn giọng và tùy chọn, tách âm thanh |
+| Lời gốc | Xem kết quả nhận dạng, sửa nội dung và mốc thời gian, nhập SRT/JSON |
+| Bản dịch | Tìm/lọc đoạn cần xem lại, sửa hoặc chủ động dịch lại |
+| Giọng đọc | Nghe/tạo lại từng đoạn, chọn giọng nam/nữ, nhập WAV và đồng bộ |
+| Kết quả | Chỉnh hai mức âm lượng, kiểu phụ đề, xem thử 10 giây và xuất video |
+
+Ở cửa sổ nhỏ, cuộn ngang hoặc bấm tên công đoạn phía trên để đến cột đó; các cột không xếp chồng xuống dưới. Mỗi cột cuộn nội dung riêng, nút chạy bước luôn ở chân cột. Danh sách lời thoại phân trang 30 đoạn, chỉ đoạn đang chọn mở vùng chỉnh sửa. Chọn đoạn ở một cột sẽ chọn cùng đoạn ở hai cột còn lại và chuyển video gốc tới mốc đó, không tự phát. Với bản xem trước tương thích 90 giây, ứng dụng giải thích khi mốc nằm ngoài phạm vi.
+
+Khi đang dịch hoặc tạo giọng, **ba cột Lời gốc, Bản dịch và Giọng đọc cùng chuyển trang và cuộn tới một đoạn vừa xử lý**, để đối chiếu nội dung. **Theo dõi mới nhất** dùng chung và bật mặc định: tắt ở một cột thì cả ba giữ vị trí, bật lại ở bất kỳ cột nào thì cả ba trở về đoạn mới nhất. Cuộn lên trong danh sách, tìm kiếm, đổi trang hoặc chọn đoạn thủ công cũng tạm dừng theo dõi cả nhóm. Tự theo dõi chỉ cuộn dọc bên trong các cột, không đổi đoạn đang chọn, tự tua/phát video hoặc kéo ngang bàn làm việc. Tiến độ bằng chữ vẫn ở thanh dưới cùng.
+
+Bấm **Chạy tự động** để xử lý một mạch, hoặc chọn **Từng bước** và dùng nút ở từng cột. **Dừng sau** cho phép kiểm tra một đầu ra trước khi tiếp tục. **Tạm dừng để chỉnh sửa** chờ lưu nhóm/đoạn hiện tại; đang chạy vẫn xem được đầu ra đã lưu. **Chi tiết xử lý** giữ đủ bảy bước, kết quả, nhập tệp, nhật ký và công cụ quản lý thư mục. Các bản nháp lời gốc, bản dịch, tùy chọn và âm lượng được giữ khi chuyển qua lại giữa các dự án trong cùng phiên.
+
+Bộ lọc **Cần kiểm tra** bao gồm lỗi nội dung, cờ cần rà soát và bản dịch cần cập nhật. Cảnh báo ngôn ngữ chỉ để người dùng xem/sửa, không chặn tạo giọng hoặc xuất. Kết quả dịch rỗng đã lưu vẫn được đếm là một kết quả đã nhận; đoạn chưa nhận kết quả được phân biệt riêng. **Video của tôi** có tìm kiếm, mở lại và xóa dự án có xác nhận đưa vào Thùng rác.
+
+
 Ứng dụng Windows x64 để dịch và lồng tiếng video sang tiếng Việt bằng model chạy trên máy. Mỗi video có một thư mục dự án chứa lời gốc, bản dịch, audio từng câu, âm thanh tổng, nhật ký và các bản xuất. Chạy tự động hoặc xem/sửa từng bước. FFmpeg trộn âm thanh gốc với lồng tiếng, giữ luồng hình bằng stream copy khi tắt phụ đề, hoặc render H264 khi ghi phụ đề dịch lên hình. Video gốc được giữ nguyên.
 
 ## Cài đặt từ repo trên máy Windows mới
@@ -38,9 +59,9 @@ Nếu muốn mở giao diện trước khi tải model:
 .\dev.cmd
 ```
 
-Vào **Hệ thống → Thiết lập tự động** để cài thư viện AI/model còn thiếu. Trong **Cài đặt**, có thể chọn Qwen 3B hoặc 7B trước khi bấm Setup; cấu hình mới mặc định 3B. Với Whisper ở chế độ AUTO hoặc GPU, Setup tự tải runtime GPU riêng khi máy có NVIDIA tương thích. Driver NVIDIA vẫn cần có sẵn trên máy; AUTO dùng CPU khi GPU chưa dùng được.
+Vào **Thiết lập → Thiết lập tự động** để cài thư viện AI/model còn thiếu. Trong **Cài đặt**, có thể chọn Qwen 3B hoặc 7B trước khi bấm Setup; cấu hình mới mặc định 3B. Với Whisper ở chế độ AUTO hoặc GPU, Setup tự tải runtime GPU riêng khi máy có NVIDIA tương thích. Driver NVIDIA vẫn cần có sẵn trên máy; AUTO dùng CPU khi GPU chưa dùng được.
 
-Nhận dạng dùng `faster-whisper` với model mặc định `large-v3-turbo`. Sau cập nhật, mở lại app để áp dụng mặc định mới; cấu hình cũ đang dùng `small` được chuyển sang Turbo một lần. Các dự án đã lưu có cấu hình riêng: chọn **Bàn dựng → Mô hình và thiết bị của dự án → Mô hình nhận dạng**, chọn Turbo rồi **Lưu tùy chọn dự án** nếu muốn nhận dạng lại. Thao tác này đánh dấu nhận dạng và các bước sau cần cập nhật. Turbo dùng CPU INT8 hoặc CUDA INT8/FP16 khi GPU hỗ trợ; model cũ vẫn có thể chọn để so sánh.
+Nhận dạng dùng `faster-whisper` với model mặc định `large-v3-turbo`. Sau cập nhật, mở lại app để áp dụng mặc định mới; cấu hình cũ đang dùng `small` được chuyển sang Turbo một lần. Các dự án đã lưu có cấu hình riêng: chọn **Bàn dựng → Mô hình và thiết bị của dự án → Mô hình nhận dạng**, chọn Turbo rồi **Lưu tùy chọn** nếu muốn nhận dạng lại. Thao tác này đánh dấu nhận dạng và các bước sau cần cập nhật. Turbo dùng CPU INT8 hoặc CUDA INT8/FP16 khi GPU hỗ trợ; model cũ vẫn có thể chọn để so sánh.
 
 ### Âm lượng và phụ đề của dự án
 
@@ -56,7 +77,7 @@ Bấm **Lưu âm lượng và phụ đề** để lưu theo dự án. Sau khi c�
 .\setup.cmd -CheckOnly
 ```
 
-Lệnh này chỉ kiểm tra công cụ build, Node/Python, package frontend và WebView2; không tải/cài thêm thành phần hoặc khởi động Ollama. Kiểm tra AI/model đầy đủ ở **Hệ thống → Kiểm tra lại** trong ứng dụng. Khi mất mạng hoặc tải dở, đóng ứng dụng, chờ tác vụ đang xử lý hoàn tất rồi chạy lại `setup.cmd`; các gói hợp lệ đã có được dùng lại. Nếu chỉ cần chuẩn bị công cụ frontend/native, chạy lại với `-SkipAi`.
+Lệnh này chỉ kiểm tra công cụ build, Node/Python, package frontend và WebView2; không tải/cài thêm thành phần hoặc khởi động Ollama. Kiểm tra AI/model đầy đủ ở **Thiết lập → Kiểm tra lại** trong ứng dụng. Khi mất mạng hoặc tải dở, đóng ứng dụng, chờ tác vụ đang xử lý hoàn tất rồi chạy lại `setup.cmd`; các gói hợp lệ đã có được dùng lại. Nếu chỉ cần chuẩn bị công cụ frontend/native, chạy lại với `-SkipAi`.
 
 Nếu Windows Application Control hoặc chính sách của tổ chức chặn chương trình vừa tải/biên dịch, giữ thông báo lỗi để kiểm tra với người quản trị máy; script không đổi hoặc vượt qua chính sách bảo vệ. Nếu setup báo cổng Ollama dev 11435 đang bận, đóng phiên ứng dụng/thiết lập khác trước khi chạy lại.
 
@@ -91,13 +112,13 @@ Rust/MSVC/Windows SDK và cache Cargo được tạo trong `<repo>/.verification
 ## Thiết lập trong ứng dụng
 
 1. Mở ứng dụng bằng `dev.cmd` sau khi hoàn tất `setup.cmd`. Bộ cài NSIS chưa được nghiệm thu.
-2. Nếu đã chạy setup đầy đủ với model mặc định, kiểm tra môi trường sẽ báo các thành phần sẵn sàng. Nếu dùng `-SkipAi` hoặc đổi model, vào **Hệ thống** và bấm **Thiết lập tự động**. Ứng dụng kiểm tra các thành phần trong `.dev`, chuẩn bị Python 3.11 portable nếu cần, FFmpeg/FFprobe, Ollama portable, thư viện AI và các model đang chọn.
+2. Nếu đã chạy setup đầy đủ với model mặc định, kiểm tra môi trường sẽ báo các thành phần sẵn sàng. Nếu dùng `-SkipAi` hoặc đổi model, vào **Thiết lập** và bấm **Thiết lập tự động**. Ứng dụng kiểm tra các thành phần trong `.dev`, chuẩn bị Python 3.11 portable nếu cần, FFmpeg/FFprobe, Ollama portable, thư viện AI và các model đang chọn.
 3. Chờ quá trình thiết lập hoàn tất. Màn hình hiển thị tiến độ và nhật ký. Nếu mất mạng hoặc dừng giữa chừng, bấm **Tiếp tục thiết lập**; các thành phần hợp lệ đã có được dùng lại. Không cần nhập lệnh hoặc tự điền đường dẫn.
 4. Khi hiện **Các thành phần bắt buộc đã sẵn sàng**, bấm **Về bàn dựng**, chọn video và bắt đầu xử lý.
 
 Lần thiết lập đầu cần Internet và vài GB dung lượng trống. Python dùng gói NuGet portable, không chạy Windows Installer; thư viện nằm trong venv riêng. FFmpeg và Ollama dev được giải nén vào `.dev/tools`. Các gói portable được kiểm tra SHA-256 và chữ ký của executable tương ứng trước khi dùng. Dịch vụ Ollama giới hạn ở loopback và tắt cloud.
 
-Màn hình kiểm tra luôn liệt kê phần đã có, còn thiếu và chưa thể kiểm tra, kể cả khi Python Engine chưa khởi động được. CPU/RAM/GPU được đọc độc lập với Python. Các ô đường dẫn trong **Cài đặt** dành cho người muốn cấu hình riêng; thiết lập thông thường tự lưu các đường dẫn cần dùng.
+Phần **Phần mềm và mô hình** trong Thiết lập liệt kê phần đã có, còn thiếu và chưa thể kiểm tra, kể cả khi Python Engine chưa khởi động được. CPU/RAM/GPU được đọc độc lập với Python. Các ô đường dẫn trong **Cài đặt** dành cho người muốn cấu hình riêng; thiết lập thông thường tự lưu các đường dẫn cần dùng.
 
 Nếu thiết lập thất bại, **Chi tiết thiết lập** tự mở và giữ lỗi gốc. Nhật ký dev đầy đủ nằm ở `.dev/logs/setup-latest.log`; giao diện hiện đường dẫn và nút sao chép. Đóng/mở ứng dụng vẫn đọc lại được log gần nhất.
 
@@ -114,7 +135,7 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\scripts\check-deps.ps1
 
 Khi chọn model khác, chạy lại setup với `-WhisperModel` hoặc `-OllamaModel` rồi chọn cùng tên trong ứng dụng. Mặc định mới là Whisper `large-v3-turbo` chạy bằng `faster-whisper` và Qwen `qwen2.5:3b`; vẫn có thể chọn `small` để giảm tài nguyên hoặc Qwen 7B để so sánh chất lượng và thời gian trên cùng video. [faster-whisper](https://github.com/SYSTRAN/faster-whisper) · [Qwen 3B](https://ollama.com/library/qwen2.5:3b) · [Qwen 7B](https://ollama.com/library/qwen2.5:7b)
 
-Trong **Kiểm tra hệ thống**, chọn **Kiểm tra lại**. **Bắt đầu xử lý** khả dụng khi môi trường sẵn sàng, video có audio và đã chọn một giọng. `check-deps.ps1 -Json` xuất báo cáo JSON và trả mã `1` nếu môi trường chưa sẵn sàng. Node.js, npm, Rust và MSVC dùng để phát triển hoặc build.
+Trong **Thiết lập**, chọn **Kiểm tra lại**. **Bắt đầu xử lý** khả dụng khi môi trường sẵn sàng, video có audio và đã chọn một giọng. `check-deps.ps1 -Json` xuất báo cáo JSON và trả mã `1` nếu môi trường chưa sẵn sàng. Node.js, npm, Rust và MSVC dùng để phát triển hoặc build.
 
 ### Chế độ phần cứng
 
@@ -124,7 +145,7 @@ Trong **Kiểm tra hệ thống**, chọn **Kiểm tra lại**. **Bắt đầu x
 | CPU | CTranslate2 INT8 | Yêu cầu `num_gpu=0` | ONNX FP32 |
 | GPU | CUDA INT8/FP16, yêu cầu NVIDIA tương thích | Kiểm tra model dùng VRAM trong `/api/ps` | Yêu cầu NVIDIA và PyTorch CUDA |
 
-**GPU cho Whisper:** chọn thiết bị nhận dạng **Tự động** hoặc **GPU** trong Cài đặt, lưu rồi bấm **Hệ thống → Thiết lập tự động**. Nếu môi trường đã sẵn sàng nhưng còn thiếu runtime GPU, bấm **Chuẩn bị GPU cho Whisper**. Setup tải khoảng **1,56 GB** archive chính thức của NVIDIA, kiểm tra kích thước/SHA-256 rồi giải nén DLL cần dùng vào `.dev/runtime/whisper-cuda`; archive hợp lệ được giữ trong `.dev/downloads/whisper-cuda` để dùng lại. Phiên bản và hash được ghim trong [manifest runtime](engine/dubbing/gpu_runtime_manifest.json). Ứng dụng tự nạp DLL từ thư mục này, không cài CUDA Toolkit, đổi PATH hệ thống hay cài/thay driver. Máy vẫn phải có GPU NVIDIA và driver phù hợp. Chế độ **Chỉ CPU** không tải/nạp runtime GPU; **Tự động** có thể chuyển sang CPU kèm lý do, còn **GPU** báo lỗi rõ nếu không dùng được.
+**GPU cho Whisper:** chọn thiết bị nhận dạng **Tự động** hoặc **GPU** trong Cài đặt, lưu rồi bấm **Thiết lập → Thiết lập tự động**. Nếu môi trường đã sẵn sàng nhưng còn thiếu runtime GPU, bấm **Chuẩn bị GPU cho Whisper**. Setup tải khoảng **1,56 GB** archive chính thức của NVIDIA, kiểm tra kích thước/SHA-256 rồi giải nén DLL cần dùng vào `.dev/runtime/whisper-cuda`; archive hợp lệ được giữ trong `.dev/downloads/whisper-cuda` để dùng lại. Phiên bản và hash được ghim trong [manifest runtime](engine/dubbing/gpu_runtime_manifest.json). Ứng dụng tự nạp DLL từ thư mục này, không cài CUDA Toolkit, đổi PATH hệ thống hay cài/thay driver. Máy vẫn phải có GPU NVIDIA và driver phù hợp. Chế độ **Chỉ CPU** không tải/nạp runtime GPU; **Tự động** có thể chuyển sang CPU kèm lý do, còn **GPU** báo lỗi rõ nếu không dùng được.
 
 **GPU cho TTS:** là tùy chọn độc lập, cần PyTorch CUDA và weights tương ứng. Chọn riêng thiết bị TTS là **GPU** rồi chạy Setup để chuẩn bị chúng; chỉ bật GPU cho Whisper không kéo theo bộ PyTorch CUDA. Lệnh `setup-deps.ps1 -Gpu -DownloadModels` dành cho người phát triển muốn yêu cầu GPU cho toàn pipeline. Ollama quản lý GPU qua runtime riêng và có thể hỗ trợ AMD. Lỗi hết VRAM được hiển thị để người dùng đổi model hoặc chọn CPU. [faster-whisper GPU requirements](https://github.com/SYSTRAN/faster-whisper#gpu) · [VieNeu-TTS 3.8.3](https://pypi.org/project/vieneu/3.8.3/) · [Ollama Windows](https://docs.ollama.com/windows)
 
@@ -146,28 +167,28 @@ Giọng hiển thị lấy từ preset của VieNeu-TTS. Engine dùng model loca
 
 Trước TTS, engine chuẩn hóa văn bản theo VieNeu, chuyển chữ số Unicode sang ASCII và kiểm tra nội dung đọc không rỗng. Cảnh báo ngôn ngữ không chặn tạo giọng hoặc xuất video. Lỗi kỹ thuật như phản hồi JSON sai cấu trúc, nội dung rỗng hoặc tệp audio không hợp lệ vẫn được báo để xử lý. Chất lượng bản dịch và giọng đọc cần nghe/xem lại.
 
-Trong **Lời thoại**, chọn **Cần kiểm tra (N)** để lọc các đoạn có cảnh báo và đọc lý do. Số thứ tự vẫn theo vị trí gốc của đoạn trong dự án. Bạn có thể sửa rồi lưu hoặc chủ động bấm **Dịch lại** từng đoạn. Cảnh báo được lưu cùng dự án để hỗ trợ rà soát; bạn vẫn có thể tiếp tục tạo giọng và xuất video khi còn cảnh báo. **Xem tất cả** trở lại toàn bộ lời thoại.
+Trong **Bàn làm việc → Bản dịch**, chọn **Cần kiểm tra (N)** để lọc các đoạn có cảnh báo và đọc lý do. Số thứ tự vẫn theo vị trí gốc của đoạn trong dự án. Bạn có thể sửa rồi lưu hoặc chủ động bấm **Dịch lại** từng đoạn. Cảnh báo được lưu cùng dự án để hỗ trợ rà soát; bạn vẫn có thể tiếp tục tạo giọng và xuất video khi còn cảnh báo. **Xem tất cả** trở lại toàn bộ lời thoại.
 
 ### Chọn cách dùng giọng đọc
 
-Trong **Bàn dựng → Chế độ giọng đọc**, chọn một trong hai cách:
+Trong **Bàn làm việc → Video gốc → Chế độ giọng đọc**, chọn một trong hai cách:
 
 - **Một giọng cho toàn bộ video:** chọn preset và nghe thử; mọi đoạn dùng giọng đó.
 - **Hai giọng theo nam/nữ trong video:** chọn một preset nam, một preset nữ và giọng dự phòng. App ước lượng giọng nguồn của từng đoạn audio trước khi tạo tiếng Việt; đoạn quá ngắn, im lặng hoặc không đủ chắc dùng giọng dự phòng. Có thể nghe thử riêng từng preset.
 
-Trong **Lời thoại**, mỗi đoạn của chế độ hai giọng có nhãn ước lượng và lựa chọn **Tự động / Giọng nam / Giọng nữ / Dùng giọng dự phòng**. Sửa nhãn được lưu ngay; bấm **Tạo lại giọng** để nghe kết quả mới. Đổi một giọng chỉ tạo lại những WAV bị ảnh hưởng, không chạy lại nhận dạng hoặc dịch. Các dự án cũ mặc định dùng một giọng; chọn chế độ mới rồi **Lưu tùy chọn dự án** nếu muốn chuyển.
+Trong **Bàn làm việc → Giọng đọc**, mỗi đoạn của chế độ hai giọng có nhãn ước lượng và lựa chọn **Tự động / Giọng nam / Giọng nữ / Dùng giọng dự phòng**. Sửa nhãn được lưu ngay; bấm **Tạo lại giọng** để nghe kết quả mới. Đổi một giọng chỉ tạo lại những WAV bị ảnh hưởng, không chạy lại nhận dạng hoặc dịch. Các dự án cũ mặc định dùng một giọng; chọn chế độ mới rồi **Lưu tùy chọn** nếu muốn chuyển.
 
-Model phân loại ONNX khoảng 95 MB được chuẩn bị khi chạy Setup. Nếu chưa có, vào **Hệ thống → Cài mô hình giọng nam/nữ**; thiếu model này vẫn dùng được chế độ một giọng. Nhận dạng và phân loại chạy trên máy, không tải audio lên dịch vụ bên ngoài. Phân loại là ước lượng đặc tính giọng, có thể sai khi âm thanh nhiễu hoặc có nhiều người nói trong cùng đoạn; không tách danh tính từng nhân vật hay sao chép giọng gốc. [Model và giấy phép Apache-2.0](https://huggingface.co/prithivMLmods/Common-Voice-Gender-Detection-ONNX)
+Model phân loại ONNX khoảng 95 MB được chuẩn bị khi chạy Setup. Nếu chưa có, vào **Thiết lập → Cài mô hình giọng nam/nữ**; thiếu model này vẫn dùng được chế độ một giọng. Nhận dạng và phân loại chạy trên máy, không tải audio lên dịch vụ bên ngoài. Phân loại là ước lượng đặc tính giọng, có thể sai khi âm thanh nhiễu hoặc có nhiều người nói trong cùng đoạn; không tách danh tính từng nhân vật hay sao chép giọng gốc. [Model và giấy phép Apache-2.0](https://huggingface.co/prithivMLmods/Common-Voice-Gender-Detection-ONNX)
 
 ### Xử lý và chỉnh sửa dự án
 
-Màn hình **Dự án** và **Lời thoại** có thẻ **Thời gian xử lý video**: tổng thời gian đã xử lý, thời gian lượt hiện tại/gần nhất, mốc bắt đầu và kết thúc. Đồng hồ cập nhật mỗi giây khi chạy. Tổng cộng dồn các lượt tự động, từng bước và xuất video; không cộng thời gian tạm dừng, chỉnh sửa, nhập dữ liệu hoặc tạo lại một câu riêng. Mỗi bước vẫn có thời gian riêng trong phần kết quả. Thời gian được lưu cùng dự án; dự án cũ chưa có số liệu sẽ bắt đầu ghi từ lượt chạy tiếp theo. Nếu tiến trình bị tắt đột ngột, app giữ thời gian đã kịp lưu và không tính thời gian máy nghỉ thành thời gian xử lý.
+Thanh điều khiển Bàn làm việc có đồng hồ tổng và lượt gần nhất; **Chi tiết xử lý** có đầy đủ mốc thời gian: tổng thời gian đã xử lý, thời gian lượt hiện tại/gần nhất, mốc bắt đầu và kết thúc. Đồng hồ cập nhật mỗi giây khi chạy. Tổng cộng dồn các lượt tự động, từng bước và xuất video; không cộng thời gian tạm dừng, chỉnh sửa, nhập dữ liệu hoặc tạo lại một câu riêng. Mỗi bước vẫn có thời gian riêng trong phần kết quả. Thời gian được lưu cùng dự án; dự án cũ chưa có số liệu sẽ bắt đầu ghi từ lượt chạy tiếp theo. Nếu tiến trình bị tắt đột ngột, app giữ thời gian đã kịp lưu và không tính thời gian máy nghỉ thành thời gian xử lý.
 
-1. Chọn hoặc thả video ở **Bàn dựng**. App tạo hoặc mở lại thư mục dự án. Mặc định tham chiếu video gốc; bật sao chép nguồn nếu muốn giữ nguyên bộ trong dự án. Chọn track, ngôn ngữ, giọng, tốc độ, thuật ngữ và văn phong rồi lưu thiết lập.
-2. Trong **Dự án**, chọn **Tự động** để chạy xuyên suốt hoặc **Từng bước** để chạy/xem kết quả riêng. Có thể dừng sau một bước; nút **Tạm dừng sau nhóm hiện tại** lưu kết quả trước khi trả quyền chỉnh sửa.
+1. Chọn hoặc thả video ở **Bàn làm việc**. App tạo hoặc mở lại thư mục dự án. Mặc định tham chiếu video gốc; bật sao chép nguồn nếu muốn giữ nguyên bộ trong dự án. Chọn track, ngôn ngữ, giọng, tốc độ, thuật ngữ và văn phong rồi lưu thiết lập.
+2. Trong **Bàn làm việc → Chi tiết xử lý**, chọn **Tự động** để chạy xuyên suốt hoặc **Từng bước** để chạy/xem kết quả riêng. Có thể dừng sau một bước; nút **Tạm dừng để chỉnh sửa** lưu kết quả trước khi trả quyền chỉnh sửa.
 3. Nhận dạng có lời gốc/mốc thời gian để sửa; dịch hiển thị từng nhóm đã lưu; tạo giọng có WAV từng câu; đồng bộ có audio tổng và cảnh báo. Có thể nhập SRT/JSON hoặc WAV thay thế qua hộp thoại. Những bước phụ thuộc được đánh dấu cần cập nhật.
 4. Chỉnh một câu dịch rồi tạo lại giọng và xuất lại: những WAV còn hợp lệ được tái sử dụng. Các bản xuất lưu trong `07-output` của dự án với phiên bản riêng. Khi đổi model hoặc ngữ cảnh dịch, bản sửa tay được giữ và các câu tự động liên quan cần cập nhật.
-5. Trong **Dự án → Dự án đã lưu**, bấm **Xóa** cạnh dự án cần bỏ, kiểm tra tên/thư mục rồi xác nhận **Đưa vào Thùng rác**. Thư mục dự án cùng dữ liệu và bản xuất bên trong được đưa vào Thùng rác; video nguồn tham chiếu bên ngoài và tài nguyên dùng chung được giữ nguyên. Có thể hủy bằng **Giữ dự án**. Xóa một dự án khác không làm mất bản sửa của dự án đang mở. Mở thư mục/output, gỡ khỏi danh sách hoặc dọn tệp tạm trong phần **Thư mục và dữ liệu dự án**. Dùng **Mở thư mục dự án** để đăng ký lại thư mục đã di chuyển; chọn lại nguồn chỉ chấp nhận video có SHA-256 khớp.
+5. Trong **Video của tôi**, bấm **Xóa dự án** cạnh dự án cần bỏ, kiểm tra tên/thư mục rồi xác nhận **Đưa vào Thùng rác**. Thư mục dự án cùng dữ liệu và bản xuất bên trong được đưa vào Thùng rác; video nguồn tham chiếu bên ngoài và tài nguyên dùng chung được giữ nguyên. Có thể hủy bằng **Giữ dự án**. Xóa một dự án khác không làm mất bản sửa của dự án đang mở. Mở thư mục/output, gỡ khỏi danh sách hoặc dọn tệp tạm trong phần **Thư mục và dữ liệu dự án**. Dùng **Mở thư mục dự án** để đăng ký lại thư mục đã di chuyển; chọn lại nguồn chỉ chấp nhận video có SHA-256 khớp.
 6. Công việc cũ có nút **Chuyển thành dự án**: sao chép checkpoint/audio/bản xuất vào cấu trúc mới, giữ nguyên dữ liệu cũ. Bật đối chiếu packet hash khi cần kiểm tra luồng hình. [FFmpeg stream copy](https://ffmpeg.org/ffmpeg.html#Streamcopy) · [FFprobe packet hashes](https://ffmpeg.org/ffprobe.html)
 
 MVP giữ luồng hình chính, dùng track audio người dùng chọn (hoặc mặc định/track đầu tiên), và thay toàn bộ audio bằng giọng đọc tiếng Việt. Mốc thời gian tính từ đầu luồng hình. Engine dành một khoảng riêng cho từng đoạn, chèn khoảng lặng và giới hạn biên độ trước khi ghép. WAV PCM 48 kHz có giới hạn kích thước xấp xỉ 4 GiB. Câu quá dài vẫn cần rà soát cảnh báo đồng bộ và sửa lại; kiểm tra định dạng tự động không chứng minh bản dịch đúng nghĩa.

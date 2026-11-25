@@ -337,15 +337,22 @@ class StageRunner:
         record = job["stages"]["translate"]
         record.update(completed=len(existing), total=len(job["segments"]))
         ids = {item["id"]: item for item in job["segments"]}
+        positions = {identity: index for index, identity in enumerate(ids)}
+        # Final results repeat cached lines and earlier batch callbacks.
+        progress_translations = dict(existing)
 
         def accepted(batch):
             if not isinstance(batch, dict) or any(identity not in ids or not isinstance(text, str)
                                                   for identity, text in batch.items()):
                 raise ValueError("Nhóm bản dịch không hợp lệ.")
+            progress_ids = []
             for identity, text in batch.items():
                 item = ids[identity]
                 if item.get("translation_manual"):
                     continue
+                if identity not in progress_translations or progress_translations[identity] != text:
+                    progress_ids.append(identity)
+                progress_translations[identity] = text
                 same_text = text == item.get('translation')
                 issue = self.translation_warning(item['text'], text, target_language)
                 if same_text:
@@ -358,7 +365,9 @@ class StageRunner:
             record["completed"] = len(existing)
             self.persist_translation(job, output)
             self.save_event(job)
-            self.progress("translate", 38 + 12 * len(existing) / max(1, len(ids)), f"Đã dịch {len(existing)}/{len(ids)} đoạn.")
+            segment_id = max(progress_ids, key=positions.get, default=None)
+            self.progress("translate", 38 + 12 * len(existing) / max(1, len(ids)), f"Đã dịch {len(existing)}/{len(ids)} đoạn.",
+                          segment_id=segment_id)
             self.boundary()
 
         self.progress("translate", 38, f"Tiếp tục dịch {len(existing)}/{len(ids)} đoạn đã lưu.")
@@ -485,7 +494,8 @@ class StageRunner:
             if index % 10 == 0 or index + 1 == total or time.monotonic() - last_event >= 1:
                 self.send({"type": "project", "data": self.jobs.view(job)})
                 last_event = time.monotonic()
-            self.progress("synthesize", 52 + 29 * (index + 1) / max(total, 1), f"Giọng đọc {index + 1}/{total} đoạn.")
+            self.progress("synthesize", 52 + 29 * (index + 1) / max(total, 1), f"Giọng đọc {index + 1}/{total} đoạn.",
+                          segment_id=item["id"])
             self.boundary()
 
     def stage_align(self, job, **_):

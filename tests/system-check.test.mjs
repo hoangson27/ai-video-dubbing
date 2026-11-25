@@ -33,7 +33,7 @@ async function render(overrides = {}) {
 
 test('ready environment offers optional GPU setup and preserves the voice model setup action', async () => {
   const html = await render()
-  for (const text of ['Chuẩn bị GPU cho Whisper', 'Cài mô hình giọng nam/nữ', 'Về bàn dựng']) assert.ok(html.includes(text), text)
+  for (const text of ['Chuẩn bị GPU cho Whisper', 'Cài mô hình giọng nam/nữ', 'Về bàn làm việc']) assert.ok(html.includes(text), text)
 })
 
 test('CPU mode, absent NVIDIA and an installed runtime do not offer unnecessary GPU setup', async () => {

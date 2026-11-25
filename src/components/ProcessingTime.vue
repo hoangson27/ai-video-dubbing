@@ -2,7 +2,7 @@
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import { formatProcessingDuration, processingTime } from '../timing'
 import type { ProcessingTiming } from '../workflow'
-const props = defineProps<{ timing?: ProcessingTiming; active: boolean }>()
+const props = defineProps<{ timing?: ProcessingTiming; active: boolean; compact?: boolean }>()
 const now = ref(Date.now())
 const value = computed(() => processingTime(props.timing, props.active, now.value))
 let interval: number | undefined
@@ -21,7 +21,15 @@ function moment(seconds: number | null) {
 </script>
 
 <template>
-  <section class="processing-time" aria-label="Thời gian xử lý video">
+  <section class="processing-time" :class="{ compact }" aria-label="Thời gian xử lý video">
+    <p v-if="compact" class="timing-compact" :title="timing ? status + ' · Bắt đầu: ' + moment(timing.started_at) + ' · Kết thúc lượt: ' + (value.running ? 'Đang chạy' : moment(timing.finished_at)) + '. Không tính thời gian tạm dừng và chỉnh sửa.' : undefined">
+      <template v-if="timing">
+        <span>Tổng <strong role="timer">{{ formatProcessingDuration(value.totalMs) }}</strong></span>
+        <span>{{ value.running ? 'Lượt đang chạy' : 'Lượt gần nhất' }} <strong>{{ formatProcessingDuration(value.runMs) }}</strong></span>
+      </template>
+      <span v-else>Chưa có dữ liệu thời gian.</span>
+    </p>
+    <template v-else>
     <div class="timing-heading"><strong>Thời gian xử lý video</strong><span v-if="timing" class="micro">{{ status }}</span></div>
     <template v-if="timing">
       <dl class="timing-grid">
@@ -34,6 +42,7 @@ function moment(seconds: number | null) {
       <p v-if="value.interrupted" class="micro warn-text">Có lượt bị gián đoạn; tổng chỉ gồm thời gian đã kịp lưu.</p>
     </template>
     <p v-else class="micro timing-note">Chưa có dữ liệu thời gian. Đồng hồ được lưu từ lượt xử lý tiếp theo.</p>
+    </template>
   </section>
 </template>
 
@@ -45,4 +54,7 @@ function moment(seconds: number | null) {
 .timing-grid dd { margin: 0; overflow-wrap: anywhere; font-variant-numeric: tabular-nums; }
 .timing-grid .timing-clock { font-size: clamp(20px, 3vw, 26px); line-height: 1.4; font-weight: 650; color: var(--accent); }
 .timing-note { margin: 10px 0 0; }
+.processing-time.compact { margin: 0; padding: 0; border: 0; background: transparent; }
+.timing-compact { display: flex; align-items: baseline; gap: 14px; margin: 0; white-space: nowrap; color: var(--muted); font-size: 12px; }
+.timing-compact strong { color: var(--text); font-weight: 650; font-variant-numeric: tabular-nums; }
 </style>

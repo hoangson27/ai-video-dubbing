@@ -95,9 +95,12 @@ class Engine(StageRunner, ProjectEdits):
             self.jobs.log(self.job, level, message)
         self.send({"type": "log", "level": level, "message": message})
 
-    def progress(self, stage, progress, message):
+    def progress(self, stage, progress, message, segment_id=None):
         self.checkpoint()
-        self.send({"type": "progress", "stage": stage, "progress": progress, "message": message})
+        event = {"type": "progress", "stage": stage, "progress": progress, "message": message}
+        if segment_id is not None:
+            event["segment_id"] = str(segment_id)
+        self.send(event)
 
     @contextmanager
     def working(self, job, *, prepare_source=False, timed=False):

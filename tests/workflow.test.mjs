@@ -44,6 +44,8 @@ test('only substantive translation changes block export', () => {
   assert.equal(workflow.hasDraftChange(undefined, 'Xin chào'), false)
   assert.equal(workflow.hasDraftChange(' ', 'Xin chào'), true)
   assert.equal(workflow.hasDraftChange('Chào bạn', 'Xin chào'), true)
+  assert.equal(workflow.hasDraftChange('  Xin chào\n', '  Xin chào\n'), false)
+  assert.equal(workflow.hasDraftChange('', ''), false)
 })
 
 test('dependency summary keeps unchecked prerequisites separate from missing software', () => {
