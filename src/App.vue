@@ -9,6 +9,7 @@ import ProcessMonitor from './components/ProcessMonitor.vue'
 import SettingsForm from './components/SettingsForm.vue'
 import SystemCheck from './components/SystemCheck.vue'
 import TranscriptEditor from './components/TranscriptEditor.vue'
+import TranslationReview from './components/TranslationReview.vue'
 import PresentationEditor from './components/PresentationEditor.vue'
 import ProjectOptions from './components/ProjectOptions.vue'
 import ProjectLibrary from './components/ProjectLibrary.vue'
@@ -16,7 +17,7 @@ import WorkflowColumn from './components/WorkflowColumn.vue'
 import ProcessingTime from './components/ProcessingTime.vue'
 import { columnForStage, columnStatus, stageActionBlock, studioColumns } from './studio'
 import type { StudioColumnId } from './studio'
-import { jobStatusLabels, segmentNeedsReview, stages, timestamp } from './workflow'
+import { jobStatusLabels, segmentReviewWarnings, stages, timestamp } from './workflow'
 import { presentationChanged, presentationDefaults, presentationPreviewBlock, presentationValidation } from './presentation'
 import type { Presentation } from './presentation'
 import { cancelEngine, engine, mediaUrl, pauseEngine, pickArtifact, pickDirectory, pickVideo } from './native'
@@ -60,6 +61,9 @@ const deleteConfirm = ref<Job | null>(null)
 const report = ref<CheckReport | null>(null)
 const tab = ref<Page>('home')
 const detailsOpen = ref(false)
+const reviewOpen = ref(false)
+const reviewError = ref('')
+const reviewNotice = ref('')
 const boardElement = ref<HTMLElement | null>(null)
 const activeColumn = ref<StudioColumnId>('video')
 const selectedCueId = ref('')
@@ -157,11 +161,21 @@ const activeStageLabel = computed(() => stages.find((item) => item.id === stage.
 const selectedCue = computed(() => currentJob.value?.segments.find((item) => item.id === selectedCueId.value) ?? currentJob.value?.segments[0])
 const translatedCount = computed(() => currentJob.value?.segments.filter((item) => typeof item.translation === 'string').length ?? 0)
 const speechCount = computed(() => currentJob.value?.segments.filter((item) => !!item.audio_path).length ?? 0)
-const reviewCount = computed(() => currentJob.value?.segments.filter(segmentNeedsReview).length ?? 0)
+const reviewCount = computed(() => currentJob.value?.segments.filter((segment) => segmentReviewWarnings(segment, currentJob.value?.options).length > 0).length ?? 0)
 function rerun(id: StageId) { return currentJob.value?.stages?.[id]?.status === 'ready' }
 function runBlock(id: StageId) { return stageActionBlock(currentJob.value, id, ready.value, exportReady.value, busy.value, allDirty.value, rerun(id)) }
-function openDetails(id?: StageId) { if (id) selectStage(id); detailsOpen.value = true }
+function openDetails(id?: StageId) { if (id) selectStage(id); reviewOpen.value = false; detailsOpen.value = true }
 function closeDetails() { detailsOpen.value = false }
+function openReview() {
+  if (!currentJob.value) return
+  reviewError.value = ''
+  reviewNotice.value = ''
+  detailsOpen.value = false
+  followColumns.value = false
+  reviewOpen.value = true
+}
+function closeReview() { reviewOpen.value = false }
+function reviewSource(segment: Segment) { selectCue(segment); closeReview(); focusColumn('source') }
 function showEditor() { closeDetails(); focusColumn('translation') }
 function openBoard() { closeDetails(); focusColumn('video') }
 function readColumnScroll() {
@@ -172,7 +186,7 @@ function readColumnScroll() {
   const nearest = columns.sort((a, b) => Math.abs(a.getBoundingClientRect().left - left) - Math.abs(b.getBoundingClientRect().left - left))[0]
   if (nearest) activeColumn.value = nearest.dataset.column as StudioColumnId
 }
-watch(() => currentJob.value?.id, () => { selectedCueId.value = currentJob.value?.segments[0]?.id || ''; seekRequest.value = null; progressCue.value = null; followColumns.value = true; artifactPreviewRequest++; segmentPreviewRequest++ })
+watch(() => currentJob.value?.id, () => { selectedCueId.value = currentJob.value?.segments[0]?.id || ''; seekRequest.value = null; progressCue.value = null; followColumns.value = true; reviewOpen.value = false; reviewError.value = ''; reviewNotice.value = ''; artifactPreviewRequest++; segmentPreviewRequest++ })
 watch(() => currentJob.value?.segments, (segments) => {
   if (!segments?.some((item) => item.id === selectedCueId.value)) selectedCueId.value = segments?.[0]?.id || ''
 })
@@ -364,8 +378,9 @@ function storeJob(job: Job) {
   const existing = old?.id === job.id ? drafts.value : pendingByJob.get(job.id)
   drafts.value = reconcileDrafts(old?.id === job.id ? old.segments : [], job.segments, existing ?? {})
   const savedSource = old?.id === job.id ? sourceDrafts.value : pendingSourceByJob.get(job.id)
+  const previousSource = new Map(old?.id === job.id ? old.segments.map((segment) => [segment.id, segment]) : [])
   sourceDrafts.value = Object.fromEntries(job.segments.map((segment) => {
-    const previous = old?.id === job.id ? old.segments.find((item) => item.id === segment.id) : undefined
+    const previous = previousSource.get(segment.id)
     const draft = savedSource?.[segment.id]
     const dirty = draft && (!previous || draft.text !== previous.text || draft.start !== previous.start || draft.end !== previous.end)
     return [segment.id, dirty ? draft : { text: segment.text, start: segment.start, end: segment.end }]
@@ -755,6 +770,49 @@ function editSegment(action: 'save' | 'translate' | 'regenerate', segment: Segme
   })
 }
 
+async function saveReviewSegments(segments: Segment[]) {
+  const job = currentJob.value
+  if (!job || busy.value) return
+  reviewError.value = ''
+  reviewNotice.value = ''
+  const byId = new Map(job.segments.map((segment) => [segment.id, segment]))
+  const identities = [...new Set(segments.map((segment) => segment.id))]
+  const edits: { id: string; text: string }[] = []
+  for (const id of identities) {
+    const row = byId.get(id)
+    if (!row) { reviewError.value = 'Đoạn cần lưu không còn trong dự án này.'; return }
+    const draft = drafts.value[id] ?? row.translation ?? ''
+    const text = draft.trim()
+    if (!text || text.length > 2000) {
+      reviewError.value = `Đoạn ${id}: bản dịch phải có từ 1 đến 2.000 ký tự. Các bản sửa chưa lưu vẫn được giữ.`
+      return
+    }
+    if (hasDraftChange(draft, row.translation) || row.translation_stale || row.translation_needs_review || row.translation_generation_issue || row.translation_error) edits.push({ id, text })
+  }
+  if (!edits.length) { reviewNotice.value = 'Không có bản sửa cần lưu.'; return }
+  await perform('edit', async () => {
+    let saved = 0
+    for (const edit of edits) {
+      try {
+        const updated = await engine(settings.value, 'edit_segment', { job_id: job.id, segment_id: edit.id, text: edit.text })
+        if (currentJob.value?.id === job.id) {
+          storeJob(updated)
+          if (segmentAudio.value?.id === edit.id) segmentAudio.value = null
+        } else {
+          const index = jobs.value.findIndex((item) => item.id === job.id)
+          if (index >= 0) jobs.value[index] = mergeProjectUpdate(jobs.value[index]!, updated)
+        }
+        saved += 1
+        reviewNotice.value = `Đã lưu ${saved}/${edits.length} đoạn.`
+      } catch (cause) {
+        reviewError.value = `Đã lưu ${saved}/${edits.length} đoạn. Đoạn ${edit.id}: ${errorMessage(cause)}. Các bản sửa chưa lưu vẫn được giữ.`
+        throw new Error(reviewError.value)
+      }
+    }
+    hint.value = reviewNotice.value
+  })
+}
+
 async function previewSegment(segment: Segment) {
   const path = segment.audio_path
   if (!path) return
@@ -974,8 +1032,8 @@ onBeforeUnmount(() => {
 
           <template v-else-if="column.id === 'source' || column.id === 'translation' || column.id === 'voice'">
             <div v-if="currentJob?.segments.length" class="column-count"><strong>{{ column.id === 'source' ? currentJob.segments.length : column.id === 'translation' ? translatedCount : speechCount }}</strong><span>{{ column.id === 'source' ? 'đoạn lời gốc' : column.id === 'translation' ? '/ ' + currentJob.segments.length + ' đoạn đã dịch' : '/ ' + currentJob.segments.length + ' đoạn có giọng' }}</span></div>
-            <TranscriptEditor v-model:drafts="drafts" v-model:source-drafts="sourceDrafts" v-model:follow-enabled="followColumns" synchronized-follow :view="column.id" :selected-id="selectedCueId" embedded :job="currentJob" :busy="busy" :ready="ready" :export-ready="exportReady" :dirty="allDirty" :processing="processing" :active-stage="stage" :progress-id="progressCue?.id" :audio="segmentAudio" :pausing="pausing"
-              @select="selectCue" @seek="seekCue" @save="editSegment('save', $event)" @translate="editSegment('translate', $event)" @regenerate="editSegment('regenerate', $event)" @preview="previewSegment" @export="exportJob" @save-source="editSource" @import-audio="importArtifact('synthesize', $event.id)" @pause="pause" @voice-gender="setSegmentVoice" @home="focusColumn('video')" @history="navigate('projects')" @audio-error="error = 'Không phát được âm thanh của đoạn này.'" />
+            <TranscriptEditor v-model:drafts="drafts" v-model:source-drafts="sourceDrafts" v-model:follow-enabled="followColumns" synchronized-follow :view="column.id" :selected-id="selectedCueId" :review-details="column.id === 'translation'" embedded :job="currentJob" :busy="busy" :ready="ready" :export-ready="exportReady" :dirty="allDirty" :processing="processing" :active-stage="stage" :progress-id="progressCue?.id" :audio="segmentAudio" :pausing="pausing"
+              @select="selectCue" @seek="seekCue" @save="editSegment('save', $event)" @translate="editSegment('translate', $event)" @regenerate="editSegment('regenerate', $event)" @preview="previewSegment" @export="exportJob" @save-source="editSource" @import-audio="importArtifact('synthesize', $event.id)" @pause="pause" @voice-gender="setSegmentVoice" @review="openReview" @home="focusColumn('video')" @history="navigate('projects')" @audio-error="error = 'Không phát được âm thanh của đoạn này.'" />
             <template v-if="column.id === 'voice' && currentJob?.artifacts?.dubbed"><div class="column-section"><h3>Giọng đọc đã đồng bộ</h3><button class="btn small" @click="previewArtifact(currentJob.artifacts.dubbed)"><StudioIcon name="volume" :size="15" /> Nghe toàn bộ</button><audio v-if="resultMedia && !resultMedia.video && resultMedia.path === currentJob.artifacts.dubbed" :src="resultMedia.url" controls aria-label="Giọng đọc đã đồng bộ" /></div></template>
           </template>
 
@@ -1022,6 +1080,8 @@ onBeforeUnmount(() => {
       <SystemCheck v-else :report="report" :busy="busy" :checking="activity === 'check'" :installation="installation" :whisper-model="settings.whisper_model" :ollama-model="settings.ollama_model" :asr-device="settings.asr_device || settings.hardware_mode" @check="checkSystem()" @install="installDependencies" @cancel="cancelInstallation" @settings="navigate('settings')" @home="navigate('home')" />
     </main>
 
+    <TranslationReview v-if="reviewOpen && currentJob" v-model:drafts="drafts" :job="currentJob" :busy="busy" :processing="processing" :pausing="pausing" :error="reviewError" :notice="reviewNotice" :selected-id="selectedCueId"
+      @close="closeReview" @select="selectCue" @save="saveReviewSegments([$event])" @save-all="saveReviewSegments" @pause="pause" @source="reviewSource" />
     <div v-if="detailsOpen" class="dialog-backdrop" @click.self="closeDetails" @keydown.esc="closeDetails">
       <section class="detail-dialog" role="dialog" aria-modal="true" aria-labelledby="details-heading" tabindex="-1">
         <header class="dialog-heading"><div><h2 id="details-heading">Chi tiết xử lý và dữ liệu</h2><p class="micro">Kết quả từng bước, nhập tệp, thư mục và nhật ký.</p></div><button class="btn icon-btn" aria-label="Đóng chi tiết xử lý" autofocus @click="closeDetails"><StudioIcon name="close" :size="19" /></button></header>

@@ -8,7 +8,7 @@ Thanh điều hướng gồm **Bàn làm việc**, **Video của tôi**, **Thi�
 | --- | --- |
 | Video gốc | Chọn/xem video, chọn giọng và tùy chọn, tách âm thanh |
 | Lời gốc | Xem kết quả nhận dạng, sửa nội dung và mốc thời gian, nhập SRT/JSON |
-| Bản dịch | Tìm/lọc đoạn cần xem lại, sửa hoặc chủ động dịch lại |
+| Bản dịch | Tìm đoạn, mở màn rà soát cảnh báo, sửa/lưu hoặc chủ động dịch lại |
 | Giọng đọc | Nghe/tạo lại từng đoạn, chọn giọng nam/nữ, nhập WAV và đồng bộ |
 | Kết quả | Chỉnh hai mức âm lượng, kiểu phụ đề, xem thử 10 giây và xuất video |
 
@@ -18,7 +18,9 @@ Khi đang dịch hoặc tạo giọng, **ba cột Lời gốc, Bản dịch và 
 
 Bấm **Chạy tự động** để xử lý một mạch, hoặc chọn **Từng bước** và dùng nút ở từng cột. **Dừng sau** cho phép kiểm tra một đầu ra trước khi tiếp tục. **Tạm dừng để chỉnh sửa** chờ lưu nhóm/đoạn hiện tại; đang chạy vẫn xem được đầu ra đã lưu. **Chi tiết xử lý** giữ đủ bảy bước, kết quả, nhập tệp, nhật ký và công cụ quản lý thư mục. Các bản nháp lời gốc, bản dịch, tùy chọn và âm lượng được giữ khi chuyển qua lại giữa các dự án trong cùng phiên.
 
-Bộ lọc **Cần kiểm tra** bao gồm lỗi nội dung, cờ cần rà soát và bản dịch cần cập nhật. Cảnh báo ngôn ngữ chỉ để người dùng xem/sửa, không chặn tạo giọng hoặc xuất. Kết quả dịch rỗng đã lưu vẫn được đếm là một kết quả đã nhận; đoạn chưa nhận kết quả được phân biệt riêng. **Video của tôi** có tìm kiếm, mở lại và xóa dự án có xác nhận đưa vào Thùng rác.
+Bấm **Cần kiểm tra** ở cột **Bản dịch** để mở **Rà soát bản dịch**. Màn hình có danh sách đoạn bên trái, lời gốc và ô sửa bản dịch bên phải, kèm lý do cảnh báo và **Ảnh hưởng đến tạo giọng**. Lọc theo **Cần sửa để tạo giọng**, **Nội dung dịch**, **Lời gốc**, **Thời gian và đồng bộ**, hoặc **Chưa lưu**; có tìm kiếm và phân trang cho video dài. Dùng **Lưu đoạn**, **Xác nhận bản dịch** khi nội dung được giữ nguyên và có thể xác nhận, hoặc **Lưu tất cả bản sửa**. Bản nháp dùng chung với bàn làm việc và được giữ khi đóng/đổi bộ lọc. Nếu lưu nhiều đoạn gặp lỗi, màn hình báo số đoạn đã lưu và giữ các bản sửa còn lại. Khi video đang xử lý, có thể xem cảnh báo và bấm tạm dừng để chỉnh sửa.
+
+Nhãn **Cần sửa để tạo giọng** chỉ ra những điều kiện văn bản cần xử lý trước khi tạo giọng mới, như bản dịch trống/chỉ có ký hiệu sau khi áp dụng cách đọc, bản dịch cần cập nhật hoặc cách đọc riêng sai cấu hình. Cảnh báo ngôn ngữ, nội dung model, nhận dạng và đồng bộ chỉ để xem/sửa, không tự chặn tạo giọng. Thông tin này không bảo đảm model sẽ tạo âm thanh thành công; cần nghe lại kết quả. Xác nhận bản dịch không đổi giữ WAV đã có để dùng lại khi tệp còn hợp lệ; sửa nội dung yêu cầu cập nhật giọng tương ứng. Kết quả dịch rỗng đã lưu vẫn được đếm là kết quả đã nhận, khác với đoạn chưa nhận kết quả. **Video của tôi** có tìm kiếm, mở lại và xóa dự án có xác nhận đưa vào Thùng rác.
 
 
 Ứng dụng Windows x64 để dịch và lồng tiếng video sang tiếng Việt bằng model chạy trên máy. Mỗi video có một thư mục dự án chứa lời gốc, bản dịch, audio từng câu, âm thanh tổng, nhật ký và các bản xuất. Chạy tự động hoặc xem/sửa từng bước. FFmpeg trộn âm thanh gốc với lồng tiếng, giữ luồng hình bằng stream copy khi tắt phụ đề, hoặc render H264 khi ghi phụ đề dịch lên hình. Video gốc được giữ nguyên.

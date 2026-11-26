@@ -17,9 +17,9 @@ from .consistency import duration_warning
 
 
 class ProjectEdits:
-    def reconcile_translation(self, job):
+    def reconcile_translation(self, job, *, identity=None):
         """A partial edit cannot bless old automatic results under a new model/context."""
-        if job.get("translation_key") and job["translation_key"] != self.stage_key(job, "translate"):
+        if job.get("translation_key") and job["translation_key"] != (self.translation_signature(job, identity) if identity is not None else self.stage_key(job, "translate")):
             invalidate(job, "translate", translations=True)
 
     @staticmethod
@@ -197,9 +197,12 @@ class ProjectEdits:
         return item
 
     def segment_action(self, job, request):
-        self.reconcile_translation(job)
-        item = self.find_segment(job, request.get("segment_id"))
         action = request["action"]
+        # Manual edits preserve the saved weight receipt when the configuration
+        # matches. Processing verifies actual weights later; saving needs no daemon.
+        identity = self.effective_translation_identity(job, resolve_model=False) if action == 'edit_segment' else None
+        self.reconcile_translation(job, identity=identity)
+        item = self.find_segment(job, request.get("segment_id"))
         if action == "regenerate_segment":
             if not item.get("translation") or item.get("translation_stale"):
                 raise ValueError("Đoạn chưa có bản dịch hợp lệ.")
@@ -228,27 +231,31 @@ class ProjectEdits:
             if not isinstance(text, str) or (action != 'retranslate_segment' and (not text.strip() or len(text) > 2000)):
                 raise ValueError("Bản dịch phải có từ 1 đến 2.000 ký tự.")
             text = text if action == 'retranslate_segment' else text.strip()
+            text_changed = text != item.get('translation')
             issue = generation_issue or self.translation_warning(item['text'], text, job['options'].get('target_language', 'vi'))
             if action == 'retranslate_segment' and text == item.get('translation') and not item.get('translation_generation_issue'):
                 issue = issue or item.get('translation_error')
             item.update(translation=text, translation_stale=False, translation_needs_review=bool(issue), translation_error=issue,
-                        translation_manual=action == "edit_segment", audio_path=None, audio_key=None, audio_manual=False, warning=None,
-                        translation_generation_issue=generation_issue)
+                        translation_manual=action == "edit_segment", translation_generation_issue=generation_issue)
+            if text_changed:
+                item.update(audio_path=None, audio_key=None, audio_manual=False, warning=None)
+                item.pop('spoken_text', None)
+                item.pop('spoken_text_version', None)
             item['duration_warning'] = duration_warning(item)
-            item.pop('spoken_text', None)
-            item.pop('spoken_text_version', None)
             item.setdefault("edits", []).append({"kind": action, "created": time.time(), "revision": job.get("revision", 0) + 1})
             invalidate(job, "synthesize")
             self.persist_translation(job)
             if all(isinstance(segment.get('translation'), str)
                    and not segment.get("translation_stale") for segment in job["segments"]):
-                job["translation_identity"] = self.effective_translation_identity(job)
-                job["translation_key"] = self.stage_key(job, "translate")
+                job["translation_identity"] = identity if identity is not None else self.effective_translation_identity(job)
+                job["translation_key"] = self.translation_signature(job, job['translation_identity'])
                 job["stages"]["translate"].update(status="ready", key=job["translation_key"])
             else:
                 job['stages']['translate']['status'] = 'stale'
         job["status"] = "edited"
-        self.save_event(job)
+        # working() durably saves and publishes the final edit before returning.
+        if action != 'edit_segment':
+            self.save_event(job)
         self.boundary()
 
     def import_artifact(self, job, request):

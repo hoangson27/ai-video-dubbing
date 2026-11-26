@@ -1,5 +1,23 @@
 # Kiểm thử AI Video Dubbing
 
+## Độ trễ khi lưu bản dịch thủ công — 26/11/2026
+
+Đo trên fixture 2.696 đoạn tìm được vòng tìm lời gốc cũ cho từng đoạn trong `App.storeJob`, làm ghép draft tốn 615–653 ms mỗi lần cập nhật. Dùng một Map theo ID đưa phần xử lý đó xuống 10,6–15,5 ms trong cùng bộ đo, giữ bản sửa tay qua đổi thứ tự/thêm/xóa đoạn và chuyển dự án. Đây là thời gian handler, không bao gồm render/native.
+
+Python trước đây hỏi `/api/tags` ba lần khi lưu một bản dịch và phát hai project event. Lưu tay nay chỉ so cấu hình với receipt đã lưu, không cần liên lạc Ollama, giữ digest cũ khi cấu hình khớp; xử lý/dịch/tạo giọng tiếp theo vẫn kiểm tra trọng số thật. Đổi model, prompt hoặc sampling đã biết vẫn làm kết quả tự động cần cập nhật. Bỏ lần ghi/phát event trung gian trùng: context kết thúc vẫn ghi bền vững trước khi trả kết quả, kể cả qua ranh giới tạm dừng. Giữ nguyên kiểm tra nội dung và cơ chế WAV.
+
+Benchmark qua CLI thật trên fixture, gồm khởi động tiến trình Python mới: **0,50–0,56 giây/lần**, ba mẫu, một project event mỗi lần; `.verification/save-latency/cli-after.json`. Không đo thao tác desktop thật hoặc sửa dự án người dùng. Profile trước/sau, benchmark handler và RED/GREEN nằm cùng thư mục.
+
+Kiểm thử: **169/169 UI đạt**, **325 bài Python không lỗi (4 bỏ qua)**, TypeScript/Vite build đạt. Log `save-latency/{ui-full,python-full,build}.log`; kiểm tra riêng việc lưu offline, stale/receipt, tạm dừng và kiểm tra trọng số khi tiếp tục nằm trong `python-green.log` và `project-refresh-final.log`.
+
+## Màn rà soát cảnh báo bản dịch — 26/11/2026
+
+Bấm **Cần kiểm tra** ở cột Bản dịch mở dialog hai vùng: danh sách cảnh báo có tìm kiếm/phân trang và chi tiết lời gốc/bản dịch sửa được. Bộ lọc tách điều kiện cần sửa để tạo giọng mới khỏi cảnh báo nội dung, nguồn và đồng bộ. Thông tin tác động dựa trên bản đã lưu; bản sửa có phần xem trước riêng và dùng chung draft với bàn làm việc. Giữ cảnh báo ngôn ngữ ở mức thông tin, không thêm lần gọi model hoặc tự dịch lại.
+
+Kiểm thử: **167/167 bài UI đạt**, **320 bài Python không lỗi (4 bỏ qua theo môi trường)** và **TypeScript/Vite build đạt**. Log `.verification/review-ui-full.log`, `review-python-full.log`, `review-build.log`. Regression bao phủ phân loại lời trống/ký hiệu/khoảng lặng, cách đọc riêng, stale, WAV có điều kiện; filter/tìm kiếm/phân trang/giữ đoạn đã sửa; lưu một hoặc nhiều đoạn bằng API hiện có, lỗi giữa chừng, nhập sai, giữ draft qua đóng dialog và giữ WAV thủ công khi xác nhận nội dung không đổi. Chọn cảnh báo ở trang sau tự hiện đúng trang và chỉ cuộn danh sách trong dialog.
+
+QA bằng Edge headless với fixture tổng hợp, không đọc/ghi dự án người dùng: 1280×860 và 1920×1030, gồm nguồn dài 20.000 ký tự, ô sửa/nút lưu nhìn thấy ngay, lưu một đoạn có thông báo, không tràn ngang hoặc lỗi JavaScript. Ảnh và `report.json` ở `.verification/review-ui-qa/`. Đây là kiểm tra UI và hợp đồng sửa/lưu; không phải nghiệm thu toàn bộ TTS/xuất video hay bộ cài production.
+
 ## Tái hiện và xử lý model bị lặp token — 26/11/2026
 
 Đã kiểm tra dự án `86aa4fa32f7a41f4afec37f6a7372e1b` và chạy lại **từ đoạn 1 của bước dịch** trên dữ liệu thử trong `.verification/ollama-86aa4fa3`. Không chạy lại ASR, TTS hoặc xuất video trong lượt này. SHA-256 manifest dự án gốc giữ nguyên `f5a13c43b50ad8f25e517c63a5998fa1ffae1257f193a96efa0e1514bc524a8a`; 424 bản dịch đã lưu vẫn có thể dùng lại.

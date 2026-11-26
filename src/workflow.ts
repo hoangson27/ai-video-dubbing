@@ -1,4 +1,6 @@
 import type { Presentation } from './presentation'
+import { segmentReviewWarnings } from './review.ts'
+export { segmentReviewWarnings, speechReviewState } from './review.ts'
 
 export interface Settings {
   python_path: string
@@ -268,9 +270,7 @@ export function projectOptionsChanged(draft: Options, saved: Options) {
 }
 
 export function segmentNeedsReview(segment: Segment) {
-  const translatedReview = typeof segment.translation === 'string' && (segment.translation_needs_review || segment.translation_stale)
-  return !!(segment.translation_error || translatedReview
-    || segment.asr_warning || segment.duration_warning || segment.warning)
+  return segmentReviewWarnings(segment).length > 0
 }
 
 export function processingBlock(report: CheckReport | null, metadata: Metadata | null, voice: string, options?: Partial<Options>) {

@@ -22,6 +22,7 @@ function appState(failure, response = {}) {
   const native = { engine: async (_settings, action, args) => {
     calls.push({ action, ...args })
     if (failure) throw new Error(failure)
+    if (typeof response === 'function') return response(action, args)
     return response
   }, mediaUrl: async (path) => `media:${path}` }
   const module = { exports: {} }
@@ -55,6 +56,128 @@ function appState(failure, response = {}) {
 }
 
 const settled = () => new Promise(setImmediate)
+
+test('large project updates reconcile source drafts without repeated full cue scans', () => {
+  const { app, first } = appState()
+  const count = 200
+  let identityReads = 0
+  const segments = Array.from({ length: count }, (_, index) => ({
+    get id() { identityReads++; return `cue-${index}` },
+    text: `Source ${index}`, translation: `Bản dịch ${index}`, start: index, end: index + .8,
+  }))
+  app.showJob({ ...first, segments })
+  app.sourceDrafts.value['cue-12'] = { text: 'An unsaved source edit', start: 12.1, end: 12.7 }
+  app.drafts.value['cue-12'] = 'An unsaved translation'
+  const incoming = segments.map((segment) => ({ ...segment })).reverse()
+  incoming.find((segment) => segment.id === 'cue-13').text = 'A newly saved source'
+  identityReads = 0
+  app.storeJob({ ...first, segments: incoming })
+  assert.ok(identityReads <= count * 20, `Source reconciliation repeatedly scanned previous cues (${identityReads} identity reads)`)
+  assert.deepEqual(app.sourceDrafts.value['cue-12'], { text: 'An unsaved source edit', start: 12.1, end: 12.7 })
+  assert.equal(app.sourceDrafts.value['cue-13'].text, 'A newly saved source')
+  assert.equal(app.drafts.value['cue-12'], 'An unsaved translation')
+})
+
+test('source reconciliation preserves pending edits across project switches and cue additions or removals', () => {
+  const { app, first, second } = appState()
+  const cue = (id, text) => ({ id, text, translation: `Bản dịch ${id}`, start: 0, end: 1 })
+  const initial = { ...first, segments: [cue('keep', 'Original'), cue('remove', 'Removed')] }
+  app.showJob(initial)
+  app.sourceDrafts.value.keep = { text: 'Unsaved source', start: .1, end: .9 }
+  app.drafts.value.keep = 'Unsaved translation'
+  app.storeJob({ ...second, segments: [cue('keep', 'Other project source')] })
+  assert.equal(app.sourceDrafts.value.keep.text, 'Other project source')
+  const returned = { ...first, segments: [cue('new', 'Added source'), cue('keep', 'Updated saved source')] }
+  app.storeJob(returned)
+  assert.deepEqual(Object.keys(app.sourceDrafts.value), ['new', 'keep'])
+  assert.deepEqual(app.sourceDrafts.value.keep, { text: 'Unsaved source', start: .1, end: .9 })
+  assert.equal(app.sourceDrafts.value.new.text, 'Added source')
+  assert.equal(app.drafts.value.keep, 'Unsaved translation')
+})
+
+test('warning review opens without losing drafts and closes when switching projects', async () => {
+  const { app, first, second } = appState()
+  first.segments = [{ id: 'review-1', text: 'Hello', translation: '', start: 0, end: 1, translation_error: 'Empty output' }]
+  app.showJob(first)
+  app.drafts.value['review-1'] = 'Bản sửa chưa lưu'
+  app.openReview()
+  assert.equal(app.reviewOpen.value, true)
+  assert.equal(app.followColumns.value, false)
+  app.closeReview()
+  assert.equal(app.drafts.value['review-1'], 'Bản sửa chưa lưu')
+  app.openReview()
+  app.showJob(second)
+  await vue.nextTick()
+  assert.equal(app.reviewOpen.value, false)
+  app.showJob(first)
+  assert.equal(app.drafts.value['review-1'], 'Bản sửa chưa lưu')
+})
+
+test('review saves offline using the existing manual edit API and updates shared drafts', async () => {
+  const response = {}
+  const { app, first, calls } = appState(undefined, response)
+  first.segments = [{ id: 'review-1', text: 'Hello', translation: '', start: 0, end: 1, translation_error: 'Empty output' }]
+  app.showJob(first)
+  app.openReview()
+  app.drafts.value['review-1'] = 'Xin chào'
+  Object.assign(response, first, { segments: [{ ...first.segments[0], translation: 'Xin chào', translation_error: null }] })
+  await app.saveReviewSegments(first.segments)
+  assert.deepEqual(calls.map(({ action, segment_id, text }) => ({ action, segment_id, text })), [
+    { action: 'edit_segment', segment_id: 'review-1', text: 'Xin chào' },
+  ])
+  assert.equal(app.drafts.value['review-1'], 'Xin chào')
+  assert.equal(app.editorDirty.value, false)
+  assert.match(app.reviewNotice.value, /Đã lưu/)
+})
+
+test('bulk review saving keeps remaining drafts when a later cue fails', async () => {
+  let backend
+  const { app, first, calls } = appState(undefined, async (_action, args) => {
+    if (args.segment_id === 'review-2') throw new Error('disk full')
+    const row = backend.segments.find((item) => item.id === args.segment_id)
+    row.translation = args.text
+    row.translation_error = null
+    return structuredClone(backend)
+  })
+  first.segments = [1, 2, 3].map((index) => ({ id: `review-${index}`, text: 'Source', translation: '', start: index, end: index + 1, translation_error: 'Empty output' }))
+  backend = structuredClone(first)
+  app.showJob(first)
+  for (const row of first.segments) app.drafts.value[row.id] = `Bản sửa ${row.id}`
+  await app.saveReviewSegments(first.segments)
+  assert.deepEqual(calls.map((call) => call.segment_id), ['review-1', 'review-2'])
+  assert.equal(app.currentJob.value.segments[0].translation, 'Bản sửa review-1')
+  assert.equal(app.drafts.value['review-2'], 'Bản sửa review-2')
+  assert.equal(app.drafts.value['review-3'], 'Bản sửa review-3')
+  assert.match(app.reviewError.value, /1\/3/)
+  assert.match(app.reviewError.value, /review-2/)
+  assert.match(app.reviewError.value, /disk full/)
+  assert.equal(app.busy.value, false)
+})
+
+test('review validates the entire save selection before writing any cue', async () => {
+  const { app, first, calls } = appState()
+  first.segments = [1, 2].map((index) => ({ id: `review-${index}`, text: 'Source', translation: 'Old', start: index, end: index + 1 }))
+  app.showJob(first)
+  await vue.nextTick()
+  app.drafts.value['review-1'] = 'Valid edit'
+  app.drafts.value['review-2'] = 'x'.repeat(2001)
+  await app.saveReviewSegments(first.segments)
+  assert.equal(calls.length, 0)
+  assert.match(app.reviewError.value, /2.000|2000/)
+  assert.equal(app.drafts.value['review-1'], 'Valid edit')
+})
+
+test('review confirmation saves an unchanged stale translation without needing an AI check', async () => {
+  const response = {}
+  const { app, first, calls } = appState(undefined, response)
+  first.segments = [{ id: 'review-1', text: 'Hello', translation: 'Xin chào', start: 0, end: 1, translation_stale: true }]
+  app.showJob(first)
+  Object.assign(response, first, { segments: [{ ...first.segments[0], translation_stale: false }] })
+  await app.saveReviewSegments(first.segments)
+  assert.equal(calls.length, 1)
+  assert.equal(calls[0].action, 'edit_segment')
+  assert.equal(calls[0].text, 'Xin chào')
+})
 
 test('structured progress follows cue IDs only during a matching live operation and resets on stage or project changes', async () => {
   const { app, first, second } = appState()

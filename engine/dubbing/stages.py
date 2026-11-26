@@ -51,8 +51,8 @@ def write_segments(path, segments, key):
 
 
 class StageRunner:
-    def effective_translation_identity(self, job):
-        current = providers.translation_identity(self.settings)
+    def effective_translation_identity(self, job, *, resolve_model=True):
+        current = providers.translation_identity(self.settings) if resolve_model else providers.translation_identity(self.settings, resolve_model=False)
         saved = job.get("translation_identity")
         # Missing weights/service cannot disprove the receipt for completed work.
         # A changed known digest, configured model, provider or prompt always wins.

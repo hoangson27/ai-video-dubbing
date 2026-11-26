@@ -121,7 +121,7 @@ class JobStateTests(unittest.TestCase):
             engine.media = AudioTools()
             with patch.multiple("dubbing.providers", transcribe=transcribe,
                                 OllamaTranslator=Translator, VieNeuSpeech=Speech,
-                                translation_identity=lambda _: {"model": "fixture"}):
+                                translation_identity=lambda _, **__: {"model": "fixture"}):
                 failing = True
                 with self.assertRaisesRegex(RuntimeError, "mux fixture failure"):
                     engine.dispatch({"action": "run", "source": str(source), "options": {"voice": "test"}})

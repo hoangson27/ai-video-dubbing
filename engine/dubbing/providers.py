@@ -400,7 +400,7 @@ def translation_repeat_penalty(settings: dict) -> float:
     return float(value)
 
 
-def translation_identity(settings: dict) -> dict:
+def translation_identity(settings: dict, *, resolve_model: bool = True) -> dict:
     """Identify local weights without starting inference; project reads work offline."""
     identity = {
         "provider": "ollama", "model": _ollama_model_name(settings),
@@ -411,6 +411,8 @@ def translation_identity(settings: dict) -> dict:
     # identity change so changing it invalidates only automatic translations.
     if penalty != TRANSLATION_REPEAT_PENALTY:
         identity['repeat_penalty'] = penalty
+    if not resolve_model:
+        return identity
     try:
         models = ollama_models(settings)
         identity["model"] = local_ollama_model(settings, models)

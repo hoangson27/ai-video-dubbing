@@ -11,6 +11,7 @@ import * as workflow from '../src/workflow.ts'
 import * as timing from '../src/timing.ts'
 import * as presentation from '../src/presentation.ts'
 import * as studio from '../src/studio.ts'
+import * as review from '../src/review.ts'
 
 // Mount the real App and every child SFC. Only WebView/OS boundaries are fake;
 // there is no project-directory access, native engine, or substituted UI component.
@@ -93,6 +94,13 @@ async function mountStudio(t, fixture = syntheticJob()) {
         assert.equal(args.job_id, fixture.id)
         return structuredClone(fixture)
       }
+      if (action === 'edit_segment') {
+        assert.equal(args.job_id, fixture.id)
+        fixture.segments = fixture.segments.map((row) => row.id === args.segment_id
+          ? { ...row, translation: args.text, translation_error: null, translation_needs_review: false, translation_stale: false, translation_generation_issue: null }
+          : row)
+        return structuredClone(fixture)
+      }
       if (['run', 'run_stage', 'export', 'regenerate_segment'].includes(action)) {
         assert.equal(args.job_id, fixture.id)
         return new Promise((resolve) => pending.push(() => resolve(structuredClone(fixture))))
@@ -154,7 +162,8 @@ async function mountStudio(t, fixture = syntheticJob()) {
         // These are the real navigation/selection DOM boundaries used by App and
         // TranscriptEditor. Unsupported selectors fail loudly instead of silently
         // hiding a new WebView dependency in a permissive renderer mock.
-        assert.ok(/^#column-(video|source|translation|voice|result)$/.test(selector) || ['[data-selected="true"]', '[data-followed="true"]'].includes(selector), `Unsupported querySelector: ${selector}`)
+        assert.ok(/^#column-(video|source|translation|voice|result)$/.test(selector) || ['[data-selected="true"]', '[data-followed="true"]', '[aria-current="true"]'].includes(selector), `Unsupported querySelector: ${selector}`)
+        if (selector === '[aria-current="true"]') return descendants(this).find((entry) => entry.props['aria-current'] === 'true') ?? null
         return descendants(this).find((entry) => selector[0] === '#'
           ? entry.props.id === selector.slice(1) : entry.props[selector === '[data-followed="true"]' ? 'data-followed' : 'data-selected'] === true) ?? null
       },
@@ -203,6 +212,7 @@ async function mountStudio(t, fixture = syntheticJob()) {
       if (['./timing', '../timing'].includes(name)) return timing
       if (['./presentation', '../presentation'].includes(name)) return presentation
       if (['./studio', '../studio'].includes(name)) return studio
+      if (['./review', '../review'].includes(name)) return review
       if (name === './native') return native
       if (name === '@tauri-apps/api/core') return { isTauri: () => true }
       if (name === '@tauri-apps/api/event') return { listen: async (name, callback) => {
@@ -319,12 +329,19 @@ test('opening a 2696-cue library project shows partial saved output and one shar
   assert.equal(savedCount(column(app.root, 'translation')), '36', 'Saved empty output must remain distinct from a pending result')
 })
 
-test('review-only filtering includes advisory, stale and error flags without blocking available cue speech or export', async (t) => {
+test('translation review opens warning details and filters TTS requirements without triggering inference', async (t) => {
   const app = await mountStudio(t)
   await app.open()
   await app.click(button(column(app.root, 'translation'), 'Cần kiểm tra (4)'))
-  assert.deepEqual(cueIds(column(app.root, 'translation')), ['cue-2', 'cue-3', 'cue-4', 'cue-5'])
-  await app.click(only(findAll(column(app.root, 'translation'), (entry) => entry.props['data-cue-id'] === 'cue-2'), 'review-only cue'))
+  const dialog = only(findAll(app.root, (entry) => entry.props.role === 'dialog'), 'translation review dialog')
+  const reviewIds = () => findAll(dialog, (entry) => entry.props['data-review-id']).map((entry) => entry.props['data-review-id'])
+  assert.deepEqual(reviewIds(), ['cue-2', 'cue-3', 'cue-4', 'cue-5'])
+  await app.click(only(findAll(dialog, (entry) => entry.props['data-review-filter'] === 'required'), 'speech filter'))
+  assert.deepEqual(reviewIds(), ['cue-3', 'cue-5'])
+  assert.match(content(dialog), /Ảnh hưởng đến tạo giọng/)
+  await app.click(only(findAll(dialog, (entry) => entry.props['data-review-filter'] === 'all'), 'all reviews filter'))
+  await app.click(only(findAll(dialog, (entry) => entry.props['data-review-id'] === 'cue-2'), 'advisory cue'))
+  await app.click(button(dialog, 'Đóng'))
   for (const name of ['source', 'translation', 'voice']) assert.deepEqual(selectedIds(column(app.root, name)), ['cue-2'])
   assert.equal(disabled(button(column(app.root, 'voice'), 'Tạo lại giọng')), false, 'An advisory alone cannot block speech')
   assert.equal(disabled(button(column(app.root, 'result'), 'Xuất lại video')), false, 'Review flags cannot block an aligned export')
@@ -333,6 +350,25 @@ test('review-only filtering includes advisory, stale and error flags without blo
   await app.click(button(column(app.root, 'result'), 'Xuất lại video'))
   assert.deepEqual(app.calls.at(-1), { action: 'export', job_id: 'synthetic-2696', verify_packets: false })
   assert.equal(disabled(button(app.root, 'Tạm dừng để chỉnh sửa')), false)
+})
+
+test('editing and saving in the warning detail updates the board and retains the resolved cue detail', async (t) => {
+  const app = await mountStudio(t)
+  await app.open()
+  await app.click(button(column(app.root, 'translation'), 'Cần kiểm tra (4)'))
+  const dialog = only(findAll(app.root, (entry) => entry.props.role === 'dialog'), 'translation review')
+  await app.click(only(findAll(dialog, (entry) => entry.props['data-review-id'] === 'cue-5'), 'empty translation cue'))
+  const field = only(byTag(dialog, 'textarea'), 'review translation textarea')
+  await app.input(field, 'Xin chào bạn.')
+  assert.equal(disabled(button(dialog, 'Lưu đoạn')), false)
+  await app.click(button(dialog, 'Lưu đoạn'))
+  assert.match(content(dialog), /Đã lưu 1\/1 đoạn/)
+  assert.match(content(dialog), /Không còn cảnh báo cho đoạn này/)
+  assert.equal(field.value, 'Xin chào bạn.')
+  await app.click(button(dialog, 'Đóng'))
+  assert.equal(cueTextarea(column(app.root, 'translation')).value, 'Xin chào bạn.')
+  assert.ok(button(column(app.root, 'translation'), 'Cần kiểm tra (3)'))
+  assert.deepEqual(app.calls.map((call) => call.action), ['check', 'list_jobs', 'get_job', 'edit_segment'])
 })
 
 test('legacy null translation outputs remain pending on open and subsequent checkpoint updates', async (t) => {
@@ -358,7 +394,9 @@ test('source and translation drafts survive review filtering and selection from 
   await app.input(cueTextarea(column(app.root, 'translation')), 'Bản dịch chưa lưu')
   assert.match(content(app.root), /Có thay đổi chưa lưu/)
   await app.click(button(column(app.root, 'translation'), 'Cần kiểm tra (4)'))
-  await app.click(only(findAll(column(app.root, 'translation'), (entry) => entry.props['data-cue-id'] === 'cue-2'), 'review cue'))
+  const dialog = only(findAll(app.root, (entry) => entry.props.role === 'dialog'), 'translation review')
+  await app.click(only(findAll(dialog, (entry) => entry.props['data-review-id'] === 'cue-2'), 'review cue'))
+  await app.click(button(dialog, 'Đóng'))
   await app.click(only(findAll(column(app.root, 'voice'), (entry) => entry.props['data-cue-id'] === 'cue-30'), 'voice cue'))
   for (const name of ['source', 'translation', 'voice']) assert.deepEqual(selectedIds(column(app.root, name)), ['cue-30'])
   await app.click(only(findAll(column(app.root, 'source'), (entry) => entry.props['data-cue-id'] === 'cue-1'), 'original cue'))
@@ -465,7 +503,7 @@ test('manual inspection pauses all synchronized columns and resuming clears sibl
   await app.emit({ type: 'progress', stage: 'translate', progress: 44, message: 'Latest batch', segment_id: 'cue-95' })
   const names = ['source', 'translation', 'voice']
   await app.input(search(column(app.root, 'source')), 'Source sentence 2')
-  await app.click(button(column(app.root, 'translation'), 'Cần kiểm tra (4)'))
+  await app.click(button(column(app.root, 'voice'), 'Cần kiểm tra (4)'))
   for (const name of names) assert.equal(button(column(app.root, name), 'Theo dõi mới nhất').props['aria-pressed'], false)
   const pages = names.map((name) => cueIds(column(app.root, name)))
   await app.emit({ type: 'project', data: { ...fixture, status: 'running' } })
@@ -480,7 +518,7 @@ test('manual inspection pauses all synchronized columns and resuming clears sibl
     assert.equal(search(current).value, '')
     assert.equal(findAll(current, (entry) => entry.props['data-followed'] === true)[0]?.props.value, 100)
   }
-  assert.equal(button(column(app.root, 'translation'), 'Cần kiểm tra (4)').props['aria-pressed'], false)
+  assert.equal(button(column(app.root, 'voice'), 'Cần kiểm tra (4)').props['aria-pressed'], false)
   await app.click(button(column(app.root, 'source'), 'Trước'))
   for (const name of names) assert.equal(button(column(app.root, name), 'Theo dõi mới nhất').props['aria-pressed'], false)
   const selected = only(findAll(column(app.root, 'source'), (entry) => entry.props['data-cue-id'] === 'cue-62'), 'manually selected cue')

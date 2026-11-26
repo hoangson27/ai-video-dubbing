@@ -63,7 +63,7 @@ class ProjectTests(unittest.TestCase):
         patch.multiple("dubbing.providers", OllamaTranslator=Translator, VieNeuSpeech=Speech,
                        transcribe=lambda *_, **__: [
                            {"id": str(i), "text": "Line " + str(i), "start": i * .5, "end": i * .5 + .4}
-                           for i in range(2)], translation_identity=lambda _: {"model": "fixture"},
+                           for i in range(2)], translation_identity=lambda _, **__: {"model": "fixture"},
                        create=True).start()
 
     def create(self, **extra):
@@ -239,15 +239,20 @@ class ProjectTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "ngoài"):
             self.engine.jobs.load(project["id"])
 
-    def test_edit_after_model_digest_change_cannot_revalidate_old_automatic_cues(self):
+    def test_edit_defers_weight_lookup_but_processing_rechecks_old_automatic_cues(self):
         identity = {"provider": "ollama", "model": "fixture", "digest": "old", "prompt_version": "v1"}
         with patch("dubbing.providers.translation_identity", return_value=identity):
             project = self.create()
             self.engine.dispatch({"action": "run", "job_id": project["id"]})
-        with patch("dubbing.providers.translation_identity", return_value=dict(identity, digest="new")):
+        def lookup(settings, *, resolve_model=True):
+            return dict(identity, digest='new' if resolve_model else None)
+
+        with patch("dubbing.providers.translation_identity", side_effect=lookup) as lookup_model:
             changed = self.engine.dispatch({"action": "edit_segment", "job_id": project["id"], "segment_id": "0", "text": "Reviewed"})
-            self.assertEqual(changed["stages"]["translate"]["status"], "stale")
-            self.assertTrue(changed["segments"][1]["translation_stale"])
+            lookup_model.assert_called_once_with(self.engine.settings, resolve_model=False)
+            self.assertEqual(changed["translation_identity"], identity)
+            self.assertEqual(changed["stages"]["translate"]["status"], "ready")
+            self.assertFalse(changed["segments"][1].get("translation_stale"))
             with self.assertRaises(ValueError):
                 self.engine.dispatch({"action": "export", "job_id": project["id"]})
             done = self.engine.dispatch({"action": "run", "job_id": project["id"]})

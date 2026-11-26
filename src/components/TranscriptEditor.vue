@@ -2,7 +2,7 @@
 import StudioIcon from './StudioIcon.vue'
 import ProcessingTime from './ProcessingTime.vue'
 import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue'
-import { hasDraftChange, segmentNeedsReview, sourceEditBlock, timestamp } from '../workflow'
+import { hasDraftChange, segmentReviewWarnings, sourceEditBlock, timestamp } from '../workflow'
 import type { Job, Segment, SourceDraft, VoiceGenderOverride } from '../workflow'
 
 const props = defineProps<{
@@ -20,6 +20,7 @@ const props = defineProps<{
   view?: 'source' | 'translation' | 'voice'
   selectedId?: string
   embedded?: boolean
+  reviewDetails?: boolean
 }>()
 
 const drafts = defineModel<Record<string, string>>('drafts', { required: true })
@@ -45,7 +46,12 @@ const showSource = computed(() => !props.view || props.view === 'source')
 const showTranslation = computed(() => !props.view || props.view === 'translation')
 const showVoice = computed(() => !props.view || props.view === 'voice')
 const segmentNumbers = computed(() => new Map(props.job?.segments.map((segment, index) => [segment.id, index + 1]) ?? []))
-const errorSegments = computed(() => props.job?.segments.filter(segmentNeedsReview) ?? [])
+const needsReview = (segment: Segment) => segmentReviewWarnings(segment, props.job?.options).length > 0
+const errorSegments = computed(() => props.job?.segments.filter(needsReview) ?? [])
+function openReview() {
+  if (props.reviewDetails) emit('review')
+  else showOnlyErrors.value = !showOnlyErrors.value
+}
 const filteredSegments = computed(() => {
   const segments = showOnlyErrors.value ? errorSegments.value : props.job?.segments ?? []
   const query = search.value.trim().toLocaleLowerCase('vi')
@@ -156,6 +162,7 @@ const emit = defineEmits<{
   voiceGender: [segment: Segment, gender: VoiceGenderOverride]
   select: [segment: Segment]
   seek: [segment: Segment]
+  review: []
 }>()
 
 function selectSegment(segment: Segment) {
@@ -189,7 +196,7 @@ function selectSegment(segment: Segment) {
         <p v-else-if="!embedded" class="micro">Sửa lời gốc, mốc thời gian và bản dịch trước khi tạo giọng.</p>
         <label class="cue-search"><input v-model="search" type="search" aria-label="Tìm đoạn thoại" placeholder="Tìm lời gốc, bản dịch hoặc số đoạn" /></label>
         <div class="cue-actions">
-          <button class="btn small" :class="{ primary: showOnlyErrors }" :aria-pressed="showOnlyErrors" @click="showOnlyErrors = !showOnlyErrors"><StudioIcon name="alert" :size="16" /> Cần kiểm tra ({{ errorSegments.length }})</button>
+          <button class="btn small" :class="{ primary: showOnlyErrors }" :aria-pressed="reviewDetails ? undefined : showOnlyErrors" :aria-haspopup="reviewDetails ? 'dialog' : undefined" @click="openReview"><StudioIcon name="alert" :size="16" /> Cần kiểm tra ({{ errorSegments.length }})</button>
           <button v-if="showOnlyErrors" class="btn small" @click="showOnlyErrors = false">Xem tất cả</button>
         </div>
         <p v-if="errorSegments.length" class="micro">Cảnh báo không chặn xử lý. Chọn đoạn để xem và chỉnh sửa.</p>
@@ -258,7 +265,7 @@ function selectSegment(segment: Segment) {
           <p v-if="segment.translation_error" class="notice warn cue-advisory"><StudioIcon name="alert" :size="17" /> Cần kiểm tra bản dịch: {{ segment.translation_error }}</p>
           <p v-if="typeof segment.translation === 'string' && (segment.translation_stale || (segment.translation_needs_review && !segment.translation_error))" class="notice warn cue-advisory"><StudioIcon name="alert" :size="17" /> {{ segment.translation_stale ? 'Lời gốc đã thay đổi. Cập nhật bản dịch đoạn này trước khi tạo giọng.' : 'Lời gốc hoặc ngữ cảnh đã thay đổi. Rà soát bản dịch đoạn này.' }}</p>
         </template>
-        <p v-else-if="segmentNeedsReview(segment)" class="cue-review-badge"><StudioIcon name="alert" :size="12" /> Cần xem lại</p>
+        <p v-else-if="needsReview(segment)" class="cue-review-badge"><StudioIcon name="alert" :size="12" /> Cần xem lại</p>
       </li>
     </ol>
     <nav v-if="pageCount > 1" class="cue-pagination" aria-label="Trang tiếp theo của lời thoại">

@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue'
 import StudioIcon from './StudioIcon.vue'
-import { jobStatusLabels, segmentNeedsReview, timestamp } from '../workflow'
+import { jobStatusLabels, segmentReviewWarnings, timestamp } from '../workflow'
 import type { Job } from '../workflow'
 
 const props = defineProps<{ jobs: Job[]; currentId?: string; busy: boolean }>()
@@ -24,7 +24,7 @@ const transcriptSummary = (job: Job) => {
   if (receipt?.status === 'stale') return 'Có lời gốc cần cập nhật'
   return 'Chưa có lời thoại'
 }
-const reviewCount = (job: Job) => job.segments.filter(segmentNeedsReview).length
+const reviewCount = (job: Job) => job.segments.filter((segment) => segmentReviewWarnings(segment, job.options).length > 0).length
 const exportCount = (job: Job) => job.exports?.length || (job.output ? 1 : 0)
 </script>
 
