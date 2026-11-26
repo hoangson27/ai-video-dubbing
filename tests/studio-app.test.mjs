@@ -88,7 +88,10 @@ async function mountStudio(t, fixture = syntheticJob(), control = {}) {
   const native = {
     async engine(_settings, action, args) {
       calls.push({ action, ...structuredClone(args) })
-      if (action === 'check') return { ready: true, checks: [], voices: [{ id: 'preset', label: 'Preset voice' }], hardware: { gpus: [], cuda_devices: 0 } }
+      if (action === 'check') {
+        const ready = control.check ? await control.check() : true
+        return { ready, checks: [], voices: [{ id: 'preset', label: 'Preset voice' }], hardware: { gpus: [], cuda_devices: 0 } }
+      }
       if (action === 'list_jobs') return [structuredClone(fixture)]
       if (action === 'get_job') {
         assert.equal(args.job_id, fixture.id)
@@ -254,7 +257,7 @@ async function mountStudio(t, fixture = syntheticJob(), control = {}) {
     nextSibling: (element) => element.parent?.children[element.parent.children.indexOf(element) + 1] ?? null,
   })
   const root = node('root')
-  const app = renderer.createApp(loadComponent(path.join(sourceDirectory, 'App.vue')).default)
+  const app = renderer.createApp(loadComponent(path.join(sourceDirectory, 'App.vue')).default, control.appProps)
   app.config.errorHandler = (error, _instance, info) => errors.push(`${info}: ${error.stack}`)
   app.config.warnHandler = (message) => warnings.push(message)
   t.after(async () => {
@@ -284,6 +287,37 @@ async function mountStudio(t, fixture = syntheticJob(), control = {}) {
     },
   }
 }
+
+test('startup waits for the outstanding system check before revealing the workspace', async (t) => {
+  let finishCheck
+  const checking = new Promise((resolve) => { finishCheck = resolve })
+  const statuses = []
+  const app = await mountStudio(t, syntheticJob(), {
+    check: () => checking,
+    appProps: { onStartupStatus: (status) => statuses.push(status) },
+  })
+  assert.deepEqual(app.calls.map((call) => call.action), ['check'])
+  assert.deepEqual(statuses, ['checking'])
+  finishCheck(true)
+  await settle()
+  assert.deepEqual(statuses, ['checking', 'complete'])
+  assert.equal(byTag(app.root, 'main').some((element) => hasClass(element, 'board-workspace')), true)
+})
+
+test('startup reveals the setup page for missing dependencies or a failed check', async (t) => {
+  for (const check of [async () => false, async () => { throw new Error('Kiểm tra không thành công') }]) {
+    await t.test('show setup and its available next action', async (subtest) => {
+      const statuses = []
+      const app = await mountStudio(subtest, syntheticJob(), {
+        check,
+        appProps: { onStartupStatus: (status) => statuses.push(status) },
+      })
+      assert.deepEqual(statuses, ['checking', 'complete'])
+      assert.equal(findAll(app.root, (element) => hasClass(element, 'setup-page')).length, 1)
+      assert.equal(disabled(button(app.root, 'Kiểm tra lại')), false)
+    })
+  }
+})
 
 test('a new workspace exposes the five workflow columns in order and navigates without a side rail', async (t) => {
   const app = await mountStudio(t)

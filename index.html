@@ -4,9 +4,67 @@
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <title>AI Video Dubbing</title>
+    <style>
+      /* Keep the first frame the same color as the native Tauri window. */
+      html:has(.startup-screen) { --startup-surface: #102532; background: var(--startup-surface); }
+      .startup-screen {
+        position: fixed;
+        inset: 0;
+        z-index: 1000;
+        display: grid;
+        place-items: center;
+        padding: 24px;
+        background: var(--startup-surface);
+        color: #f2f8fa;
+        font-family: "Segoe UI Variable", "Segoe UI", system-ui, sans-serif;
+        text-align: center;
+      }
+      .startup-content { width: min(100%, 460px); }
+      .startup-wave {
+        display: flex;
+        justify-content: center;
+        align-items: center;
+        gap: 5px;
+        width: 88px;
+        height: 76px;
+        margin: 0 auto 24px;
+        border: 1px solid #336172;
+        border-radius: 22px;
+        background: #183a49;
+        color: #95dbe5;
+        box-sizing: border-box;
+      }
+      .startup-wave span {
+        width: 4px;
+        height: 12px;
+        border-radius: 4px;
+        background: currentColor;
+        animation: startup-pulse 1.15s ease-in-out infinite alternate;
+      }
+      .startup-wave span:nth-child(2), .startup-wave span:nth-child(6) { height: 20px; animation-delay: -.35s; }
+      .startup-wave span:nth-child(3), .startup-wave span:nth-child(5) { height: 30px; animation-delay: -.58s; }
+      .startup-wave span:nth-child(4) { height: 42px; animation-delay: -.81s; }
+      @keyframes startup-pulse { from { transform: scaleY(.55); } to { transform: scaleY(1); } }
+      .startup-screen h1 { margin: 0; font-size: clamp(28px, 4vw, 38px); line-height: 1.2; font-weight: 650; letter-spacing: -.035em; }
+      .startup-subtitle { margin: 8px 0 0; color: #b6cdd5; font-size: 15px; }
+      .startup-status, .startup-error { margin: 28px 0 0; color: #bfe5eb; font-size: 13px; line-height: 1.6; }
+      .startup-error a { color: #e8f9fb; text-underline-offset: 3px; }
+      .startup-screen [hidden] { display: none; }
+      .startup-screen[data-failed] .startup-wave span { animation: none; }
+      @media (prefers-reduced-motion: reduce) { .startup-wave span { animation: none; } }
+    </style>
   </head>
   <body>
-    <div id="app"></div>
+    <main class="startup-screen" id="startup-screen" aria-labelledby="startup-title">
+      <div class="startup-content">
+        <div class="startup-wave" aria-hidden="true"><span></span><span></span><span></span><span></span><span></span><span></span><span></span></div>
+        <h1 id="startup-title">AI Video Dubbing</h1>
+        <p class="startup-subtitle">Studio lồng tiếng video</p>
+        <p class="startup-status" role="status">Đang mở ứng dụng…</p>
+        <p class="startup-error" role="alert" hidden>Không mở được giao diện ứng dụng. <a href="">Thử lại</a></p>
+      </div>
+    </main>
+    <div id="app" inert></div>
     <script type="module" src="/src/main.ts"></script>
   </body>
 </html>

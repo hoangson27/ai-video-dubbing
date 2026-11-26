@@ -26,6 +26,8 @@ import { cancelEngine, engine, mediaUrl, pauseEngine, pickArtifact, pickDirector
 import { applyDependencySettings, defaultSettings, hasDraftChange, mergeProjectUpdate, mergeSetupLog, migrateSettings, processingBlock, projectOptionsChanged, reconcileDrafts, recordSetupError, sourceEditBlock, stageBlock, voiceModeBlock } from './workflow'
 import type { CheckReport, DependencyInstallation, EngineEvent, Job, Metadata, Options, ProjectMode, Segment, Settings, SourceDraft, StageId, VoiceGenderOverride } from './workflow'
 
+const emit = defineEmits<{ startupStatus: [status: 'checking' | 'complete'] }>()
+
 const pages = [
   { id: 'home', label: 'Bàn làm việc', icon: 'film', title: 'Bàn làm việc', description: 'Theo dõi video từ lời gốc đến bản lồng tiếng hoàn chỉnh.' },
   { id: 'projects', label: 'Video của tôi', icon: 'folder', title: 'Video của tôi', description: 'Mở lại dự án, tiếp tục xử lý và xem các bản xuất.' },
@@ -963,8 +965,9 @@ async function bind<T>(event: string, receive: (payload: T) => void) {
 }
 
 onMounted(async () => {
-  if (isTauri()) {
-    try {
+  const desktop = isTauri()
+  try {
+    if (desktop) {
       await Promise.all([
         bind<EngineEvent>('engine-event', onEngineEvent),
         bind<string>('video-dropped', (path) => {
@@ -973,15 +976,21 @@ onMounted(async () => {
         }),
         bind<string>('video-drop-error', (message) => { error.value = message }),
       ])
-    } catch (cause) {
-      error.value = errorMessage(cause)
-      return
+    }
+    if (disposed) return
+    const returning = localStorage.getItem('dubbing.seenSystemCheck') === 'yes'
+    if (!returning) tab.value = 'system'
+    if (desktop) emit('startupStatus', 'checking')
+    await checkSystem(returning)
+  } catch (cause) {
+    error.value = errorMessage(cause)
+  } finally {
+    if (!disposed) {
+      if (desktop && !ready.value) tab.value = 'system'
+      await nextTick()
+      if (!disposed) emit('startupStatus', 'complete')
     }
   }
-  if (disposed) return
-  const returning = localStorage.getItem('dubbing.seenSystemCheck') === 'yes'
-  if (!returning) tab.value = 'system'
-  await checkSystem(returning)
 })
 
 onBeforeUnmount(() => {
@@ -1139,3 +1148,5 @@ onBeforeUnmount(() => {
     </div>
   </div>
 </template>
+
+<style src="./style.css"></style>
