@@ -14,6 +14,8 @@ button, input, select, textarea { font: inherit; }
 button:not(:disabled), summary { cursor: pointer; }
 button:disabled, fieldset:disabled { cursor: default; }
 button:disabled { opacity: .48; }
+button[aria-busy=true]:disabled { opacity: .85; }
+.operation-feedback { display: flex; align-items: center; gap: 9px; flex: none; padding: 9px 22px; border-bottom: 1px solid #c8dfe9; color: var(--accent); background: #edf6fa; font-size: 13px; }
 button:focus-visible, a:focus-visible, input:focus-visible, textarea:focus-visible, select:focus-visible,
 summary:focus-visible, pre:focus-visible, video:focus-visible, audio:focus-visible, [tabindex]:focus-visible {
   outline: 2px solid var(--accent); outline-offset: 3px;

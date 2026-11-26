@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { stageStatusLabels } from '../workflow'
+import LoadingSpinner from './LoadingSpinner.vue'
 import type { StageStatus } from '../workflow'
 import type { StudioColumnId } from '../studio'
 
@@ -15,7 +16,7 @@ const statusIcons: Record<StageStatus, string> = {
     <header class="column-heading">
       <div class="column-title"><span class="column-number" aria-hidden="true">{{ index + 1 }}</span><h2 :id="'column-' + id + '-heading'">{{ title }}</h2></div>
       <p class="column-description">{{ description }}</p>
-      <span class="column-status" :class="status"><span aria-hidden="true">{{ statusIcons[status] }}</span>{{ stageStatusLabels[status] }}</span>
+      <span class="column-status" :class="status" :aria-busy="status === 'running'"><LoadingSpinner v-if="status === 'running'" :size="14" /><span v-else aria-hidden="true">{{ statusIcons[status] }}</span>{{ stageStatusLabels[status] }}</span>
     </header>
     <div class="column-body"><slot /></div>
     <footer v-if="$slots.actions" class="column-actions"><slot name="actions" /></footer>

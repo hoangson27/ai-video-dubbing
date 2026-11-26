@@ -1,10 +1,12 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import StudioIcon from './StudioIcon.vue'
+import LoadingSpinner from './LoadingSpinner.vue'
 import { hasDraftChange, timestamp } from '../workflow'
 import { segmentReviewWarnings, speechReviewState } from '../review'
 import type { Job, Segment } from '../workflow'
 import type { ReviewWarning } from '../review'
+import type { OperationFeedback } from '../loading'
 
 const props = defineProps<{
   job: Job
@@ -14,6 +16,7 @@ const props = defineProps<{
   error?: string
   notice?: string
   selectedId?: string
+  operation?: OperationFeedback | null
 }>()
 const drafts = defineModel<Record<string, string>>('drafts', { required: true })
 const emit = defineEmits<{
@@ -84,6 +87,9 @@ const canSave = computed(() => !!selectedRow.value && !props.busy && !invalidTex
 const invalidDirtyRow = computed(() => dirtyRows.value.find((row) => invalidText(row.segment)))
 const canSaveAll = computed(() => !props.busy && dirtyRows.value.length > 0 && !invalidDirtyRow.value)
 const canNext = computed(() => filteredRows.value.some((row) => row.segment.id !== selected.value))
+const savingSelected = computed(() => props.operation?.action === 'save-translation' && props.operation.target === selected.value)
+const savingAll = computed(() => props.operation?.action === 'save-translations' && props.operation.target === props.job.id)
+const saving = computed(() => savingAll.value || (props.operation?.action === 'save-translation' && props.job.segments.some((row) => row.id === props.operation?.target)))
 
 function revealSelection(id: string) {
   selected.value = id
@@ -166,10 +172,11 @@ onBeforeUnmount(() => { if (priorFocus?.isConnected) priorFocus.focus?.({ preven
         </nav>
         <label class="review-search"><span>Tìm đoạn</span><input v-model="query" type="search" aria-label="Tìm cảnh báo" placeholder="Số đoạn, thời gian, lời gốc hoặc bản dịch" /></label>
       </div>
-      <div v-if="error || notice || processing" class="review-messages">
+      <div v-if="error || notice || processing || saving" class="review-messages">
         <p v-if="error" class="notice error" role="alert"><StudioIcon name="alert" :size="18" />{{ error }}</p>
+        <p v-else-if="saving" class="notice info" role="status"><LoadingSpinner :size="18" />{{ operation?.label }}</p>
         <p v-else-if="notice" class="notice info" role="status"><StudioIcon name="check" :size="18" />{{ notice }}</p>
-        <div v-if="processing" class="notice warn review-processing"><span>Đang xử lý video. Bạn có thể xem cảnh báo; tạm dừng để chỉnh sửa.</span><button class="btn small" :disabled="pausing" @click="$emit('pause')">{{ pausing ? 'Đang chờ tạm dừng' : 'Tạm dừng để chỉnh sửa' }}</button></div>
+        <div v-if="processing" class="notice warn review-processing"><span>Đang xử lý video. Bạn có thể xem cảnh báo; tạm dừng để chỉnh sửa.</span><button class="btn small" :disabled="pausing" :aria-busy="pausing" @click="$emit('pause')"><template v-if="pausing"><LoadingSpinner :size="15" />Đang chờ tạm dừng</template><template v-else>Tạm dừng để chỉnh sửa</template></button></div>
       </div>
       <div class="review-body">
         <aside class="review-sidebar" aria-label="Các đoạn cần rà soát">
@@ -194,7 +201,7 @@ onBeforeUnmount(() => { if (priorFocus?.isConnected) priorFocus.focus?.({ preven
           <div class="review-editor-meta"><span>{{ selectedRow.changed ? 'Bản sửa chưa lưu' : 'Nội dung đã lưu' }}</span><span :class="{ invalid: selectedText.trim().length > 2000 }">{{ selectedText.trim().length.toLocaleString('vi') }} / 2.000 ký tự</span></div>
           <p v-if="selectedRow.changed && invalidText(selectedRow.segment)" class="review-validation">{{ invalidText(selectedRow.segment) }}</p>
           <div v-if="selectedRow.changed" class="review-draft-state" :class="{ required: draftState?.needsFix }"><strong>Sau khi lưu bản sửa</strong><p>{{ draftState?.detail }}</p><p v-if="selectedRow.segment.audio_path">Giọng đã có của đoạn này sẽ cần cập nhật theo bản dịch mới.</p></div>
-          <div class="review-editor-actions"><button class="btn primary" :disabled="!canSave" @click="saveSelected"><StudioIcon name="check" :size="17" />{{ canConfirm ? 'Xác nhận bản dịch' : 'Lưu đoạn' }}</button><button class="btn" :disabled="!canNext" @click="nextWarning">Đoạn cảnh báo tiếp</button><span v-if="canConfirm" class="review-confirm-help">Giữ nguyên nội dung và xác nhận bạn đã rà soát đoạn này.</span></div>
+          <div class="review-editor-actions"><button class="btn primary" :aria-busy="savingSelected" :disabled="!canSave" @click="saveSelected"><LoadingSpinner v-if="savingSelected" :size="17" /><StudioIcon v-else name="check" :size="17" />{{ savingSelected ? operation?.label : canConfirm ? 'Xác nhận bản dịch' : 'Lưu đoạn' }}</button><button class="btn" :disabled="!canNext" @click="nextWarning">Đoạn cảnh báo tiếp</button><span v-if="canConfirm && !savingSelected" class="review-confirm-help">Giữ nguyên nội dung và xác nhận bạn đã rà soát đoạn này.</span></div>
           <div v-if="selectedRow.warnings.length" class="review-warning-details"><h4>Lý do và hướng xử lý</h4><ul class="review-reasons" aria-label="Lý do cần kiểm tra">
             <li v-for="warning in selectedRow.warnings" :key="warning.code" :class="warning.impact"><StudioIcon :name="warning.impact === 'required' ? 'alert' : 'lines'" :size="17" /><div><h4>{{ warning.title }}</h4><p>{{ warning.detail }}</p><p class="review-reason-impact">{{ warning.tts }}</p><p v-if="warning.action" class="review-reason-action">{{ warning.action }}</p></div></li>
           </ul></div>
@@ -202,7 +209,7 @@ onBeforeUnmount(() => { if (priorFocus?.isConnected) priorFocus.focus?.({ preven
         </section>
         <section v-else class="review-detail review-empty"><StudioIcon name="check" :size="32" /><h3>{{ warningRows.length || dirtyRows.length ? 'Chọn một đoạn để rà soát' : 'Không còn cảnh báo bản dịch' }}</h3><p>{{ warningRows.length || dirtyRows.length ? 'Đổi bộ lọc hoặc tìm kiếm để xem các đoạn khác.' : 'Bạn có thể đóng màn hình này để tiếp tục trên bàn làm việc.' }}</p><p>Cảnh báo nội dung, ngôn ngữ và thời gian không tự chặn tạo giọng. Các đoạn thiếu chữ hoặc số cần được sửa để tạo giọng mới.</p></section>
       </div>
-      <footer class="review-footer"><div><p>Các bộ lọc dựa trên dữ liệu đã lưu. Bản sửa chỉ có hiệu lực sau khi lưu.</p><p v-if="invalidDirtyRow" class="review-validation">Đoạn {{ invalidDirtyRow.number }}: {{ invalidText(invalidDirtyRow.segment) }}</p><p v-else-if="dirtyRows.length">Lưu tất cả áp dụng cho {{ dirtyRows.length }} bản dịch đã sửa của dự án này.</p></div><div class="review-footer-actions"><button class="btn" @click="$emit('close')">Đóng</button><button class="btn primary" :disabled="!canSaveAll" @click="saveAll"><StudioIcon name="check" :size="17" />Lưu tất cả bản sửa ({{ dirtyRows.length }})</button></div></footer>
+      <footer class="review-footer"><div><p>Các bộ lọc dựa trên dữ liệu đã lưu. Bản sửa chỉ có hiệu lực sau khi lưu.</p><p v-if="invalidDirtyRow" class="review-validation">Đoạn {{ invalidDirtyRow.number }}: {{ invalidText(invalidDirtyRow.segment) }}</p><p v-else-if="dirtyRows.length">Lưu tất cả áp dụng cho {{ dirtyRows.length }} bản dịch đã sửa của dự án này.</p></div><div class="review-footer-actions"><button class="btn" @click="$emit('close')">Đóng</button><button class="btn primary" :aria-busy="savingAll" :disabled="!canSaveAll" @click="saveAll"><LoadingSpinner v-if="savingAll" :size="17" /><StudioIcon v-else name="check" :size="17" />{{ savingAll ? operation?.label : `Lưu tất cả bản sửa (${dirtyRows.length})` }}</button></div></footer>
     </section>
   </div>
 </template>

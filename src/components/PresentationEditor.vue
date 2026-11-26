@@ -1,14 +1,19 @@
 <script setup lang="ts">
 import { computed } from 'vue'
 import StudioIcon from './StudioIcon.vue'
+import LoadingSpinner from './LoadingSpinner.vue'
 import { presentationValidation, subtitleFonts } from '../presentation'
 import type { Presentation } from '../presentation'
+import type { OperationFeedback } from '../loading'
 
-defineProps<{
+const props = defineProps<{
   busy: boolean; dirty: boolean; previewBlock: string; duration: number
   media: { url: string } | null; rendering?: boolean; cancelling: boolean
   compact?: boolean
+  projectId?: string
+  operation?: OperationFeedback | null
 }>()
+const saving = computed(() => props.operation?.action === 'save-presentation' && props.operation.target === props.projectId)
 const value = defineModel<Presentation>({ required: true })
 const start = defineModel<number>('start', { required: true })
 const validation = computed(() => presentationValidation(value.value))
@@ -52,10 +57,10 @@ defineEmits<{ save: []; preview: []; cancel: []; mediaError: [] }>()
     </fieldset>
     <p v-if="validation" class="micro warn-text" role="alert">{{ validation }}</p>
     <div class="presentation-actions form-grid">
-      <button class="btn primary" type="button" data-action="save" :disabled="busy || !dirty || !!validation" @click="$emit('save')"><StudioIcon name="check" :size="17" /> Lưu âm lượng và phụ đề</button>
+      <button class="btn primary" type="button" data-action="save" :aria-busy="saving" :disabled="busy || !dirty || !!validation" @click="$emit('save')"><LoadingSpinner v-if="saving" :size="17" /><StudioIcon v-else name="check" :size="17" /> {{ saving ? operation?.label : 'Lưu âm lượng và phụ đề' }}</button>
       <label>Bắt đầu xem thử (giây)<input v-model.number="start" type="number" min="0" :max="Math.max(0, duration - 0.001)" step="0.1" :disabled="busy" /></label>
-      <button class="btn" type="button" data-action="preview" :disabled="busy || !!previewBlock || !!validation" @click="$emit('preview')"><StudioIcon name="play" :size="17" /> {{ rendering ? 'Đang tạo bản xem thử…' : 'Xem thử 10 giây' }}</button>
-      <button v-if="rendering" class="btn danger" type="button" :disabled="cancelling" @click="$emit('cancel')">{{ cancelling ? 'Đang hủy…' : 'Hủy xem thử' }}</button>
+      <button class="btn" type="button" data-action="preview" :aria-busy="!!rendering" :disabled="busy || !!previewBlock || !!validation" @click="$emit('preview')"><LoadingSpinner v-if="rendering" :size="17" /><StudioIcon v-else name="play" :size="17" /> {{ rendering ? 'Đang tạo bản xem thử…' : 'Xem thử 10 giây' }}</button>
+      <button v-if="rendering" class="btn danger" type="button" :disabled="cancelling" :aria-busy="cancelling" @click="$emit('cancel')"><LoadingSpinner v-if="cancelling" :size="15" />{{ cancelling ? 'Đang hủy…' : 'Hủy xem thử' }}</button>
     </div>
     <p class="micro" :class="{ 'warn-text': dirty }">{{ previewBlock || (dirty ? 'Xem thử dùng thay đổi chưa lưu. Lưu trước khi xuất hoặc chạy tự động.' : 'Xem thử dùng âm lượng và kiểu phụ đề đang chọn.') }}</p>
     <video v-if="media" :key="media.url" class="result-video" :src="media.url" controls aria-label="Xem thử âm lượng và phụ đề" @error="$emit('mediaError')" />

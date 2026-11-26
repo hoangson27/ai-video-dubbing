@@ -115,8 +115,14 @@ test('the column shell exposes an accessible heading, status and independent con
     compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
   }).outputText
   const module = { exports: {} }
+  const spinnerDescriptor = parse(readFileSync(new URL('../src/components/LoadingSpinner.vue', import.meta.url), 'utf8')).descriptor
+  const spinnerCode = ts.transpileModule(compileScript(spinnerDescriptor, { id: 'column-spinner', inlineTemplate: true }).content, {
+    compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
+  }).outputText
+  const spinner = { exports: {} }
+  new Function('require', 'module', 'exports', spinnerCode)(require, spinner, spinner.exports)
   new Function('require', 'module', 'exports', compiled)(
-    (name) => name === '../workflow' ? workflow : require(name), module, module.exports,
+    (name) => name === '../workflow' ? workflow : name === './LoadingSpinner.vue' ? spinner.exports : require(name), module, module.exports,
   )
   const html = await renderToString(vue.createSSRApp({ render: () => vue.h(module.exports.default, {
     id: 'source', title: 'Lời gốc', description: 'Rà soát lời thoại', index: 1, status: 'paused',

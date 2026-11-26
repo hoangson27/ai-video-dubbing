@@ -1,5 +1,15 @@
 # Kiểm thử AI Video Dubbing
 
+## Loading theo thao tác — 26/11/2026
+
+Trạng thái chờ gắn với tên thao tác và ID đích: chỉ nút đang lưu/mở/dịch/tạo giọng/nhập tệp có vòng quay và nhãn tương ứng; thao tác không liên quan không bị hiểu nhầm là đang chạy. Trạng thái lệnh được đặt trước khi chờ và xóa trong `finally`. Màn rà soát phân biệt lưu một đoạn và lưu tất cả, kể cả chỉ còn một bản sửa; số đã lưu cập nhật sau mỗi lần ghi thành công. Tiến độ xử lý và cài đặt tiếp tục dùng dữ liệu thật sẵn có.
+
+Nghe/xem kết quả có trạng thái riêng, không giữ khóa xử lý; ID yêu cầu và ID dự án ngăn phản hồi cũ thay nội dung hoặc xóa loading mới. Đổi dự án xóa các trạng thái media đang chờ ngay. Video nguồn báo tải/buffering, kết thúc khi nhận metadata/canplay/error; lớp báo chờ không chặn điều khiển phát video. Các trạng thái danh sách trống không xuất hiện trong lúc đang tải danh sách ban đầu. Spinner tĩnh khi người dùng bật giảm chuyển động; nút có `aria-busy`, thông báo trạng thái có nhãn đọc được.
+
+Đạt **189/189 kiểm thử UI**, TypeScript/Vite build và kiểm tra whitespace. Log `.verification/loading-ui-full.log`, `loading-build.log`, `loading-diff-check.log`; RED/GREEN cho lifecycle, thư viện/thiết lập và các bộ soạn thảo ở `loading-actions-*`, `loading-library-*`, `loading-editors-*`. Có kiểm thử mount App và toàn bộ SFC để chờ một lệnh lưu, kiểm tra đúng nút hiện loading, khóa bấm lặp và trở lại trạng thái bình thường sau khi lưu. Các ca lỗi/hủy/đổi dự án và hai yêu cầu media hoàn tất khác thứ tự được kiểm tra riêng. Không chạy model hoặc sửa dự án người dùng trong lượt kiểm thử UI này.
+
+QA hình ảnh với Edge headless và các component thật trên fixture tổng hợp: năm ảnh rà soát lưu một/hàng loạt, mở đúng dự án, chờ video và kiểm tra hệ thống ở 1280×860/1920×1030 đều đạt, không tràn ngang hoặc lỗi JavaScript. Kiểm tra pending → success/error, `aria-busy`, lớp chờ video không chặn chuột và giảm chuyển động. Báo cáo/ảnh ở `.verification/loading-ui-qa/`; shell điều hướng/status trong fixture mô phỏng App, còn lifecycle App đầy đủ được kiểm tra bằng bộ test tích hợp nói trên. Helpers riêng đã được đóng.
+
 ## Độ trễ khi lưu bản dịch thủ công — 26/11/2026
 
 Đo trên fixture 2.696 đoạn tìm được vòng tìm lời gốc cũ cho từng đoạn trong `App.storeJob`, làm ghép draft tốn 615–653 ms mỗi lần cập nhật. Dùng một Map theo ID đưa phần xử lý đó xuống 10,6–15,5 ms trong cùng bộ đo, giữ bản sửa tay qua đổi thứ tự/thêm/xóa đoạn và chuyển dự án. Đây là thời gian handler, không bao gồm render/native.

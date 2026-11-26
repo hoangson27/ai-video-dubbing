@@ -76,7 +76,7 @@ const cueTextarea = (element) => only(byTag(element, 'textarea'), 'selected cue 
 const savedCount = (element) => content(only(byTag(only(findAll(element, (entry) => hasClass(entry, 'column-count')), 'column summary'), 'strong'), 'saved count'))
 const settle = async () => { await new Promise(setImmediate); await nextTick(); await nextTick() }
 
-async function mountStudio(t, fixture = syntheticJob()) {
+async function mountStudio(t, fixture = syntheticJob(), control = {}) {
   const errors = []
   const warnings = []
   const calls = []
@@ -96,6 +96,7 @@ async function mountStudio(t, fixture = syntheticJob()) {
       }
       if (action === 'edit_segment') {
         assert.equal(args.job_id, fixture.id)
+        await control.beforeEdit?.(args)
         fixture.segments = fixture.segments.map((row) => row.id === args.segment_id
           ? { ...row, translation: args.text, translation_error: null, translation_needs_review: false, translation_stale: false, translation_generation_issue: null }
           : row)
@@ -369,6 +370,31 @@ test('editing and saving in the warning detail updates the board and retains the
   assert.equal(cueTextarea(column(app.root, 'translation')).value, 'Xin chào bạn.')
   assert.ok(button(column(app.root, 'translation'), 'Cần kiểm tra (3)'))
   assert.deepEqual(app.calls.map((call) => call.action), ['check', 'list_jobs', 'get_job', 'edit_segment'])
+})
+
+test('the real review screen shows and clears loading for only the pending save action', async (t) => {
+  let finish
+  const gate = new Promise((resolve) => { finish = resolve })
+  const app = await mountStudio(t, syntheticJob(), { beforeEdit: () => gate })
+  await app.open()
+  await app.click(button(column(app.root, 'translation'), 'Cần kiểm tra (4)'))
+  const dialog = only(findAll(app.root, (entry) => entry.props.role === 'dialog'), 'review')
+  await app.click(only(findAll(dialog, (entry) => entry.props['data-review-id'] === 'cue-5'), 'empty cue'))
+  await app.input(only(byTag(dialog, 'textarea'), 'translation'), 'Xin chào bạn.')
+  await app.click(button(dialog, 'Lưu đoạn'))
+  const saving = button(dialog, 'Đang lưu bản dịch…')
+  assert.equal(saving.props['aria-busy'], true)
+  assert.equal(disabled(saving), true)
+  assert.equal(findAll(saving, (entry) => hasClass(entry, 'loading-spinner')).length, 1)
+  assert.equal(button(dialog, 'Lưu tất cả bản sửa (1)').props['aria-busy'], false)
+  assert.equal(disabled(only(byTag(dialog, 'textarea'), 'translation')), true)
+  assert.match(content(dialog), /Đang lưu bản dịch/)
+  finish()
+  await settle()
+  assert.equal(button(dialog, 'Lưu đoạn').props['aria-busy'], false)
+  assert.equal(disabled(only(byTag(dialog, 'textarea'), 'translation')), false)
+  assert.match(content(dialog), /Đã lưu 1\/1 đoạn/)
+  assert.equal(findAll(app.root, (entry) => entry.props['data-operation']).length, 0)
 })
 
 test('legacy null translation outputs remain pending on open and subsequent checkpoint updates', async (t) => {

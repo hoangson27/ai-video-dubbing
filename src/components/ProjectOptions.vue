@@ -1,7 +1,10 @@
 <script setup lang="ts">
 import StudioIcon from './StudioIcon.vue'
+import LoadingSpinner from './LoadingSpinner.vue'
 import type { CheckReport, Metadata, Options, Settings } from '../workflow'
-defineProps<{ busy: boolean; ready: boolean; report: CheckReport | null; metadata: Metadata | null; voiceUrl: string; activity: string | null }>()
+import type { OperationFeedback } from '../loading'
+const props = defineProps<{ busy: boolean; ready: boolean; report: CheckReport | null; metadata: Metadata | null; voiceUrl: string; activity: string | null; operation?: OperationFeedback | null }>()
+const previewing = (voice?: string) => props.operation?.action === 'preview-voice' && props.operation.target === voice
 const options = defineModel<Options>({ required: true })
 const projectSettings = defineModel<Settings>('projectSettings', { required: true })
 const deviceFields = [
@@ -32,7 +35,7 @@ defineEmits<{ clearVoice: []; previewVoice: [voice: string | undefined]; voiceMo
               <div v-if="options.voice_mode === 'gender'" class="form-grid">
                 <div v-for="choice in [{ key: 'male_voice' as const, gender: 'male', label: 'Giọng nam' }, { key: 'female_voice' as const, gender: 'female', label: 'Giọng nữ' }]" :key="choice.key">
                   <label :for="choice.key">{{ choice.label }}</label>
-                  <div class="input-row"><select :id="choice.key" v-model="options[choice.key]" @change="$emit('clearVoice')"><option value="" disabled>Chọn giọng</option><option v-for="voice in report?.voices.filter((voice) => !voice.gender || voice.gender === 'unknown' || voice.gender === choice.gender)" :key="voice.id" :value="voice.id">{{ voice.label }}</option></select><button class="btn" type="button" :disabled="!ready || !options[choice.key]" @click="$emit('previewVoice', options[choice.key])"><StudioIcon name="volume" :size="17" /> Nghe thử</button></div>
+                  <div class="input-row"><select :id="choice.key" v-model="options[choice.key]" @change="$emit('clearVoice')"><option value="" disabled>Chọn giọng</option><option v-for="voice in report?.voices.filter((voice) => !voice.gender || voice.gender === 'unknown' || voice.gender === choice.gender)" :key="voice.id" :value="voice.id">{{ voice.label }}</option></select><button class="btn" type="button" :aria-busy="previewing(options[choice.key])" :disabled="!ready || !options[choice.key]" @click="$emit('previewVoice', options[choice.key])"><LoadingSpinner v-if="previewing(options[choice.key])" :size="17" /><StudioIcon v-else name="volume" :size="17" /> {{ previewing(options[choice.key]) ? operation?.label : 'Nghe thử' }}</button></div>
                 </div>
                 <p class="micro">Tự ước lượng giọng nguồn theo từng đoạn. Đoạn không rõ dùng giọng dự phòng; có thể sửa nhãn trong Lời thoại.</p>
                 <button v-if="!report?.checks.some((item) => item.id === 'voice_gender' && item.status === 'installed')" class="btn small" type="button" @click="$emit('system')">Thiết lập mô hình nam/nữ</button>
@@ -44,8 +47,8 @@ defineEmits<{ clearVoice: []; previewVoice: [voice: string | undefined]; voiceMo
                     <option value="" disabled>{{ report?.voices.length ? 'Chọn giọng' : 'Chưa có giọng khả dụng' }}</option>
                     <option v-for="voice in report?.voices" :key="voice.id" :value="voice.id">{{ voice.label }}</option>
                   </select>
-                  <button class="btn" type="button" :disabled="!ready || !options.voice" @click="$emit('previewVoice', options.voice)">
-                    <StudioIcon name="volume" :size="17" /> {{ activity === 'voice' ? 'Đang tạo' : 'Nghe thử' }}
+                  <button class="btn" type="button" :aria-busy="previewing(options.voice)" :disabled="!ready || !options.voice" @click="$emit('previewVoice', options.voice)">
+                    <LoadingSpinner v-if="previewing(options.voice)" :size="17" /><StudioIcon v-else name="volume" :size="17" /> {{ previewing(options.voice) ? operation?.label : 'Nghe thử' }}
                   </button>
                 </div>
               </div>

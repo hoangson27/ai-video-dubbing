@@ -1,6 +1,8 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue'
 import StudioIcon from './StudioIcon.vue'
+import LoadingSpinner from './LoadingSpinner.vue'
+import type { OperationFeedback } from '../loading'
 import { dependencySummary } from '../workflow'
 import type { CheckReport, DependencyInstallation, Device } from '../workflow'
 
@@ -12,6 +14,7 @@ const props = defineProps<{
   whisperModel: string
   ollamaModel: string
   asrDevice?: Device
+  operation?: OperationFeedback | null
 }>()
 defineEmits<{ check: []; install: []; cancel: []; settings: []; home: [] }>()
 
@@ -23,10 +26,13 @@ const gpuRuntimeMissing = computed(() => props.asrDevice !== 'cpu'
   && props.report?.checks.some((item) => item.id === 'whisper_gpu_runtime' && item.status !== 'installed'))
 const logElement = ref<HTMLElement | null>(null)
 const copyStatus = ref('')
+const copying = ref(false)
 
 async function copySetupLog() {
   const contents = [props.installation.logPath, ...props.installation.logs].filter(Boolean).join('\n')
   if (!contents) return
+  if (copying.value) return
+  copying.value = true
   try {
     if (!navigator.clipboard?.writeText) throw new Error('Clipboard unavailable')
     await navigator.clipboard.writeText(contents)
@@ -46,7 +52,7 @@ async function copySetupLog() {
       } catch { /* Keep the selected log visible for manual copying. */ }
     }
     copyStatus.value = 'Hãy chọn nội dung nhật ký bên dưới và nhấn Ctrl+C để sao chép.'
-  }
+  } finally { copying.value = false }
 }
 
 const statuses = {
@@ -59,9 +65,9 @@ const statuses = {
 
 <template>
   <div class="setup-page">
-    <header class="setup-page-heading"><div><h1>Thiết lập</h1><p>Chuẩn bị một lần để nhận dạng, dịch và tạo giọng ngay trên máy.</p></div><button class="btn" :disabled="busy" @click="$emit('check')"><StudioIcon name="refresh" :size="16" /> {{ checking ? 'Đang kiểm tra' : 'Kiểm tra lại' }}</button></header>
-      <section class="panel dependency-setup" aria-labelledby="setup-heading">
-        <div class="panel-title"><h2 id="setup-heading"><StudioIcon :name="report?.ready && !installing ? 'check' : 'folder'" /> {{ installing ? 'Đang chuẩn bị máy' : report?.ready ? 'Sẵn sàng lồng tiếng' : 'Chuẩn bị môi trường' }}</h2></div>
+    <header class="setup-page-heading"><div><h1>Thiết lập</h1><p>Chuẩn bị một lần để nhận dạng, dịch và tạo giọng ngay trên máy.</p></div><button class="btn" :disabled="busy" :aria-busy="checking" @click="$emit('check')"><LoadingSpinner v-if="checking" /><StudioIcon v-else name="refresh" :size="16" /> {{ checking ? 'Đang kiểm tra…' : 'Kiểm tra lại' }}</button></header>
+      <section class="panel dependency-setup" aria-labelledby="setup-heading" :aria-busy="checking || installing">
+        <div class="panel-title"><h2 id="setup-heading"><LoadingSpinner v-if="installing" :size="20" /><StudioIcon v-else :name="report?.ready ? 'check' : 'folder'" /> {{ installing ? 'Đang chuẩn bị máy' : report?.ready ? 'Sẵn sàng lồng tiếng' : 'Chuẩn bị môi trường' }}</h2></div>
         <template v-if="report?.ready && !installing">
           <p class="setup-ready"><StudioIcon name="check" :size="19" /> Các thành phần bắt buộc đã sẵn sàng.</p>
           <p>Bạn có thể tạo dự án mới hoặc tiếp tục video đã lưu.</p>
@@ -83,12 +89,12 @@ const statuses = {
           <p class="setup-models">Nhận dạng: <strong>{{ whisperModel }}</strong> · Dịch: <strong>{{ ollamaModel }}</strong> · Giọng đọc: <strong>VieNeu-TTS</strong></p>
           <p id="install-disclosure" class="micro">Cài cho tài khoản hiện tại, không cần quyền quản trị. Cần Internet và vài GB dung lượng trống. Bấm nút bên dưới để tải và cài đặt theo cấu hình hiện tại.</p>
           <div class="panel-actions">
-            <button v-if="!report && !installing" class="btn primary" :disabled="busy" @click="$emit('check')"><StudioIcon name="pulse" :size="17" /> {{ checking ? 'Đang kiểm tra máy' : 'Kiểm tra máy' }}</button>
+            <button v-if="!report && !installing" class="btn primary" :disabled="busy" :aria-busy="checking" @click="$emit('check')"><LoadingSpinner v-if="checking" /><StudioIcon v-else name="pulse" :size="17" /> {{ checking ? 'Đang kiểm tra máy…' : 'Kiểm tra máy' }}</button>
             <button v-else-if="!installing" class="btn primary install-button" :disabled="busy" aria-describedby="install-disclosure" @click="$emit('install')">
               <StudioIcon name="play" :size="17" /> {{ installation.status === 'failed' || installation.status === 'cancelled' ? 'Tiếp tục thiết lập' : 'Thiết lập tự động' }}
             </button>
-            <button v-else class="btn danger" :disabled="installation.cancelling || !installation.canCancel" @click="$emit('cancel')">
-              <StudioIcon name="stop" :size="17" /> {{ installation.cancelling ? 'Đang dừng cài đặt' : 'Dừng cài đặt' }}
+            <button v-else class="btn danger" :disabled="installation.cancelling || !installation.canCancel" :aria-busy="installation.cancelling" @click="$emit('cancel')">
+              <LoadingSpinner v-if="installation.cancelling" /><StudioIcon v-else name="stop" :size="17" /> {{ installation.cancelling ? 'Đang dừng cài đặt…' : 'Dừng cài đặt' }}
             </button>
           </div>
         </template>
@@ -103,7 +109,7 @@ const statuses = {
           <details class="installation-logs" :open="installation.status === 'failed' || installation.status === 'cancelled'">
             <summary>Chi tiết thiết lập</summary>
             <pre ref="logElement" class="job-log" tabindex="0">{{ installation.logs.length ? installation.logs.join('\n') : 'Đang chờ thông tin từ trình cài đặt…' }}</pre>
-            <button class="btn small" type="button" :disabled="!installation.logs.length" @click="copySetupLog">Sao chép nhật ký</button>
+            <button class="btn small" type="button" :disabled="copying || !installation.logs.length" :aria-busy="copying" @click="copySetupLog"><LoadingSpinner v-if="copying" />{{ copying ? 'Đang sao chép…' : 'Sao chép nhật ký' }}</button>
             <p v-if="copyStatus" class="micro" role="status">{{ copyStatus }}</p>
           </details>
         </div>

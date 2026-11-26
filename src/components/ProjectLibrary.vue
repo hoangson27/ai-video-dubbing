@@ -1,13 +1,17 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue'
 import StudioIcon from './StudioIcon.vue'
+import LoadingSpinner from './LoadingSpinner.vue'
+import type { OperationFeedback } from '../loading'
 import { jobStatusLabels, segmentReviewWarnings, timestamp } from '../workflow'
 import type { Job } from '../workflow'
 
-const props = defineProps<{ jobs: Job[]; currentId?: string; busy: boolean }>()
+const props = defineProps<{ jobs: Job[]; currentId?: string; busy: boolean; operation?: OperationFeedback | null }>()
 defineEmits<{ open: [job: Job]; refresh: []; create: []; openProject: []; deleteProject: [job: Job] }>()
 
 const search = ref('')
+const pending = (action: string, target?: string) => props.busy && props.operation?.action === action && (target === undefined || props.operation.target === target)
+const listing = computed(() => props.busy && ['refresh-projects', 'open-existing-project', 'check'].includes(props.operation?.action || ''))
 const title = (job: Job) => job.title?.trim() || job.source.split(/[\\/]/).at(-1) || job.id
 const searchable = (value: string) => value.normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/đ/g, 'd').replace(/Đ/g, 'D').toLocaleLowerCase('vi-VN')
 const filteredJobs = computed(() => {
@@ -33,17 +37,18 @@ const exportCount = (job: Job) => job.exports?.length || (job.output ? 1 : 0)
     <header class="library-heading">
       <div><h1 id="library-heading">Video của tôi</h1><p>Mở video để tiếp tục từ kết quả đã lưu.</p></div>
       <div class="library-actions">
-        <button class="btn" type="button" :disabled="busy" @click="$emit('openProject')"><StudioIcon name="folder" :size="17" /> Mở thư mục dự án</button>
-        <button class="btn primary" type="button" :disabled="busy" @click="$emit('create')"><StudioIcon name="film" :size="17" /> Tạo dự án mới</button>
+        <button class="btn" type="button" :disabled="busy" :aria-busy="pending('open-existing-project')" @click="$emit('openProject')"><LoadingSpinner v-if="pending('open-existing-project')" /><StudioIcon v-else name="folder" :size="17" /> {{ pending('open-existing-project') ? 'Đang mở thư mục dự án…' : 'Mở thư mục dự án' }}</button>
+        <button class="btn primary" type="button" :disabled="busy" :aria-busy="pending('choose-video')" @click="$emit('create')"><LoadingSpinner v-if="pending('choose-video')" /><StudioIcon v-else name="film" :size="17" /> {{ pending('choose-video') ? 'Đang chọn video…' : 'Tạo dự án mới' }}</button>
       </div>
     </header>
     <div class="library-toolbar">
       <label class="library-search" for="project-search"><span>Tìm video</span><input id="project-search" v-model="search" type="search" placeholder="Tên video hoặc tên tệp…" autocomplete="off" /></label>
       <p class="library-count" role="status">{{ filteredJobs.length }} / {{ jobs.length }} video</p>
-      <button class="btn small" type="button" :disabled="busy" @click="$emit('refresh')"><StudioIcon name="refresh" :size="16" /> Làm mới danh sách</button>
+      <button class="btn small" type="button" :disabled="busy" :aria-busy="pending('refresh-projects')" @click="$emit('refresh')"><LoadingSpinner v-if="pending('refresh-projects')" /><StudioIcon v-else name="refresh" :size="16" /> {{ pending('refresh-projects') ? 'Đang tải danh sách…' : 'Làm mới danh sách' }}</button>
     </div>
     <p v-if="busy" class="library-busy">Đang có thao tác chạy. Bạn có thể tìm và xem danh sách; mở hoặc xóa dự án sau khi thao tác hoàn tất.</p>
-    <div v-if="!jobs.length" class="library-empty panel">
+    <div v-if="!jobs.length && listing" class="library-empty panel" role="status" aria-busy="true"><LoadingSpinner :size="28" /><h2>Đang tải danh sách dự án…</h2><p>Danh sách sẽ hiện khi đọc xong các dự án đã lưu.</p></div>
+    <div v-else-if="!jobs.length" class="library-empty panel">
       <StudioIcon name="film" :size="32" /><h2>Chưa có video nào</h2><p>Chọn Tạo dự án mới để bắt đầu lồng tiếng, hoặc mở thư mục dự án đã có trên máy.</p>
     </div>
     <div v-else-if="!filteredJobs.length" class="library-empty panel">
@@ -65,8 +70,8 @@ const exportCount = (job: Job) => job.exports?.length || (job.output ? 1 : 0)
         </div>
         <span class="project-status" :class="job.status"><StudioIcon :name="job.status === 'completed' ? 'check' : job.status === 'failed' ? 'alert' : 'activity'" :size="15" /> {{ status(job) }}</span>
         <div class="project-actions">
-          <button class="btn" type="button" :disabled="busy" :aria-label="`Mở dự án ${title(job)}`" @click="$emit('open', job)">Mở dự án <StudioIcon name="arrow" :size="16" /></button>
-          <button class="btn small danger" type="button" :disabled="busy" :aria-label="`Xóa dự án ${title(job)}`" @click="$emit('deleteProject', job)">Xóa dự án</button>
+          <button class="btn" type="button" :disabled="busy" :aria-label="`Mở dự án ${title(job)}`" :aria-busy="pending('open-project', job.id)" @click="$emit('open', job)"><LoadingSpinner v-if="pending('open-project', job.id)" />{{ pending('open-project', job.id) ? 'Đang mở dự án…' : 'Mở dự án' }} <StudioIcon v-if="!pending('open-project', job.id)" name="arrow" :size="16" /></button>
+          <button class="btn small danger" type="button" :disabled="busy" :aria-label="`Xóa dự án ${title(job)}`" :aria-busy="pending('delete_project', job.id)" @click="$emit('deleteProject', job)"><LoadingSpinner v-if="pending('delete_project', job.id)" />{{ pending('delete_project', job.id) ? 'Đang đưa vào Thùng rác…' : 'Xóa dự án' }}</button>
         </div>
       </li>
     </ul>

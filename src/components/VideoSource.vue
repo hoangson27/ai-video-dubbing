@@ -1,6 +1,8 @@
 <script setup lang="ts">
-import { nextTick, ref, watch } from 'vue'
+import { computed, nextTick, ref, watch } from 'vue'
 import StudioIcon from './StudioIcon.vue'
+import LoadingSpinner from './LoadingSpinner.vue'
+import type { OperationFeedback } from '../loading'
 import { timestamp } from '../workflow'
 import type { Metadata } from '../workflow'
 
@@ -13,13 +15,24 @@ const props = defineProps<{
   busy: boolean
   probing: boolean
   compact?: boolean
+  operation?: OperationFeedback | null
+  mediaLoading?: boolean
   seekRequest?: { time: number; nonce: number } | null
 }>()
-defineEmits<{ pick: []; failed: []; proxy: [] }>()
+const emit = defineEmits<{ pick: []; failed: []; proxy: [] }>()
 
 const video = ref<HTMLVideoElement | null>(null)
 const pendingSeek = ref<number | null>(null)
 const seekNotice = ref('')
+const buffering = ref(!!props.videoUrl && !props.videoError)
+const pending = (action: string) => props.busy && props.operation?.action === action
+const preparing = computed(() => props.probing || props.mediaLoading || pending('inspect-video') || pending('prepare-proxy'))
+const loading = computed(() => !!preparing.value || (!!props.videoUrl && !props.videoError && buffering.value))
+const loadingLabel = computed(() => pending('prepare-proxy') ? 'Đang tạo bản xem trước…' : props.probing || pending('inspect-video') ? 'Đang đọc thông tin video…' : 'Đang tải video…')
+function videoReady() { buffering.value = false; applyPendingSeek() }
+function videoFailed() { buffering.value = false; emit('failed') }
+watch(() => props.videoUrl, (url) => { buffering.value = !!url && !props.videoError }, { flush: 'sync' })
+watch(() => props.videoError, (failed) => { if (failed) buffering.value = false }, { flush: 'sync' })
 
 function applyPendingSeek() {
   const target = pendingSeek.value
@@ -70,38 +83,36 @@ function size(bytes: number) {
   <section class="panel source-panel" :class="{ compact }" aria-labelledby="source-heading">
     <div class="panel-title flex items-center justify-between gap-3">
       <h2 id="source-heading"><StudioIcon name="film" /> Video nguồn</h2>
-      <button v-if="filename" type="button" class="btn small" :disabled="busy" @click="$emit('pick')">
-        <StudioIcon name="folder" :size="16" /> Đổi video
+      <button v-if="filename" type="button" class="btn small" :disabled="busy" :aria-busy="pending('choose-video')" @click="$emit('pick')">
+        <LoadingSpinner v-if="pending('choose-video')" /><StudioIcon v-else name="folder" :size="16" /> {{ pending('choose-video') ? 'Đang chọn video…' : 'Đổi video' }}
       </button>
     </div>
     <div v-if="filename" class="source-file">
       <StudioIcon name="file" :size="17" /> <strong :title="filename">{{ filename }}</strong>
       <span v-if="metadata">{{ size(metadata.size) }}</span>
     </div>
-    <div class="viewport">
+    <div class="viewport" :aria-busy="loading">
       <video v-if="videoUrl && !videoError" :key="videoUrl" ref="video" :src="videoUrl" controls preload="metadata"
-        aria-label="Xem trước video nguồn" @loadedmetadata="applyPendingSeek" @canplay="applyPendingSeek" @error="$emit('failed')" />
+        aria-label="Xem trước video nguồn" @loadstart="buffering = true" @waiting="buffering = true" @loadedmetadata="videoReady" @loadeddata="videoReady" @canplay="videoReady" @playing="buffering = false" @error="videoFailed" />
       <div v-else class="viewport-empty">
-        <div class="film-mark"><StudioIcon :name="probing ? 'clock' : 'film'" :size="32" /></div>
-        <template v-if="probing">
-          <h3>Đang đọc thông tin video</h3>
-        </template>
-        <template v-else-if="filename && videoError">
+        <div v-if="!preparing" class="film-mark"><StudioIcon name="film" :size="32" /></div>
+        <template v-if="!preparing && filename && videoError">
           <h3>Không phát được video trực tiếp</h3>
           <p v-if="usingProxy">Windows không phát được bản xem trước của tệp này.</p>
           <p v-else>Codec hoặc định dạng này cần bản xem trước tương thích.</p>
-          <button v-if="!usingProxy" type="button" class="btn" :disabled="busy" @click="$emit('proxy')">
-            <StudioIcon name="play" :size="16" /> Tạo bản xem trước 90 giây đầu
+          <button v-if="!usingProxy" type="button" class="btn" :disabled="busy" :aria-busy="pending('prepare-proxy')" @click="$emit('proxy')">
+            <LoadingSpinner v-if="pending('prepare-proxy')" /><StudioIcon v-else name="play" :size="16" /> {{ pending('prepare-proxy') ? 'Đang tạo bản xem trước…' : 'Tạo bản xem trước 90 giây đầu' }}
           </button>
         </template>
-        <template v-else-if="!filename">
+        <template v-else-if="!preparing && !filename">
           <h3>Kéo video vào cửa sổ này</h3>
           <p>MP4, MKV hoặc MOV</p>
-          <button type="button" class="btn" :disabled="busy" @click="$emit('pick')">
-            <StudioIcon name="folder" :size="17" /> Chọn video
+          <button type="button" class="btn" :disabled="busy" :aria-busy="pending('choose-video')" @click="$emit('pick')">
+            <LoadingSpinner v-if="pending('choose-video')" /><StudioIcon v-else name="folder" :size="17" /> {{ pending('choose-video') ? 'Đang chọn video…' : 'Chọn video' }}
           </button>
         </template>
       </div>
+      <div v-if="loading" class="source-loading" role="status"><LoadingSpinner :size="22" /><span>{{ loadingLabel }}</span></div>
     </div>
     <p v-if="seekNotice" class="micro source-seek-notice mt-2" role="status">{{ seekNotice }}</p>
     <p v-else-if="usingProxy && !videoError" class="micro mt-2">Bản xem trước tương thích hiển thị tối đa 90 giây đầu.</p>
@@ -128,3 +139,8 @@ function size(bytes: number) {
     <p v-if="metadata && !metadata.audio_tracks.length" class="notice warn mt-3"><StudioIcon name="alert" :size="18" /> Video này không có track âm thanh.</p>
   </section>
 </template>
+
+<style scoped>
+.viewport { position: relative; }
+.source-loading { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; gap: 9px; padding: 16px 16px 52px; color: #fff; background: #172b3a66; font-size: 12px; pointer-events: none; text-align: center; }
+</style>

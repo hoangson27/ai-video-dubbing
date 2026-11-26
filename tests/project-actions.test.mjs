@@ -17,14 +17,14 @@ const compiled = ts.transpileModule(compileScript(descriptor, { id: 'project-act
   compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
 }).outputText
 
-function appState(failure, response = {}) {
+function appState(failure, response = {}, nativeOverrides = {}) {
   const calls = []
   const native = { engine: async (_settings, action, args) => {
     calls.push({ action, ...args })
     if (failure) throw new Error(failure)
     if (typeof response === 'function') return response(action, args)
     return response
-  }, mediaUrl: async (path) => `media:${path}` }
+  }, mediaUrl: async (path) => `media:${path}`, pickVideo: async () => null, pickDirectory: async () => null, ...nativeOverrides }
   const module = { exports: {} }
   const imports = (name) => {
     if (name === 'vue') return { ...vue, onMounted() {}, onBeforeUnmount() {} }
@@ -56,6 +56,105 @@ function appState(failure, response = {}) {
 }
 
 const settled = () => new Promise(setImmediate)
+
+function deferred() {
+  let resolve, reject
+  const promise = new Promise((accept, fail) => { resolve = accept; reject = fail })
+  return { promise, resolve, reject }
+}
+
+test('command loading starts immediately, ignores repeat clicks and clears after failure', async () => {
+  const waiting = deferred()
+  const { app, first, calls } = appState(undefined, () => waiting.promise)
+  first.segments = [{ id: 'cue', text: 'Source', translation: 'Cũ', start: 0, end: 1 }]
+  app.showJob(first)
+  await vue.nextTick()
+  app.drafts.value.cue = 'Bản sửa'
+  const pending = app.saveReviewSegments(first.segments)
+  assert.deepEqual(app.operation.value, { action: 'save-translation', target: 'cue', label: 'Đang lưu bản dịch…' })
+  assert.equal(app.busy.value, true)
+  await app.saveReviewSegments(first.segments)
+  assert.equal(calls.length, 1)
+  waiting.reject(new Error('Storage failed'))
+  await pending
+  assert.equal(app.operation.value, null)
+  assert.equal(app.busy.value, false)
+  assert.match(app.reviewError.value, /Storage failed/)
+  assert.equal(app.drafts.value.cue, 'Bản sửa')
+})
+
+test('cancelling the file picker clears its loading without reporting an error', async () => {
+  const waiting = deferred()
+  const { app, calls } = appState(undefined, {}, { pickVideo: () => waiting.promise })
+  app.chooseVideo()
+  assert.equal(app.operation.value.action, 'choose-video')
+  waiting.resolve(null)
+  await settled()
+  assert.equal(app.operation.value, null)
+  assert.equal(app.busy.value, false)
+  assert.equal(app.error.value, '')
+  assert.deepEqual(calls, [])
+})
+
+test('bulk loading reports persisted progress and clears on success even with a single edit', async () => {
+  const waiting = deferred()
+  const { app, first } = appState(undefined, () => waiting.promise)
+  first.segments = [{ id: 'cue', text: 'Source', translation: 'Cũ', start: 0, end: 1 }]
+  app.showJob(first)
+  await vue.nextTick()
+  app.drafts.value.cue = 'Bản sửa'
+  const pending = app.saveReviewSegments(first.segments, true)
+  assert.equal(app.operation.value.action, 'save-translations')
+  assert.equal(app.operation.value.target, first.id)
+  assert.match(app.operation.value.label, /0\/1/)
+  waiting.resolve({ ...first, segments: [{ ...first.segments[0], translation: 'Bản sửa' }] })
+  await pending
+  assert.equal(app.operation.value, null)
+  assert.equal(app.busy.value, false)
+  assert.match(app.reviewNotice.value, /1\/1/)
+})
+
+test('media loading follows the newest request and stale completions do not clear it', async () => {
+  const waits = [deferred(), deferred(), deferred()]
+  let index = 0
+  const { app, first, second } = appState(undefined, {}, { mediaUrl: () => waits[index++].promise })
+  const old = app.previewSegment({ id: 'one', audio_path: 'one.wav' })
+  assert.equal(app.segmentLoadingId.value, 'one')
+  const latest = app.previewSegment({ id: 'two', audio_path: 'two.wav' })
+  waits[0].resolve('media:one'); await old
+  assert.equal(app.segmentLoadingId.value, 'two')
+  waits[1].resolve('media:two'); await latest
+  assert.equal(app.segmentLoadingId.value, '')
+  assert.equal(app.segmentAudio.value.id, 'two')
+  const artifact = app.previewArtifact('output.mp4')
+  assert.equal(app.artifactLoadingPath.value, 'output.mp4')
+  app.showJob(second)
+  assert.equal(app.artifactLoadingPath.value, '')
+  waits[2].resolve('media:old-output'); await artifact
+  assert.equal(app.resultMedia.value, null)
+  assert.equal(app.artifactLoadingPath.value, '')
+  assert.equal(app.currentJob.value.id, second.id)
+})
+
+test('source and artifact loading clear after errors without letting an old source error replace the new request', async () => {
+  const waits = [deferred(), deferred(), deferred()]
+  let index = 0
+  const { app, first } = appState(undefined, {}, { mediaUrl: () => waits[index++].promise })
+  const old = app.loadSourceMedia(first)
+  const latest = app.loadSourceMedia(first)
+  assert.equal(app.sourceMediaLoading.value, true)
+  waits[0].reject(new Error('Old source error')); await old
+  assert.equal(app.sourceMediaLoading.value, true)
+  assert.equal(app.videoError.value, false)
+  waits[1].resolve('media:latest'); await latest
+  assert.equal(app.sourceMediaLoading.value, false)
+  assert.equal(app.sourceUrl.value, 'media:latest')
+  const artifact = app.previewArtifact('missing.mp4')
+  waits[2].reject(new Error('Missing media')); await artifact
+  assert.equal(app.artifactLoadingPath.value, '')
+  assert.equal(app.error.value, 'Missing media')
+  assert.equal(app.busy.value, false, 'Preview loading must not reserve the command lock')
+})
 
 test('large project updates reconcile source drafts without repeated full cue scans', () => {
   const { app, first } = appState()

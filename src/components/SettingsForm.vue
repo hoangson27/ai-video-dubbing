@@ -1,9 +1,11 @@
 <script setup lang="ts">
 import StudioIcon from './StudioIcon.vue'
+import LoadingSpinner from './LoadingSpinner.vue'
+import type { OperationFeedback } from '../loading'
 import type { Settings } from '../workflow'
 
 const settings = defineModel<Settings>({ required: true })
-defineProps<{ busy: boolean; dirty: boolean }>()
+defineProps<{ busy: boolean; dirty: boolean; operation?: OperationFeedback | null }>()
 defineEmits<{ save: []; chooseDirectory: [target: 'projects_dir'] }>()
 const devices = [{ key: 'asr_device', label: 'Nhận dạng (Whisper)' }, { key: 'translation_device', label: 'Dịch thoại (Ollama)' }, { key: 'tts_device', label: 'Tạo giọng (TTS)' }] as const
 </script>
@@ -16,7 +18,7 @@ const devices = [{ key: 'asr_device', label: 'Nhận dạng (Whisper)' }, { key:
         <div class="panel-title"><h2 id="default-settings-heading"><StudioIcon name="gear" /> Thiết lập mặc định</h2></div>
         <div>
           <label for="projects-directory">Thư mục gốc chứa dự án video</label>
-          <div class="input-row"><input id="projects-directory" v-model.trim="settings.projects_dir" placeholder="Videos / AI Video Dubbing" autocomplete="off" spellcheck="false" /><button class="btn" type="button" @click="$emit('chooseDirectory', 'projects_dir')"><StudioIcon name="folder" :size="17" /> Duyệt</button></div>
+          <div class="input-row"><input id="projects-directory" v-model.trim="settings.projects_dir" placeholder="Videos / AI Video Dubbing" autocomplete="off" spellcheck="false" /><button class="btn" type="button" :aria-busy="busy && operation?.action === 'choose-directory' && operation.target === 'projects_dir'" @click="$emit('chooseDirectory', 'projects_dir')"><LoadingSpinner v-if="busy && operation?.action === 'choose-directory' && operation.target === 'projects_dir'" /><StudioIcon v-else name="folder" :size="17" /> {{ busy && operation?.action === 'choose-directory' && operation.target === 'projects_dir' ? 'Đang chọn…' : 'Duyệt' }}</button></div>
           <p class="micro">Áp dụng cho dự án mới. Các dự án đã lưu tiếp tục dùng thư mục của chúng.</p>
           <p class="micro">Video xuất được lưu theo phiên bản trong thư mục <code>07-output</code> của từng dự án.</p>
         </div>
