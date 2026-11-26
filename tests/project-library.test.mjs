@@ -78,7 +78,7 @@ test('library presents duration, advisory review count and exported versions wit
     title: 'Bài nói chuyện', metadata: { duration: 125 },
     segments: [
       { id: 'one', translation_error: 'Cần xem lại', translation_needs_review: true },
-      { id: 'two', translation_stale: true },
+      { id: 'two', translation: 'Bản dịch trước', translation_stale: true },
       { id: 'three', translation: 'Sẵn sàng' },
     ], exports: [{ path: 'out-1.mp4' }, { path: 'out-2.mp4' }],
   }), job('new')] })
@@ -100,6 +100,14 @@ test('project summaries use saved transcription receipts when cue bodies are not
   assert.match(rows[3], /Chưa có lời thoại/)
   assert.match(rows[4], /2 đoạn thoại/)
   assert.doesNotMatch(html, /0 đoạn thoại/)
+})
+
+test('unfinished ASR chunk counts are not presented as finalized dialogue counts', async () => {
+  const html = await render({ jobs: [job('paused-asr', { status: 'paused', stages: {
+    transcribe: { status: 'paused', completed: 2, total: 5, progress_unit: 'chunks' },
+  } })] })
+  assert.match(html, /Nhận dạng 2\/5 khối âm thanh/)
+  assert.doesNotMatch(html, /5 đoạn thoại/)
 })
 
 test('saved running projects show interruption while the active project shows current progress', async () => {

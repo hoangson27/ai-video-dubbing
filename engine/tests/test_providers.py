@@ -23,6 +23,43 @@ def chat(translations):
 
 
 class TranslationTests(unittest.TestCase):
+    def test_translation_sampling_prevents_unpenalized_repetition_and_allows_override(self):
+        for settings, expected in (({}, 1.05), ({'translation_repeat_penalty': 1.1}, 1.1)):
+            with self.subTest(settings=settings):
+                payload = providers.OllamaTranslator(settings)._payload(MODEL['name'], 'auto', SEGMENTS, [], {}, {})
+                self.assertEqual(payload['options']['repeat_penalty'], expected)
+                self.assertEqual(payload['options']['temperature'], 0)
+                self.assertEqual(payload['format']['required'], ['1', '2'])
+
+    def test_invalid_repeat_penalty_is_rejected_before_contacting_model(self):
+        for value in (True, None, '1.1', [], 0, -1, float('nan'), float('inf')):
+            with self.subTest(value=value), patch.object(providers, 'ollama_request') as request:
+                with self.assertRaises(ValueError):
+                    providers.OllamaTranslator({'translation_repeat_penalty': value}).translate(SEGMENTS, {}, lambda *_: None)
+                request.assert_not_called()
+
+    def test_custom_sampling_identity_changes_without_discarding_default_checkpoints(self):
+        with patch.object(providers, 'ollama_models', return_value=[MODEL]):
+            default = providers.translation_identity({})
+            self.assertEqual(providers.translation_identity({'translation_repeat_penalty': 1.05}), default)
+            self.assertNotEqual(providers.translation_identity({'translation_repeat_penalty': 1.1}), default)
+
+    def test_repeat_abort_is_explained_without_retrying_or_exposing_body(self):
+        requests, logs = [], []
+        def request(endpoint, payload=None, **_):
+            if endpoint == '/api/tags':
+                return {'models': [MODEL]}
+            if endpoint == '/api/chat':
+                requests.append(payload)
+                raise providers.OllamaHTTPError(500, b'{"error":"prediction aborted, token repeat limit reached; private content"}')
+            return {}
+        with patch.object(providers, 'ollama_request', side_effect=request):
+            result = providers.OllamaTranslator({}).translate(SEGMENTS, {}, lambda _, message: logs.append(message))
+        self.assertEqual(len(requests), 1)
+        self.assertEqual(result, {'1': '', '2': ''})
+        self.assertTrue(all('lặp token' in issue for issue in result.issues.values()))
+        self.assertFalse(any('private content' in message for message in logs))
+
     def test_resume_reuses_existing_strings_and_requests_only_missing_values(self):
         saved = []
         requested = []
@@ -134,7 +171,7 @@ class TranslationTests(unittest.TestCase):
         self.assertEqual(result, {"1": "", "2": "", "3": "", "4": ""})
         self.assertEqual(saved, [{"1": "", "2": "", "3": "", "4": ""}])
 
-    def test_duplicate_or_nonobject_json_is_a_single_request_technical_failure(self):
+    def test_duplicate_or_nonobject_json_is_flagged_after_one_request(self):
         for content in ('{"1":"Good","1":"Duplicate","2":"Good"}', '["Good", "Other"]'):
             with self.subTest(content=content):
                 saved = []
@@ -151,9 +188,11 @@ class TranslationTests(unittest.TestCase):
                     return {}
 
                 with patch.object(providers, "ollama_request", side_effect=request), patch.object(providers.time, "sleep"):
-                    with self.assertRaises(providers.TranslationContentExhausted):
-                        providers.OllamaTranslator({}).translate(SEGMENTS, {}, lambda *_: None, on_batch=saved.append)
-                self.assertEqual(saved, [])
+                    result = providers.OllamaTranslator({}).translate(SEGMENTS, {}, lambda *_: None, on_batch=saved.append)
+                self.assertEqual(result, {'1': '', '2': 'Good'} if content.startswith('{') else {'1': '', '2': ''})
+                self.assertEqual(len(saved), 1)
+                self.assertEqual(set(result.issues), {'1', '2'})
+                self.assertEqual(saved[0].issues, result.issues)
                 self.assertEqual(len(requests), 1)
 
     def test_extra_ids_are_ignored_while_requested_strings_are_saved(self):
@@ -186,6 +225,53 @@ class TranslationTests(unittest.TestCase):
                 providers.OllamaTranslator({}).translate(SEGMENTS, {}, lambda level, message: logs.append(message))
         self.assertNotIn(SEGMENTS[0]["text"], str(failure.exception))
         self.assertFalse(any(SEGMENTS[0]["text"] in message for message in logs))
+
+    def test_http_failure_exposes_status_and_resume_guidance_without_body_or_retry(self):
+        logs, requests = [], []
+        def request(endpoint, payload=None, **_):
+            if endpoint == '/api/tags':
+                return {'models': [MODEL]}
+            if endpoint == '/api/chat':
+                requests.append(payload)
+                connection = providers.http.client.HTTPConnection('127.0.0.1', 11434)
+                connection.request('POST', '/api/chat')
+                response = connection.getresponse()
+                raise providers.OllamaHTTPError(response.status, response.read())
+            return {}
+        with patch.object(providers, 'ollama_request', side_effect=request), \
+             patch.object(providers.http.client, 'HTTPConnection') as transport:
+            response = transport.return_value.getresponse.return_value
+            response.status = 500
+            response.read.return_value = json.dumps({'error': 'private ' + SEGMENTS[0]['text']}).encode()
+            with self.assertRaisesRegex(RuntimeError, 'HTTP 500') as failure:
+                providers.OllamaTranslator({}).translate(SEGMENTS, {}, lambda level, message: logs.append(message))
+        self.assertEqual(len(requests), 1)
+        self.assertIn('tiếp tục', str(failure.exception).lower())
+        self.assertNotIn(SEGMENTS[0]['text'], str(failure.exception))
+        self.assertFalse(any(SEGMENTS[0]['text'] in line for line in logs))
+
+    def test_http_transport_retains_private_detail_and_status_for_diagnosis(self):
+        with patch.object(providers.http.client, 'HTTPConnection') as connection:
+            response = connection.return_value.getresponse.return_value.__enter__.return_value
+            response.status = 500
+            response.read.return_value = b'{"error":"runner failed with private content"}'
+            with self.assertRaises(providers.OllamaHTTPError) as failure:
+                providers.ollama_request('/api/chat', {})
+        self.assertEqual(failure.exception.status, 500)
+        self.assertIn('runner failed', failure.exception.detail)
+        self.assertNotIn('private content', str(failure.exception))
+
+    def test_http_out_of_memory_stays_classified_without_exposing_body(self):
+        def request(endpoint, payload=None, **_):
+            if endpoint == '/api/tags':
+                return {'models': [MODEL]}
+            if endpoint == '/api/chat':
+                raise providers.OllamaHTTPError(500, b'{"error":"out of memory; private content"}')
+            return {}
+        with patch.object(providers, 'ollama_request', side_effect=request):
+            with self.assertRaisesRegex(RuntimeError, 'không đủ bộ nhớ.*HTTP 500') as failure:
+                providers.OllamaTranslator({}).translate(SEGMENTS, {}, lambda *_: None)
+        self.assertNotIn('private content', str(failure.exception))
 
     def test_identity_includes_local_digest_and_prompt_and_retains_explicit_7b(self):
         model = dict(MODEL, model="qwen2.5:7b", name="qwen2.5:7b", digest="sha256:seven")

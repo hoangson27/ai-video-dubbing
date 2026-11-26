@@ -13,6 +13,7 @@ export interface Settings {
   projects_dir?: string
   asr_device?: Device
   translation_device?: Device
+  translation_repeat_penalty?: number
   tts_device?: Device
 }
 
@@ -28,6 +29,7 @@ export interface StageRecord {
   error?: string | null
   completed?: number
   total?: number
+  progress_unit?: 'chunks' | 'segments'
   duration_ms?: number
   manual?: boolean
 }
@@ -40,6 +42,9 @@ export interface Options {
   speed: number
   style: string
   glossary: string
+  character_names?: string
+  addressing?: string
+  pronunciations?: string
   audio_track?: number
   voice_mode?: 'single' | 'gender'
   male_voice?: string
@@ -57,6 +62,12 @@ export interface Segment {
   translation_stale?: boolean
   translation_needs_review?: boolean
   translation_error?: string | null
+  translation_generation_issue?: string | null
+  duration_warning?: string | null
+  asr_warning?: string | null
+  asr_metadata?: { avg_logprob?: number; no_speech_prob?: number; compression_ratio?: number; language?: string; language_probability?: number }
+  spoken_text?: string
+  spoken_text_version?: string
   voice_gender?: VoiceGender
   voice_gender_confidence?: number
   voice_gender_override?: VoiceGenderOverride
@@ -227,7 +238,7 @@ export function mergeProjectUpdate(current: Job, update: Partial<Job> & Pick<Job
 export function reconcileDrafts(previous: Segment[], incoming: Segment[], drafts: Record<string, string>) {
   const oldText = new Map(previous.map((segment) => [segment.id, segment.translation]))
   return Object.fromEntries(incoming.map((segment) => [
-    segment.id, hasDraftChange(drafts[segment.id], oldText.get(segment.id) ?? segment.translation) ? drafts[segment.id]! : segment.translation ?? '',
+    segment.id, hasDraftChange(drafts[segment.id], oldText.has(segment.id) ? oldText.get(segment.id) : segment.translation) ? drafts[segment.id]! : segment.translation ?? '',
   ]))
 }
 
@@ -250,9 +261,16 @@ export function voiceModeBlock(report: CheckReport | null, options?: Partial<Opt
 export function projectOptionsChanged(draft: Options, saved: Options) {
   const normalize = (value: Options): Record<string, unknown> => ({
     ...value, target_language: value.target_language ?? 'vi', voice_mode: value.voice_mode ?? 'single', male_voice: value.male_voice ?? '', female_voice: value.female_voice ?? '',
+    character_names: value.character_names?.trim() ?? '', addressing: value.addressing?.trim() ?? '', pronunciations: value.pronunciations?.trim() ?? '',
   })
   const left = normalize(draft), right = normalize(saved)
   return [...new Set([...Object.keys(left), ...Object.keys(right)])].some((key) => left[key] !== right[key])
+}
+
+export function segmentNeedsReview(segment: Segment) {
+  const translatedReview = typeof segment.translation === 'string' && (segment.translation_needs_review || segment.translation_stale)
+  return !!(segment.translation_error || translatedReview
+    || segment.asr_warning || segment.duration_warning || segment.warning)
 }
 
 export function processingBlock(report: CheckReport | null, metadata: Metadata | null, voice: string, options?: Partial<Options>) {

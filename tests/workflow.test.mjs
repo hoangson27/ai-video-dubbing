@@ -9,6 +9,29 @@ const source = { duration: 10, audio_tracks: [{ index: 1 }] }
 test('old projects use the Vietnamese target without becoming dirty', () => {
   const old = { source_language: 'auto', voice: 'preset', speed: 1, style: '', glossary: '' }
   assert.equal(workflow.projectOptionsChanged({ ...old, target_language: 'vi' }, old), false)
+  assert.equal(workflow.projectOptionsChanged({ ...old, character_names: '', addressing: '  ', pronunciations: '\n' }, old), false)
+  assert.equal(workflow.projectOptionsChanged({ ...old, character_names: 'John = Giôn' }, old), true)
+  assert.equal(workflow.projectOptionsChanged(old, { ...old, pronunciations: 'John = Giôn' }), true)
+})
+
+test('all review reasons are counted consistently without blocking processing', () => {
+  for (const field of ['translation_error', 'translation_needs_review', 'translation_stale', 'asr_warning', 'duration_warning', 'warning']) {
+    assert.equal(workflow.segmentNeedsReview({ translation: '', [field]: 'review' }), true, field)
+  }
+  assert.equal(workflow.segmentNeedsReview({ spoken_text: 'Giôn', asr_metadata: { language_probability: .2 } }), false)
+})
+
+test('pending translation flags are not counted as results needing review while saved empty outputs remain reviewable', () => {
+  for (const translation of [undefined, null]) {
+    assert.equal(workflow.segmentNeedsReview({ translation, translation_stale: true, translation_needs_review: true }), false)
+    for (const field of ['translation_error', 'asr_warning', 'duration_warning', 'warning']) {
+      assert.equal(workflow.segmentNeedsReview({ translation, [field]: 'Explicit warning' }), true, field)
+    }
+  }
+  for (const translation of ['', 'Bản dịch cũ']) {
+    assert.equal(workflow.segmentNeedsReview({ translation, translation_stale: true }), true)
+    assert.equal(workflow.segmentNeedsReview({ translation, translation_needs_review: true }), true)
+  }
 })
 
 test('does not allow processing until the current settings pass System Check', () => {
@@ -223,6 +246,17 @@ test('live project batches merge artifacts and preserve unsaved drafts by stable
   assert.equal(next.stages.translate.completed, 3)
   assert.deepEqual(workflow.reconcileDrafts(project.segments, next.segments, { a: 'Chào bạn' }), { a: 'Chào bạn', b: 'Tạm biệt' })
   assert.deepEqual(workflow.reconcileDrafts(project.segments, [{ ...project.segments[0], translation: 'Bản mới' }], { a: 'Xin chào' }), { a: 'Bản mới' })
+})
+
+test('first model results replace untouched empty drafts for missing or null saved translations', () => {
+  for (const translation of [undefined, null]) {
+    const previous = [{ id: 'cue', text: 'Original', start: 0, end: 1, translation }]
+    const incoming = [{ ...previous[0], translation: 'Bản dịch mới' }]
+    assert.deepEqual(workflow.reconcileDrafts(previous, incoming, { cue: '' }), { cue: 'Bản dịch mới' })
+    assert.deepEqual(workflow.reconcileDrafts(previous, incoming, { cue: 'Sửa tay' }), { cue: 'Sửa tay' })
+  }
+  const previous = [{ id: 'cue', translation: 'Bản trước' }]
+  assert.deepEqual(workflow.reconcileDrafts(previous, [{ id: 'cue', translation: 'Bản mới' }], { cue: '' }), { cue: '' })
 })
 
 test('source edits validate finite timing against duration and preserve meaningful text', () => {

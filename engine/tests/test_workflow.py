@@ -97,7 +97,7 @@ class JobStateTests(unittest.TestCase):
                         raise RuntimeError("mux fixture failure")
                     destination.write_bytes(b"muxed")
 
-            def transcribe(*_):
+            def transcribe(*_, **__):
                 counters["transcribe"] += 1
                 return [{"id": "1", "start": 0.2, "end": 0.8, "text": "Hello"}]
 

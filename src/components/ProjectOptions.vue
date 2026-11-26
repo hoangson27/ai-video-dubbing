@@ -56,12 +56,23 @@ defineEmits<{ clearVoice: []; previewVoice: [voice: string | undefined]; voiceMo
                 <input v-model.number="options.speed" type="range" min="0.85" max="1.20" step="0.05" @input="$emit('clearVoice')" />
               </label>
               <details class="advanced">
-                <summary>Văn phong và thuật ngữ</summary>
+                <summary>Văn phong, tên và cách đọc</summary>
                 <div class="form-grid mt-3">
                   <label>Văn phong <input v-model.trim="options.style" placeholder="Ví dụ: tự nhiên, ngắn gọn" maxlength="500" /></label>
                   <label>Thuật ngữ
-                    <textarea v-model.trim="options.glossary" rows="3" placeholder="Mỗi dòng một thuật ngữ, ví dụ: rendering = kết xuất" maxlength="5000" />
+                    <textarea v-model.trim="options.glossary" rows="3" placeholder="Mỗi dòng một thuật ngữ, ví dụ: rendering = kết xuất" maxlength="2500" />
                   </label>
+                  <label>Tên nhân vật (tùy chọn)
+                    <textarea v-model.trim="options.character_names" rows="3" placeholder="Ví dụ: John giữ nguyên tên; Anna gọi là An Na" maxlength="4000" />
+                  </label>
+                  <label>Cách xưng hô (tùy chọn)
+                    <textarea v-model.trim="options.addressing" rows="2" placeholder="Ví dụ: hai nhân vật chính xưng anh – em" maxlength="1000" />
+                  </label>
+                  <p class="micro">Áp dụng khi dịch mới. Thay đổi tên hoặc xưng hô sẽ đánh dấu bản dịch tự động cần cập nhật; giữ các đoạn bạn đã sửa tay.</p>
+                  <label>Cách đọc tên và từ riêng (tùy chọn)
+                    <textarea v-model.trim="options.pronunciations" rows="3" placeholder="Mỗi dòng: John = Giôn" maxlength="4000" />
+                  </label>
+                  <p class="micro">Chỉ đổi lời đưa vào tạo giọng, giữ nguyên bản dịch và phụ đề. Đổi cách đọc chỉ cần cập nhật giọng đọc; giữ các tệp WAV đã nhập.</p>
                 </div>
               </details>
               <details class="advanced">

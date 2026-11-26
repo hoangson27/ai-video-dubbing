@@ -475,13 +475,28 @@ test('translation errors show a review count and their reason beside the affecte
   assert.match(html, /Lời gốc hoặc ngữ cảnh đã thay đổi/)
 })
 
+test('pending untranslated cues are excluded from review counts and changed-source explanations', async (t) => {
+  const job = makeJob(3, [])
+  job.segments[0] = { ...job.segments[0], translation: undefined, translation_stale: true, translation_needs_review: true }
+  job.segments[1] = { ...job.segments[1], translation: null, translation_stale: true, translation_needs_review: true }
+  job.segments[2] = { ...job.segments[2], translation: '', translation_stale: true }
+  const editor = editorState(job)
+  t.after(editor.unmount)
+  for (const row of editor.rows().slice(0, 2)) assert.doesNotMatch(editor.text(row), /Lời gốc.*thay đổi|Cần xem lại/)
+  assert.match(editor.text(editor.rows()[2]), /Lời gốc đã thay đổi/)
+  editor.button('Cần kiểm tra (1)').props.onClick()
+  await vue.nextTick()
+  assert.equal(editor.rows().length, 1)
+  assert.equal(editor.rows()[0].props.value, 3)
+})
+
 test('language review warnings retain editable output and allow voice generation and export', async (t) => {
   const job = makeJob(1, [0])
   job.segments[0].translation = 'This output can be reviewed manually.'
   job.segments[0].translation_error = 'Bản dịch có thể chưa phải tiếng Việt.'
   const html = await render(editorProps(job, { exportReady: true }))
   assert.match(html, /Cảnh báo không chặn xử lý/)
-  assert.match(html, /Bạn có thể sửa bản dịch tại đây/)
+  assert.match(html, /Chọn đoạn để xem và chỉnh sửa/)
   assert.match(html, /This output can be reviewed manually\./)
 
   const actions = []
@@ -506,6 +521,31 @@ test('language review warnings retain editable output and allow voice generation
   assert.equal(editor.button('Lưu đoạn').props.disabled, false)
   editor.button('Lưu đoạn').props.onClick()
   assert.deepEqual(actions, [['regenerate', 'cue-0'], ['export'], ['save', 'cue-0']])
+})
+
+test('recognition and duration advisories share the filter and spoken form is inspectable', async (t) => {
+  const job = makeJob(3, [])
+  job.segments[0].asr_warning = 'Nghe lại lời gốc.'
+  job.segments[1].duration_warning = 'Kiểm tra nhịp đọc.'
+  job.segments[0].translation = 'John gặp Anna.'
+  job.segments[0].audio_path = 'take.wav'
+  job.segments[0].spoken_text = 'Giôn gặp An Na.'
+  const editor = editorState(job, { view: 'voice', embedded: true })
+  t.after(editor.unmount)
+  assert.match(editor.text(editor.rows()[0]), /Nội dung đã tạo giọng: Giôn gặp An Na\./)
+  assert.match(editor.text(editor.rows()[0]), /Nghe lại lời gốc\./)
+  assert.match(editor.text(editor.rows()[1]), /Cần xem lại/)
+  editor.button('Cần kiểm tra (2)').props.onClick()
+  await vue.nextTick()
+  assert.equal(editor.rows().length, 2)
+  assert.equal(editor.button('Tạo lại giọng').props.disabled, false)
+  editor.select('cue-1')
+  await vue.nextTick()
+  assert.match(editor.text(editor.rows()[1]), /Kiểm tra nhịp đọc\./)
+  editor.select('cue-0')
+  editor.props.job.segments[0].audio_path = null
+  await vue.nextTick()
+  assert.doesNotMatch(editor.text(editor.rows()[0]), /Nội dung đã tạo giọng/)
 })
 
 test('review filter resets pagination and shows only error segments across the project', async (t) => {
@@ -629,9 +669,9 @@ test('embedded columns show compact review badges and keep full reasons availabl
     assert.equal(editor.nodes().some((node) => node.type === 'input' && node.props?.['aria-label'] === 'Tìm đoạn thoại'), true)
     assert.ok(editor.pagination())
     assert.match(editor.nodes().map(editor.text).join(''), /Lưu các đoạn và tùy chọn đã sửa/)
-    const reviewButton = editor.nodes().find((node) => node.type === 'button' && editor.text(node).trim() === 'Cần kiểm tra (2)')
-    assert.equal(!!reviewButton, view === 'translation')
-    assert.equal(editor.nodes().some((node) => node.type === 'p' && editor.text(node).includes('Cảnh báo không chặn xử lý')), view === 'translation')
+    const reviewButton = editor.nodes().find((node) => node.type === 'button' && editor.text(node).trim() === 'Cần kiểm tra (3)')
+    assert.equal(!!reviewButton, true)
+    assert.equal(editor.nodes().some((node) => node.type === 'p' && editor.text(node).includes('Cảnh báo không chặn xử lý')), true)
     assert.match(editor.text(editor.rows()[0]), /Khoảng nghỉ của đoạn đầu hơi ngắn/)
     assert.match(editor.text(editor.rows()[1]), /Cần xem lại/)
     assert.doesNotMatch(editor.text(editor.rows()[1]), /Lỗi dịch đoạn 2/)

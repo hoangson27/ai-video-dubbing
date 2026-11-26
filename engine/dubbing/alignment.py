@@ -5,6 +5,7 @@ from pathlib import Path
 
 RATE = 48_000
 MAX_FIT_SPEED = 1.30
+MAX_TAIL_GAP = 0.75
 BLOCK = 16_384
 
 
@@ -70,7 +71,8 @@ def align(segments: list[dict], duration: float, destination: Path, retime, chec
                 notes = []
                 if next_start < end:
                     notes.append("Trùng thời gian với đoạn kế tiếp.")
-                capacity = min(end, next_start) - start
+                original_capacity = min(end, next_start) - start
+                capacity = min(total, next_start, end + round(MAX_TAIL_GAP * RATE)) - start
                 if capacity > 0:
                     source = Path(segment["audio_path"])
                     length = frame_count(source)
@@ -84,6 +86,9 @@ def align(segments: list[dict], duration: float, destination: Path, retime, chec
                             if length - capacity > RATE * 0.02:
                                 notes.append("Lời đọc vượt khung và đã được cắt. Hãy rút ngắn bản dịch.")
                             length = capacity
+                    used_gap = max(0, length - max(0, original_capacity))
+                    if used_gap > RATE * 0.02:
+                        notes.append(f'Lời đọc dùng thêm {used_gap / RATE:.3f} giây khoảng nghỉ sau đoạn.')
                     write_silence(output, start - cursor, checkpoint)
                     write_normalized(output, source, length, checkpoint)
                     cursor = start + length

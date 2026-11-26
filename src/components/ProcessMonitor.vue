@@ -30,7 +30,7 @@ const artifact = computed(() => {
 })
 const count = computed(() => {
   if (!props.job) return ''
-  if (record.value?.total) return `${record.value.completed ?? 0} / ${record.value.total} đoạn`
+  if (record.value?.total) return `${record.value.completed ?? 0} / ${record.value.total} ${record.value.progress_unit === 'chunks' ? 'khối âm thanh' : 'đoạn'}`
   if (props.selectedStage === 'translate') return `${props.job.segments.filter((item) => item.translation?.trim()).length} / ${props.job.segments.length} đoạn đã dịch`
   if (props.selectedStage === 'synthesize') return `${props.job.segments.filter((item) => item.audio_path).length} / ${props.job.segments.length} đoạn có giọng`
   return props.job.segments.length ? `${props.job.segments.length} đoạn thoại` : ''

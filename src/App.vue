@@ -16,7 +16,7 @@ import WorkflowColumn from './components/WorkflowColumn.vue'
 import ProcessingTime from './components/ProcessingTime.vue'
 import { columnForStage, columnStatus, stageActionBlock, studioColumns } from './studio'
 import type { StudioColumnId } from './studio'
-import { jobStatusLabels, stages, timestamp } from './workflow'
+import { jobStatusLabels, segmentNeedsReview, stages, timestamp } from './workflow'
 import { presentationChanged, presentationDefaults, presentationPreviewBlock, presentationValidation } from './presentation'
 import type { Presentation } from './presentation'
 import { cancelEngine, engine, mediaUrl, pauseEngine, pickArtifact, pickDirectory, pickVideo } from './native'
@@ -157,7 +157,7 @@ const activeStageLabel = computed(() => stages.find((item) => item.id === stage.
 const selectedCue = computed(() => currentJob.value?.segments.find((item) => item.id === selectedCueId.value) ?? currentJob.value?.segments[0])
 const translatedCount = computed(() => currentJob.value?.segments.filter((item) => typeof item.translation === 'string').length ?? 0)
 const speechCount = computed(() => currentJob.value?.segments.filter((item) => !!item.audio_path).length ?? 0)
-const reviewCount = computed(() => currentJob.value?.segments.filter((item) => !!item.translation_error || !!item.translation_needs_review || !!item.translation_stale).length ?? 0)
+const reviewCount = computed(() => currentJob.value?.segments.filter(segmentNeedsReview).length ?? 0)
 function rerun(id: StageId) { return currentJob.value?.stages?.[id]?.status === 'ready' }
 function runBlock(id: StageId) { return stageActionBlock(currentJob.value, id, ready.value, exportReady.value, busy.value, allDirty.value, rerun(id)) }
 function openDetails(id?: StageId) { if (id) selectStage(id); detailsOpen.value = true }

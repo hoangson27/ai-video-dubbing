@@ -152,7 +152,7 @@ class VietnameseOutputTests(unittest.TestCase):
         self.assertEqual(saved, [result])
         self.assertTrue(any('2270' in message and '2271' in message for message in warnings))
 
-    def test_malformed_json_is_a_single_call_technical_failure(self):
+    def test_malformed_json_is_flagged_after_a_single_call(self):
         requests = []
 
         def request(endpoint, payload=None, **_):
@@ -166,10 +166,11 @@ class VietnameseOutputTests(unittest.TestCase):
             return {}
 
         with patch.object(providers, 'ollama_request', side_effect=request):
-            with self.assertRaises(providers.TranslationContentExhausted) as failure:
-                providers.OllamaTranslator({}).translate(SEGMENTS[:1], {}, lambda *_: None)
+            result = providers.OllamaTranslator({}).translate(SEGMENTS[:1], {}, lambda *_: None)
         self.assertEqual(requests, [['2269']])
-        self.assertEqual(failure.exception.failed_ids, ('2269',))
+        self.assertEqual(result, {'2269': ''})
+        self.assertIn('2269', result.issues)
+        self.assertIn('chưa hoàn tất', result.issues['2269'])
 
 
 class VietnameseSpeechGuardTests(unittest.TestCase):

@@ -2,7 +2,7 @@
 import StudioIcon from './StudioIcon.vue'
 import ProcessingTime from './ProcessingTime.vue'
 import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue'
-import { hasDraftChange, sourceEditBlock, timestamp } from '../workflow'
+import { hasDraftChange, segmentNeedsReview, sourceEditBlock, timestamp } from '../workflow'
 import type { Job, Segment, SourceDraft, VoiceGenderOverride } from '../workflow'
 
 const props = defineProps<{
@@ -45,7 +45,7 @@ const showSource = computed(() => !props.view || props.view === 'source')
 const showTranslation = computed(() => !props.view || props.view === 'translation')
 const showVoice = computed(() => !props.view || props.view === 'voice')
 const segmentNumbers = computed(() => new Map(props.job?.segments.map((segment, index) => [segment.id, index + 1]) ?? []))
-const errorSegments = computed(() => props.job?.segments.filter((segment) => !!(segment.translation_error || segment.translation_needs_review || segment.translation_stale)) ?? [])
+const errorSegments = computed(() => props.job?.segments.filter(segmentNeedsReview) ?? [])
 const filteredSegments = computed(() => {
   const segments = showOnlyErrors.value ? errorSegments.value : props.job?.segments ?? []
   const query = search.value.trim().toLocaleLowerCase('vi')
@@ -188,11 +188,11 @@ function selectSegment(segment: Segment) {
         <p v-if="dirty" class="micro warn-text">Lưu các đoạn và tùy chọn đã sửa trước khi xuất lại.</p>
         <p v-else-if="!embedded" class="micro">Sửa lời gốc, mốc thời gian và bản dịch trước khi tạo giọng.</p>
         <label class="cue-search"><input v-model="search" type="search" aria-label="Tìm đoạn thoại" placeholder="Tìm lời gốc, bản dịch hoặc số đoạn" /></label>
-        <div v-if="!embedded || view === 'translation'" class="cue-actions">
+        <div class="cue-actions">
           <button class="btn small" :class="{ primary: showOnlyErrors }" :aria-pressed="showOnlyErrors" @click="showOnlyErrors = !showOnlyErrors"><StudioIcon name="alert" :size="16" /> Cần kiểm tra ({{ errorSegments.length }})</button>
           <button v-if="showOnlyErrors" class="btn small" @click="showOnlyErrors = false">Xem tất cả</button>
         </div>
-        <p v-if="errorSegments.length && (!embedded || view === 'translation')" class="micro">Cảnh báo không chặn xử lý. Bạn có thể sửa bản dịch tại đây.</p>
+        <p v-if="errorSegments.length" class="micro">Cảnh báo không chặn xử lý. Chọn đoạn để xem và chỉnh sửa.</p>
       </div>
       <button v-if="!embedded" class="btn primary" :disabled="busy || !(exportReady ?? ready) || dirty" @click="$emit('export')">
         <StudioIcon name="download" :size="18" /> {{ job.output ? 'Xuất lại video' : 'Xuất video' }}
@@ -232,6 +232,7 @@ function selectSegment(segment: Segment) {
           <label v-if="showTranslation">Bản dịch tiếng Việt
             <textarea v-model="drafts[segment.id]" :disabled="busy" maxlength="2000" rows="3" />
           </label>
+          <p v-if="showVoice && segment.audio_path && typeof segment.spoken_text === 'string'" class="micro cue-spoken"><strong>Nội dung đã tạo giọng:</strong> {{ segment.spoken_text }}</p>
         <div class="cue-actions">
           <button v-if="showTranslation" class="btn small" :disabled="busy || !hasDraftChange(drafts[segment.id], segment.translation) || !drafts[segment.id]?.trim()" @click="$emit('save', segment)">
             <StudioIcon name="check" :size="15" /> Lưu đoạn
@@ -251,11 +252,13 @@ function selectSegment(segment: Segment) {
           :aria-label="'Âm thanh đoạn ' + segmentNumbers.get(segment.id)" @error="$emit('audioError')" />
         </div>
         <template v-if="!embedded || selectedCueId === segment.id">
+          <p v-if="segment.asr_warning" class="notice warn cue-advisory"><StudioIcon name="alert" :size="17" /> {{ segment.asr_warning }}</p>
+          <p v-if="segment.duration_warning" class="notice warn cue-advisory"><StudioIcon name="alert" :size="17" /> {{ segment.duration_warning }}</p>
           <p v-if="segment.warning" class="notice warn cue-advisory"><StudioIcon name="alert" :size="17" /> {{ segment.warning }}</p>
           <p v-if="segment.translation_error" class="notice warn cue-advisory"><StudioIcon name="alert" :size="17" /> Cần kiểm tra bản dịch: {{ segment.translation_error }}</p>
-          <p v-if="segment.translation_stale || (segment.translation_needs_review && !segment.translation_error)" class="notice warn cue-advisory"><StudioIcon name="alert" :size="17" /> {{ segment.translation_stale ? 'Lời gốc đã thay đổi. Cập nhật bản dịch đoạn này trước khi tạo giọng.' : 'Lời gốc hoặc ngữ cảnh đã thay đổi. Rà soát bản dịch đoạn này.' }}</p>
+          <p v-if="typeof segment.translation === 'string' && (segment.translation_stale || (segment.translation_needs_review && !segment.translation_error))" class="notice warn cue-advisory"><StudioIcon name="alert" :size="17" /> {{ segment.translation_stale ? 'Lời gốc đã thay đổi. Cập nhật bản dịch đoạn này trước khi tạo giọng.' : 'Lời gốc hoặc ngữ cảnh đã thay đổi. Rà soát bản dịch đoạn này.' }}</p>
         </template>
-        <p v-else-if="segment.warning || segment.translation_error || segment.translation_needs_review || segment.translation_stale" class="cue-review-badge"><StudioIcon name="alert" :size="12" /> Cần xem lại</p>
+        <p v-else-if="segmentNeedsReview(segment)" class="cue-review-badge"><StudioIcon name="alert" :size="12" /> Cần xem lại</p>
       </li>
     </ol>
     <nav v-if="pageCount > 1" class="cue-pagination" aria-label="Trang tiếp theo của lời thoại">

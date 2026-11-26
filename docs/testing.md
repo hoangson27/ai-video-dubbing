@@ -1,5 +1,45 @@
 # Kiểm thử AI Video Dubbing
 
+## Tái hiện và xử lý model bị lặp token — 26/11/2026
+
+Đã kiểm tra dự án `86aa4fa32f7a41f4afec37f6a7372e1b` và chạy lại **từ đoạn 1 của bước dịch** trên dữ liệu thử trong `.verification/ollama-86aa4fa3`. Không chạy lại ASR, TTS hoặc xuất video trong lượt này. SHA-256 manifest dự án gốc giữ nguyên `f5a13c43b50ad8f25e517c63a5998fa1ffae1257f193a96efa0e1514bc524a8a`; 424 bản dịch đã lưu vẫn có thể dùng lại.
+
+- Baseline lặp lại đúng lỗi ở yêu cầu thứ 54, nhóm 425–432, sau 424 kết quả. Body HTTP 500 là `prediction aborted, token repeat limit reached`. Thử thêm streaming với cùng cấu hình cho thấy model lặp từ “là” trong giá trị của ID 425, chưa có JSON hoàn chỉnh; không phải lỗi parser của app hoặc tràn context thông thường.
+- Thử `repeat_penalty=1.1` chạy hết nhưng làm tăng lỗi ở mẫu đầu: 424 đoạn có 11 chuỗi trống/39 cờ kiểm tra, so với baseline 4/20. Không dùng mức này làm mặc định.
+- Chọn mức nhẹ `1.05` theo [generation_config chính thức của Qwen2.5-3B-Instruct](https://huggingface.co/Qwen/Qwen2.5-3B-Instruct/blob/main/generation_config.json). Mức này vượt nhóm 425 nhưng model còn trả JSON bị cắt ở nhóm 721–728. Bộ xử lý nay chỉ đọc các trường chuỗi hoàn chỉnh từ đầu object, không sửa nội dung hoặc đoán chuỗi đang dở; ID trùng bị loại là mơ hồ. Những phần thiếu giữ `''` và đánh dấu để sửa tay. Toàn bộ nhóm bị JSON hỏng/chưa hoàn tất có lý do rà soát riêng.
+- Lỗi HTTP 500 đã biết do repeat guard được chuyển thành kết quả có cờ; mất kết nối, hết bộ nhớ, HTTP 400 hoặc HTTP 500 không rõ nguyên nhân vẫn dừng với lỗi kỹ thuật. Không tự thử lại yêu cầu model, không đổi model, batch 8 hoặc tắt guard của Ollama.
+- Lý do rà soát được giữ qua callback, aggregate, checkpoint, tái sử dụng cache và JSON artifact. Một lượt dịch lại khỏe mạnh có thể xóa lý do generation cũ dù chuỗi mới giống chuỗi cũ; sửa tay/nhập bản dịch cũng xóa lý do này, vẫn kiểm tra nội dung như trước. Giá trị sampling tùy chỉnh tham gia identity/invalidation; giá trị mặc định tương đương không làm hết hạn các kết quả đã lưu.
+
+Lượt cuối `fixed-one-pass-full` hoàn tất **2.696 ID bằng đúng 337 yêu cầu**; kiểm tra danh sách ID xác nhận mỗi ID chỉ được gửi một lần. Nhóm 721–728 được gắn cờ lỗi generation, bước dịch tiếp tục tới cuối. Có **81 chuỗi trống**, đều có lời gốc chứa chữ/số, cần người dùng sửa trước TTS. Đây là nghiệm thu luồng dịch và xử lý lỗi, không phải xác nhận bản dịch chính xác hay toàn bộ video đã xuất thành công. Lượt chạy qua đêm không dùng thời gian wall-clock làm benchmark tốc độ.
+
+Thử tiếp tục riêng từ 424 kết quả của dự án gốc: nhóm 425–432 xử lý được trong **một yêu cầu**, không cần dịch lại 424 đoạn. Dữ liệu dự án gốc không thay đổi. Bằng chứng: `baseline/summary.json`, `baseline/failure.json`, `baseline-stream-425/partial-output.txt`, `fixed-one-pass-full/{summary,translations,review-issues}.json` và `fixed-resume-425/summary.json` trong thư mục kiểm thử trên. Các báo cáo chứa dữ liệu thử cục bộ và không đưa lên Git.
+
+Kiểm thử cuối: **317 bài Python không lỗi (4 bỏ qua), 132/132 bài UI và build TypeScript/Vite đạt**. Log `.verification/ollama-recovery-{python,ui,build}-final.log`. Các bài regression bao phủ prefix JSON bị cắt, key lặp, giá trị có escape, giữ cảnh báo qua cache/callback, xóa cảnh báo khi sửa/dịch lại, không gửi lại model, và phân biệt lỗi nội dung với lỗi kỹ thuật.
+
+## Lỗi Ollama HTTP 500 và trạng thái bản nháp — 25/11/2026
+
+Nhật ký thực tế ghi `/api/chat` trả HTTP 500 lúc 14:35:00 sau 424/2696 đoạn đã lưu. Dữ liệu dự án xác nhận 424 chuỗi có thể dùng lại và khóa dịch khớp danh tính đã lưu. Chỉ gọi chẩn đoán riêng nhóm 425–432 một lần trên Ollama local của project (0.40.16): trả HTTP 200 sau 7,656 giây. So sánh manifest trước/sau khớp; không lưu kết quả chẩn đoán vào dự án và không chạy tiếp video. Báo cáo nằm trong `.verification/ollama-425-diagnosis.json`. Không tái hiện được lỗi 500 khi model đã được nạp lại; log cũ không giữ body lỗi HTTP nên chưa xác định được nguyên nhân nội bộ của lần 500 đầu.
+
+- Thông báo dịch trước đây bỏ mất mã HTTP. Adapter nay giữ status có kiểu riêng, hiển thị mã HTTP và hướng dẫn tiếp tục; giữ body riêng khỏi thông báo/log công khai, vẫn nhận biết hết bộ nhớ. Không tự thử lại yêu cầu model.
+- Bản dịch đầu tiên được đẩy về khi bản dịch cũ thiếu/null làm draft rỗng mặc định bị nhận nhầm là sửa tay: gây “Chưa lưu” giả và khóa thao tác. Phân biệt ID đã có bằng `Map.has` thay vì lấy bản dịch mới làm mốc so sánh. Sửa tay thật, kể cả xóa trắng một bản dịch đã có, vẫn được giữ.
+- Các đoạn đang chờ dịch có cờ stale trước đây bị cộng vào “Cần kiểm tra”. Chỉ cộng stale/needs_review khi đã có chuỗi kết quả (kể cả chuỗi rỗng do model trả); cảnh báo dịch cụ thể, ASR, thời lượng và âm thanh vẫn độc lập. Đoạn chưa dịch không còn hiện giải thích sai rằng nguồn vừa thay đổi.
+
+Đạt **49 bài Python liên quan provider/dev-profile/ngữ cảnh dịch**, **132/132 UI tests** và build TypeScript/Vite. Log RED/GREEN: `.verification/ollama-http-{red,green}.log`, `translation-draft-{red,green}.log`, `pending-review-{red,green}.log`; build `.verification/ollama-ui-build.log`. Với cửa sổ đang giữ bản nháp giả trong bộ nhớ, cần khởi động lại app và mở dự án đã lưu để tiếp tục; bản sửa không tự xóa draft đang tồn tại vì có thể là sửa tay thật.
+
+## Nhất quán và tiếp tục pipeline — 25/11/2026
+
+Kết quả: bộ Python **290 bài, không lỗi, 4 bài bỏ qua**, **128/128 UI tests** và build TypeScript/Vite đạt. Sau bổ sung nhãn đơn vị tiến độ ASR, chạy lại nhóm project/ASR và toàn bộ UI/build. Log: `.verification/pipeline-python.log`, `pipeline-progress-unit.log`, `pipeline-ui.log`, `pipeline-build.log`.
+
+- Ngữ cảnh dịch có nhóm mảnh câu chỉ đọc, tên/xưng hô tùy chọn, bản dịch lân cận ở cả hai phía và gợi ý độ dài theo mốc gốc. Kiểm tra một lượt gọi, không lặp vì ngôn ngữ, giữ nguyên chuỗi trả về và ID/thời gian. Đoạn dịch lại không nhận bản dịch cũ của chính nó làm ngữ cảnh.
+- Cách đọc là thay thế literal có ranh giới từ, ưu tiên tên dài và không thay thế nối tiếp. Nội dung TTS thực tế được lưu riêng, chuẩn hóa chữ số Unicode đúng với provider; cache, tạo mới và tạo lại dùng cùng cách tính. Bản dịch/SRT và WAV thủ công được giữ. Tùy chọn trống tương thích dự án cũ; đổi/xóa tên/xưng hô hoặc cách đọc làm hết hạn đúng bước phụ thuộc.
+- Cảnh báo nhận dạng/nhịp đọc và các cờ cũ dùng cùng bộ lọc ở ba cột. Cảnh báo không khóa tạo giọng/xuất video. Sửa nội dung nguồn xóa cảnh báo ASR đang hoạt động; thông số nhận dạng ban đầu vẫn là provenance. Đồng bộ dùng khoảng nghỉ tối đa 0,75 giây trước khi tăng tốc/cắt, không vượt câu kế tiếp/cuối video hoặc đổi mốc gốc.
+- ASR kiểm tra dừng giữa lúc giải mã, lưu các khối hoàn thành, bỏ checkpoint cũ khi nguồn/model đổi, tiếp tục với thời gian tuyệt đối và ID cuối ổn định. Kiểm tra khối im lặng, câu biên có sai lệch timestamp và các câu giống nhau chồng thời gian trong cùng cửa sổ. Chỉ ghép trùng một đối một giữa cửa sổ kế cận; giả thuyết khác nhau được giữ kèm cảnh báo. Tiến độ khối âm thanh phân biệt với số đoạn thoại đã chốt.
+- Journal giọng đọc được xác minh khi đọc và khi mở thư mục dự án: đường dẫn tương đối, cấm thoát thư mục, guard ID/revision/generation, bỏ tail bị ghi dở và sửa tail khi ghi tiếp. Kiểm tra lỗi append, lỗi snapshot, journal cũ bị khóa, gộp định kỳ và đọc không ghi tệp. Bốn lỗi phát hiện trong review đã được tái hiện trước sửa và kiểm tra lại sau sửa (`pipeline-review-red.log`, `pipeline-review-green.log`).
+
+Benchmark lưu dữ liệu giả lập 3.000 đoạn, 100 lần cập nhật: lưu toàn manifest mất **19,274 giây / 109,12 MB payload JSON**; journal kèm hai snapshot mất **1,941 giây / 2,24 MB**. Phần lưu nhanh hơn **9,93×**, giảm **97,94%** payload trong lượt đo này. Replay ở lần 99 (journal chưa gộp) và trạng thái cuối đều khớp. Đây là benchmark riêng persistence, không đo tốc độ inference hoặc I/O vật lý của hệ điều hành. Kết quả ở `.verification/pipeline-persistence-benchmark.json`; fixture tạm đã được dọn.
+
+Lượt này dùng fixture tổng hợp, adapter AI giả lập và các bài media/FFmpeg sẵn có. Không tải model, chạy lại hoặc chuyển đổi dự án người dùng, thay OS/toolchain hay nghiệm thu bộ cài. Chất lượng thực tế của chia khối ASR/ngữ cảnh dịch/cách đọc cần nghe và xem bằng video mẫu trong lần test dev tiếp theo.
+
 ## Đồng bộ theo dõi ba cột — 25/11/2026
 
 Đạt **125/125 UI tests** và build TypeScript/Vite. Log: `.verification/sync-follow-ui.log`, `.verification/sync-follow-build.log`.

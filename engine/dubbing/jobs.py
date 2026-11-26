@@ -15,6 +15,8 @@ from .presentation import normalize_presentation
 
 STAGES = ("probe", "extract", "transcribe", "translate", "synthesize", "align", "mux")
 FOLDERS = ("01-source", "02-audio", "03-transcript", "04-translation", "05-voice", "06-aligned", "07-output", "logs")
+VOICE_FIELDS = frozenset(('audio_path', 'audio_key', 'audio_manual', 'voice_used', 'spoken_text', 'spoken_text_version',
+                          'warning', 'voice_gender', 'voice_gender_confidence', 'voice_gender_key', 'voice_gender_override'))
 
 
 def read_json(path):
@@ -116,6 +118,7 @@ class Jobs:
         self.projects_dir = Path(projects_dir) if projects_dir else self.data_dir / "projects"
         self.index_path = self.data_dir / "project-index.json"
         self.allowed_root = Path(allowed_root).resolve() if allowed_root is not None else None
+        self._voice_writes = {}
 
     def require_local_directory(self, path):
         if self.allowed_root is not None and (not path.is_absolute() or not path.resolve().is_relative_to(self.allowed_root)):
@@ -261,7 +264,95 @@ class Jobs:
         job["updated"] = time.time()
         directory = self.directory(job["id"])
         project = self.is_project(job)
-        write_json(directory / ("project.json" if project else "job.json"), self._paths(job, directory, True) if project else job)
+        generation = uuid.uuid4().hex
+        snapshot = dict(job, _segment_snapshot=generation)
+        write_json(directory / ("project.json" if project else "job.json"), self._paths(snapshot, directory, True) if project else snapshot)
+        # Publish the generation only after a successful atomic replacement.
+        job['_segment_snapshot'] = generation
+        self._voice_writes[job['id']] = 0
+        journal = directory / '05-voice' / 'segment-progress.jsonl'
+        safe_tree(journal)
+        try:
+            journal.unlink(missing_ok=True)
+        except OSError:
+            pass  # An old locked journal cannot replay over the new generation.
+
+    def save_segment_progress(self, job, segment):
+        """Durably append one cue; full snapshots are amortized over 50 cues."""
+        if not job.get('_segment_snapshot'):
+            self.save(job)
+        directory = self.directory(job['id'])
+        fields = {key: segment[key] for key in VOICE_FIELDS if key in segment}
+        stored = self._paths({'segments': [dict(fields, id=segment['id'])]}, directory, True)['segments'][0]
+        stored.pop('id')
+        record = {'version': 1, 'job_id': job['id'], 'revision': job.get('revision', 0),
+                  'snapshot': job['_segment_snapshot'], 'segment_id': segment['id'], 'fields': stored,
+                  'progress': {key: job.get('stages', {}).get('synthesize', {}).get(key, 0)
+                               for key in ('completed', 'total')}}
+        encoded = (json.dumps(record, ensure_ascii=False, allow_nan=False) + '\n').encode('utf-8')
+        if len(encoded) > 128 * 1024:
+            raise ValueError('Checkpoint giọng đọc vượt giới hạn.')
+        path = directory / '05-voice' / 'segment-progress.jsonl'
+        safe_tree(path)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with path.open('a+b') as stream:
+            # A killed append may leave an incomplete UTF-8/JSON tail. Repair it
+            # only here under the mutation lock, never while loading/listing.
+            stream.seek(0, os.SEEK_END)
+            size = stream.tell()
+            if size:
+                stream.seek(max(0, size - 128 * 1024))
+                tail = stream.read()
+                if not tail.endswith(b'\n'):
+                    last = tail.rfind(b'\n')
+                    if last < 0 and size > len(tail):
+                        raise ValueError('Nhật ký giọng đọc bị hỏng.')
+                    stream.truncate(size - len(tail) + last + 1)
+            stream.seek(0, os.SEEK_END)
+            stream.write(encoded)
+            stream.flush()
+            os.fsync(stream.fileno())
+        count = self._voice_writes.get(job['id'], 0) + 1
+        self._voice_writes[job['id']] = count
+        if count >= 50:
+            self.save(job)
+
+    def _replay_voice(self, job, directory):
+        path = directory / '05-voice' / 'segment-progress.jsonl'
+        safe_tree(path)
+        if not path.is_file():
+            return job
+        by_id = {item['id']: item for item in job.get('segments', [])}
+        with path.open('rb') as stream:
+            while raw := stream.readline(128 * 1024 + 1):
+                if len(raw) > 128 * 1024:
+                    raise ValueError('Nhật ký giọng đọc vượt giới hạn.')
+                if not raw.endswith(b'\n'):
+                    break
+                try:
+                    record = json.loads(raw)
+                except (ValueError, UnicodeError) as error:
+                    raise ValueError('Nhật ký giọng đọc bị hỏng.') from error
+                if not isinstance(record, dict) or record.get('version') != 1 or record.get('job_id') != job['id']:
+                    raise ValueError('Nhật ký giọng đọc không khớp dự án.')
+                if (record.get('snapshot') != job.get('_segment_snapshot')
+                        or record.get('revision') != job.get('revision', 0)):
+                    continue
+                fields, progress = record.get('fields'), record.get('progress')
+                identity = record.get('segment_id')
+                if (not isinstance(identity, str) or identity not in by_id or not isinstance(fields, dict)
+                        or not fields.keys() <= VOICE_FIELDS or not isinstance(progress, dict)
+                        or progress.keys() != {'completed', 'total'}
+                        or any(type(value) is not int or not 0 <= value <= 100_000 for value in progress.values())):
+                    raise ValueError('Nội dung nhật ký giọng đọc không hợp lệ.')
+                # Validate internal paths before applying even one journal field.
+                self._paths({'segments': [fields]}, directory, False)
+                item = by_id[identity]
+                for key in VOICE_FIELDS:
+                    item.pop(key, None)
+                item.update(fields)
+                job.setdefault('stages', {}).setdefault('synthesize', {}).update(progress)
+        return job
 
     def load(self, job_id):
         directory = self.directory(job_id)
@@ -271,7 +362,10 @@ class Jobs:
         job = read_json(path)
         if job.get("id") != job_id:
             raise ValueError("Manifest không khớp mã dự án.")
-        return self._paths(job, directory, False) if self.is_project(job) else job
+        if self.is_project(job):
+            self._replay_voice(job, directory)
+            return self._paths(job, directory, False)
+        return job
 
     def recover(self, job):
         """Called only under the engine mutation lock, never during reads."""
@@ -292,7 +386,7 @@ class Jobs:
             [item.get("path") for item in job.get("exports", [])]) if value}
         patterns = {
             "02-audio": r"source-[0-9a-f]{12}\.part\.wav",
-            "03-transcript": r"(?:transcript(?:-edit)?|import)-[0-9a-f]{12}\.(?:json\.part\.json|part\.srt)",
+            "03-transcript": r"(?:(?:transcript(?:-edit)?|import)-[0-9a-f]{12}\.(?:json\.part\.json|part\.srt)|\.asr-[a-z0-9_]{8}\.part\.wav)",
             "04-translation": r"translation-[0-9a-f]{12}\.(?:json\.part\.json|part\.srt)",
             "05-voice": r"take-[0-9a-f]{32}\.(?:raw\.part|part)\.wav",
             "06-aligned": r"(?:dubbed-[0-9a-f]{12}\.(?:part\.wav|fit\.wav|json\.part\.json)|\.presentation-preview-[0-9a-f]{32}\.(?:ass|part\.mp4))",
@@ -335,6 +429,7 @@ class Jobs:
         public.setdefault('options', {}).setdefault('target_language', 'vi')
         public.pop("cancel_path", None)
         public.pop("pending_output", None)
+        public.pop('_segment_snapshot', None)
         public["directory"] = str(self.directory(job["id"]).resolve())
         public.setdefault("title", Path(job["source"]).stem)
         public.setdefault("mode", "auto")
@@ -383,6 +478,7 @@ class Jobs:
         self.validate_id(job.get("id"))
         if marker != {"version": 1, "id": job["id"]} or job.get("schema_version") != 1:
             raise ValueError("Không xác minh được manifest và chủ sở hữu dự án.")
+        self._replay_voice(job, directory)
         job = self._paths(job, directory, False)
         job['presentation'] = normalize_presentation(job.get('presentation'))
         # Validate structure before registering a folder supplied from the picker.

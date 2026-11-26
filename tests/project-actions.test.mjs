@@ -119,6 +119,24 @@ test('opening verbatim model output containing surrounding whitespace does not i
   assert.equal(app.allDirty.value, false)
 })
 
+test('live translation checkpoints hydrate previously untranslated drafts without inventing unsaved changes', () => {
+  for (const translation of [undefined, null]) {
+    const { app, first } = appState()
+    first.segments = [{ id: 'pending', text: 'Source', start: 0, end: 1, translation }]
+    app.showJob(first)
+    assert.equal(app.drafts.value.pending, '')
+    app.activity.value = 'run'
+    app.onEngineEvent({ type: 'project', data: {
+      ...first, status: 'running', stage: 'translate',
+      segments: [{ ...first.segments[0], translation: '  Kết quả model mới\n' }],
+    } })
+    assert.equal(app.drafts.value.pending, '  Kết quả model mới\n')
+    assert.equal(app.editorDirty.value, false)
+    assert.equal(app.sourceDirty.value, false)
+    assert.equal(app.allDirty.value, false)
+  }
+})
+
 test('media requested for a previous project cannot replace the current project preview', async () => {
   const { app, first, second } = appState()
   app.showJob(first)

@@ -16,6 +16,8 @@ from .timing import RunTimer
 from .voice_options import normalized_voice_options
 from .presentation import normalize_presentation
 from .presentation_jobs import prepare_presentation_preview
+from .consistency import normalize_consistency_options
+from .spoken import validate_pronunciations
 
 
 class Cancelled(RuntimeError):
@@ -51,6 +53,8 @@ def job_options(options):
     result = {"source_language": language, 'target_language': target, **normalized_voice_options(options),
               "speed": validated_speed(options.get("speed", 1)), "style": str(options.get("style", "")).strip()[:500],
               "glossary": str(options.get("glossary", "")).strip()[:2500]}
+    result.update(normalize_consistency_options(options))
+    validate_pronunciations(result.get('pronunciations', ''))
     track = options.get("audio_track")
     if track is not None:
         if not isinstance(track, int) or isinstance(track, bool) or track < 0:

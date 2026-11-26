@@ -61,7 +61,7 @@ class ProjectTests(unittest.TestCase):
         self.engine.media = Tools()
         self.addCleanup(patch.stopall)
         patch.multiple("dubbing.providers", OllamaTranslator=Translator, VieNeuSpeech=Speech,
-                       transcribe=lambda *_: [
+                       transcribe=lambda *_, **__: [
                            {"id": str(i), "text": "Line " + str(i), "start": i * .5, "end": i * .5 + .4}
                            for i in range(2)], translation_identity=lambda _: {"model": "fixture"},
                        create=True).start()
