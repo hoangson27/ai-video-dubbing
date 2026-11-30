@@ -209,7 +209,13 @@ MVP giữ luồng hình chính, dùng track audio người dùng chọn (hoặc 
 
 Luồng chuẩn là `setup.cmd` rồi `dev.cmd` như phần đầu README. Bootstrap trong `scripts/toolchain/` dựng Rust/MSVC/SDK từ metadata nguồn chính thức có phiên bản/hash cố định vào `.verification/toolchain`. Launcher dùng Node 22.22.3 tại `.dev/tools/node` và nạp môi trường từ `scripts/toolchain/env.ps1`. Native debug ghim hồ sơ `.dev` ở backend.
 
-Tauri tự quản lý frontend khi chạy dev. Chỉ chạy Vite riêng khi sửa phần web và không cần các thao tác native. Build bộ cài và nghiệm thu trên máy khác được hoãn đến sau giai đoạn test dev; script `scripts/build-windows.ps1` hiện có nhưng chưa được nghiệm thu cho cấu hình mới.
+Tauri tự quản lý frontend khi chạy dev. Chỉ chạy Vite riêng khi sửa phần web và không cần các thao tác native. Để tạo bộ cài Windows x64, chạy lệnh sau trong terminal PowerShell tại thư mục project.
+
+```powershell
+.\build.cmd
+```
+
+Lệnh dùng bộ công cụ và package đã chuẩn bị bởi `setup.cmd`. Máy build mới có thể dùng `setup.cmd -SkipAi` để chuẩn bị phần này. Khi cần, Tauri tải NSIS và bộ cài WebView2 offline. Kết quả nằm ở `release/AI-Video-Dubbing-Setup.exe`.
 
 Lượt nâng cấp dự án theo thư mục ngày 11/11/2026 đã build được native debug và chạy 14 bài Rust đạt. UI được kiểm tra bằng bridge giả lập; lượt mở cửa sổ Tauri thật với báo cáo hệ thống thuộc lần nghiệm thu trước đó. Các lượt build cũ từng bị Windows Application Control chặn với `os error 4551`; bước build debug hiện đã chạy được. Chưa xác minh bộ cài NSIS trên máy Windows khác. `src-tauri/Cargo.lock` cố định các phiên bản Rust dependency. Xem [kết quả kiểm thử và giới hạn](docs/testing.md).
 

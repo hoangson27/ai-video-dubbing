@@ -76,8 +76,23 @@ function Find-InventoryExecutable {
 
 function Get-CommandFile {
     param([string]$Name)
-    $command = Get-Command $Name -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
-    if ($command) { [string]$command.Source } else { '' }
+    try {
+        $command = Get-Command $Name -CommandType Application -ErrorAction Stop | Select-Object -First 1
+        if ($command) { return [string]$command.Source }
+    } catch { Write-Verbose "Could not discover $Name on PATH: $($_.Exception.Message)" }
+    ''
+}
+
+function Get-InventoryRegistryChildren {
+    param([string]$Path)
+    try { Get-ChildItem -LiteralPath $Path -ErrorAction Stop }
+    catch { Write-Verbose "Could not enumerate registry path $Path : $($_.Exception.Message)" }
+}
+
+function Get-InventoryRegistryItem {
+    param([string]$Path)
+    try { Get-Item -LiteralPath $Path -ErrorAction Stop }
+    catch { Write-Verbose "Could not read registry path $Path : $($_.Exception.Message)" }
 }
 
 function Get-PythonCandidates {
@@ -95,8 +110,8 @@ function Get-PythonCandidates {
         (Get-CommandFile 'python.exe')
     )) { if ($candidate) { $candidates.Add($candidate) } }
     foreach ($registry in @('HKCU:\Software\Python\PythonCore', 'HKLM:\Software\Python\PythonCore', 'HKLM:\Software\WOW6432Node\Python\PythonCore')) {
-        foreach ($version in @(Get-ChildItem -LiteralPath $registry -ErrorAction SilentlyContinue)) {
-            $install = Get-Item -LiteralPath ($version.PSPath + '\InstallPath') -ErrorAction SilentlyContinue
+        foreach ($version in @(Get-InventoryRegistryChildren $registry)) {
+            $install = Get-InventoryRegistryItem ($version.PSPath + '\InstallPath')
             if ($install) {
                 try {
                     $executable = $install.GetValue('ExecutablePath')
@@ -169,9 +184,10 @@ function Get-InventoryHardware {
         $gpuStatus = if ($gpus.Count) { 'installed' } else { 'missing' }
     } catch {
         # Device registry is available even when WMI permissions are restricted.
-        foreach ($adapter in @(Get-ChildItem -LiteralPath 'HKLM:\SYSTEM\CurrentControlSet\Control\Video' -ErrorAction SilentlyContinue)) {
-            foreach ($subkey in @(Get-ChildItem -LiteralPath $adapter.PSPath -ErrorAction SilentlyContinue | Where-Object { $_.PSChildName -match '^\d{4}$' })) {
-                $properties = Get-ItemProperty -LiteralPath $subkey.PSPath -ErrorAction SilentlyContinue
+        foreach ($adapter in @(Get-InventoryRegistryChildren 'HKLM:\SYSTEM\CurrentControlSet\Control\Video')) {
+            foreach ($subkey in @(Get-InventoryRegistryChildren $adapter.PSPath | Where-Object { $_.PSChildName -match '^\d{4}$' })) {
+                try { $properties = Get-ItemProperty -LiteralPath $subkey.PSPath -ErrorAction Stop }
+                catch { Write-Verbose "Could not read GPU registry properties: $($_.Exception.Message)"; continue }
                 $name = $properties.DriverDesc
                 if (-not $name) { $name = $properties.'HardwareInformation.AdapterString' }
                 if ($name -is [byte[]]) { $name = [Text.Encoding]::Unicode.GetString($name).Trim([char]0) }

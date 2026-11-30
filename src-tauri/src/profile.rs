@@ -11,6 +11,18 @@ pub fn dev_root() -> Option<PathBuf> {
     }
 }
 
+pub fn configure_window_identity(config: &mut tauri::Config) {
+    if dev_root().is_none() {
+        return;
+    }
+    // The single-instance plugin keys its windows and mutex by this identifier.
+    config.identifier.push_str(".dev");
+    if let Some(window) = config.app.windows.iter_mut().find(|window| window.label == "main") {
+        window.create = false;
+        window.title.push_str(" (Dev)");
+    }
+}
+
 pub fn data_dir(app: &AppHandle) -> Result<PathBuf, String> {
     dev_root().map(Ok).unwrap_or_else(|| app.path().app_local_data_dir().map_err(|error| error.to_string()))
 }

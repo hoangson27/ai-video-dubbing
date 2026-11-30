@@ -276,7 +276,7 @@ function Get-ExistingPython {
     $candidates = @([string]$Settings.python_path, (Join-Path $DataDir 'venv\Scripts\python.exe'), (Join-Path $DataDir 'runtime\python311-nuget\python.exe'), (Join-Path $DataDir 'runtime\python311\python.exe'))
     foreach ($base in @('HKCU:\Software\Python\PythonCore', 'HKLM:\Software\Python\PythonCore')) {
         foreach ($version in @('3.11', '3.11-64')) {
-            $key = Get-Item -LiteralPath "$base\$version\InstallPath" -ErrorAction SilentlyContinue
+            $key = Get-InventoryRegistryItem "$base\$version\InstallPath"
             if ($key) {
                 $registered = [string]$key.GetValue('ExecutablePath')
                 $directory = [string]$key.GetValue('')
@@ -285,11 +285,11 @@ function Get-ExistingPython {
             }
         }
     }
-    $onPath = Get-Command python.exe -ErrorAction SilentlyContinue
-    if ($onPath) { $candidates += $onPath.Source }
-    $launcher = Get-Command py.exe -ErrorAction SilentlyContinue
+    $onPath = Get-CommandFile 'python.exe'
+    if ($onPath) { $candidates += $onPath }
+    $launcher = Get-CommandFile 'py.exe'
     if ($launcher) {
-        $listed = Invoke-InventoryProcess $launcher.Source @('-3.11', '-E', '-s', '-c', 'import sys;print(sys.executable)') -TimeoutMs 10000
+        $listed = Invoke-InventoryProcess $launcher @('-3.11', '-E', '-s', '-c', 'import sys;print(sys.executable)') -TimeoutMs 10000
         if ($listed.exit_code -eq 0) { $candidates += ($listed.stdout.Trim() -split '\r?\n' | Select-Object -Last 1) }
     }
     Get-CompatiblePython $candidates

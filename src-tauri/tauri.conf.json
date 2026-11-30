@@ -36,6 +36,7 @@
   },
   "bundle": {
     "active": true,
+    "useLocalToolsDir": true,
     "targets": ["nsis"],
     "resources": {
       "../engine/dubbing/*.py": "engine/dubbing/",
