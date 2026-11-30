@@ -76,22 +76,34 @@ h1 { font-size: 23px; line-height: 1.3; font-weight: 660; letter-spacing: -.5px;
 .mode-controls label { display: flex; align-items: center; gap: 7px; color: var(--muted); font-size: 12px; }
 .mode-controls select { width: auto; min-height: 29px; margin: 0; padding: 4px 25px 4px 8px; font-size: 12px; }
 .run-reason { margin-left: auto; font-size: 11px; }
-.column-navigation { display: flex; align-items: center; gap: 4px; padding: 8px 0; flex: none; overflow-x: auto; scrollbar-width: thin; }
-.column-navigation button { display: flex; align-items: center; gap: 7px; white-space: nowrap; padding: 6px 10px; color: var(--muted); font-size: 12px; font-weight: 600; border: 1px solid transparent; border-radius: 5px; }
+.column-navigation { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 5px; padding: 6px 0 10px; flex: none; }
+.column-navigation button { display: flex; align-items: center; justify-content: center; gap: 8px; min-height: 42px; padding: 6px; color: var(--muted); font-size: 13px; font-weight: 650; border: 1px solid var(--line); border-radius: 7px; }
 .column-navigation button:hover { background: #e3eaf0; }
-.column-navigation [aria-current=step] { color: var(--accent); background: var(--panel); border-color: #b7cbd6; }
+.column-navigation [aria-current=step] { color: var(--accent); background: var(--panel); border-color: var(--accent); box-shadow: inset 0 -2px var(--accent); }
 .column-nav-number { font-size: 11px; opacity: .8; }
 .nav-done { display: flex; color: var(--mint); }
 .review-badge { font-size: 10px; border-radius: 4px; background: #f4e6c7; color: var(--amber); padding: 0 5px; }
-.scroll-instruction { display: flex; align-items: center; gap: 5px; margin-left: auto; color: var(--muted); font-size: 11px; white-space: nowrap; padding-left: 16px; }
-.workflow-board { display: flex; flex-flow: row nowrap; align-items: stretch; gap: 10px; min-height: 210px; flex: 1; overflow-x: auto; overflow-y: hidden; padding: 0 0 12px; scroll-padding-inline: 0; scrollbar-color: #9dafbd #dce4eb; scrollbar-width: auto; }
-.studio-app .workflow-board > .workflow-column { flex: 1 0 335px; max-width: none; min-width: 335px; }
-.workflow-board > .workflow-column[data-column=video] { flex-basis: 350px; }
-.workflow-board > .workflow-column[data-column=result] { flex-basis: 360px; }
-.column-actions { display: flex; flex-direction: column; gap: 7px; }
-.column-actions .btn { width: 100%; }
+.workspace-progress { display: flex; align-items: center; gap: 12px; flex: none; padding: 8px 12px; margin-bottom: 10px; border: 1px solid #bad6e2; border-radius: 7px; background: #edf6fa; }
+.workspace-progress > div { flex: 1; min-width: 0; }
+.workspace-progress p { display: flex; align-items: baseline; justify-content: space-between; gap: 6px; font-size: 12px; }
+.workspace-progress progress { display: block; width: 100%; height: 6px; margin: 5px 0; accent-color: var(--accent); }
+.workflow-board { display: flex; min-width: 0; min-height: 210px; flex: 1; }
+.workflow-board > .workflow-column { flex: 1; }
+.column-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 7px 12px; }
+.column-actions > .micro { margin-right: auto; }
+.column-actions > div:first-child { margin-right: auto; }
 .column-actions:empty { display: none; }
 .action-reason { font-size: 11px; line-height: 1.4; }
+.video-workspace, .result-workspace { display: grid; gap: 22px; align-items: start; }
+.video-workspace > *, .result-workspace > * { min-width: 0; }
+.video-options h3 { margin-bottom: 12px; font-size: 14px; }
+.result-notes { display: grid; align-content: start; justify-items: start; gap: 12px; }
+.result-notes > .column-details { width: 100%; margin-top: 0; }
+@media (min-width: 850px) {
+  .video-workspace.with-options { grid-template-columns: minmax(0, 3fr) minmax(290px, 2fr); }
+  .result-workspace { grid-template-columns: minmax(0, 2fr) minmax(235px, 1fr); }
+  .video-options, .result-notes { padding-left: 20px; border-left: 1px solid var(--line); }
+}
 .column-section { margin-top: 18px; padding-top: 16px; border-top: 1px solid var(--line); }
 .column-section > h3 { font-size: 13px; font-weight: 650; margin-bottom: 12px; }
 .column-section .form-grid { gap: 12px; }
@@ -100,14 +112,13 @@ h1 { font-size: 23px; line-height: 1.3; font-weight: 660; letter-spacing: -.5px;
 .column-details summary { color: var(--muted); font-size: 12px; font-weight: 600; }
 .column-details .checkbox-field, .column-details > .btn { margin-top: 12px; }
 .column-details .micro { display: block; }
-.column-count { display: flex; align-items: baseline; gap: 6px; margin-bottom: 12px; color: var(--muted); font-size: 12px; }
-.column-count strong { font-size: 21px; line-height: 1; color: var(--text); font-weight: 650; }
+.column-count { display: flex; align-items: baseline; gap: 5px; color: var(--muted); font-size: 12px; }
+.column-count strong { color: var(--text); font-weight: 650; }
 .column-empty { display: grid; justify-items: center; gap: 12px; padding: 28px 8px; color: var(--muted); text-align: center; }
 .column-empty h3 { color: var(--text); font-size: 15px; }
 .column-empty p { font-size: 12px; line-height: 1.7; }
 .board-footer { display: flex; justify-content: space-between; align-items: center; gap: 12px; min-height: 31px; padding-bottom: 4px; flex: none; color: var(--muted); font-size: 11px; }
 .board-footer > span { display: flex; align-items: center; gap: 5px; white-space: nowrap; }
-.board-footer > button { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 70%; text-align: right; font-size: 11px; }
 .page-workspace { flex: 1; min-height: 0; overflow-y: auto; padding: 28px clamp(20px, 4vw, 64px) 40px; }
 .settings-workspace { display: flex; flex-direction: column; overflow: hidden; padding-bottom: 18px; }
 .page-heading { display: flex; justify-content: space-between; gap: 20px; align-items: flex-start; margin: 0 0 24px; }
@@ -245,8 +256,11 @@ progress::-webkit-progress-value { background: var(--accent); }
   .project-toolbar { gap: 12px; }
   .project-toolbar-actions { gap: 5px; }
   .project-toolbar-actions .btn { font-size: 12px; padding-inline: 9px; }
-  .scroll-instruction { display: none; }
   .run-reason { margin-left: 0; }
+}
+@media (max-width: 680px) {
+  .column-navigation button { gap: 3px; font-size: 12px; }
+  .column-nav-number { display: none; }
 }
 @media (max-height: 650px) {
   .app-bar { min-height: 52px; padding-block: 6px; }
