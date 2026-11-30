@@ -381,16 +381,22 @@ def _ollama_model_name(settings: dict) -> str:
     return name if ":" in name else f"{name}:latest"
 
 
-def local_ollama_model(settings: dict, models: list[dict]) -> str:
-    name = _ollama_model_name(settings)
+def _find_local_ollama_weights(name: str, models: list[dict]) -> dict:
     for model in models:
-        if name != (model.get("model") or model.get("name")):
+        listed = model.get("model") or model.get("name")
+        if name != listed and (not isinstance(listed, str) or name != f"{listed}:latest"):
             continue
         size = model.get("size")
         if model.get("remote_model") or model.get("remote_host") or not isinstance(size, int) or size <= 0:
             raise OllamaModelIncompatible("Model Ollama này không có trọng số local.")
-        return name
+        return model
     raise FileNotFoundError(f"Thiếu {name}. Chạy ollama pull {name}.")
+
+
+def local_ollama_model(settings: dict, models: list[dict]) -> str:
+    name = _ollama_model_name(settings)
+    _find_local_ollama_weights(name, models)
+    return name
 
 
 def translation_repeat_penalty(settings: dict) -> float:
@@ -414,11 +420,9 @@ def translation_identity(settings: dict, *, resolve_model: bool = True) -> dict:
     if not resolve_model:
         return identity
     try:
-        models = ollama_models(settings)
-        identity["model"] = local_ollama_model(settings, models)
+        model = _find_local_ollama_weights(identity["model"], ollama_models(settings))
     except (OllamaUnavailable, FileNotFoundError):
         return identity
-    model = next(item for item in models if identity["model"] == (item.get("model") or item.get("name")))
     identity["digest"] = model.get("digest")
     identity["details"] = model.get("details") or {}
     return identity

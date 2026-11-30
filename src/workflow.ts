@@ -144,8 +144,14 @@ export interface CheckReport {
     cuda_devices?: number | null
   }
   voices: { id: string; label: string; gender?: VoiceGender }[]
+  model_choices?: ModelChoices
   settings_patch?: Partial<Pick<Settings, 'python_path' | 'ffmpeg_path' | 'ffprobe_path'>>
   setup_log?: SetupLog
+}
+
+export interface ModelChoices {
+  whisper: string[] | null
+  ollama: string[] | null
 }
 
 export interface SetupLog {

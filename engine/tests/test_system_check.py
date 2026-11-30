@@ -2,12 +2,19 @@ import tempfile
 import unittest
 from contextlib import ExitStack
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import patch
 
 from dubbing import providers, system_check
 
 
 class SystemCheckTests(unittest.TestCase):
+    def test_whisper_catalog_uses_names_exposed_by_the_installed_library(self):
+        runtime = SimpleNamespace(available_models=lambda: ['base.en', 'distil-large-v3.5'])
+        with patch.dict('sys.modules', {'faster_whisper': runtime}):
+            report = self._device_check({'whisper_model': 'base.en'}, full_report=True)
+        self.assertEqual(report['model_choices']['whisper'], ['base.en', 'distil-large-v3.5'])
+
     def test_missing_local_gpu_runtime_is_an_optional_setup_target_in_auto(self):
         with tempfile.TemporaryDirectory() as temp, patch.object(system_check, 'whisper_cuda', return_value=(1, 'Thiếu runtime GPU')), \
              patch.object(system_check, 'whisper_gpu_runtime_status', return_value={'ready': False, 'status': 'missing', 'detail': 'Chạy Setup', 'path': ''}, create=True), \
@@ -34,7 +41,7 @@ class SystemCheckTests(unittest.TestCase):
                 (system_check, "_command", "ffmpeg version fixture"),
                 (system_check, "resolve_tool", "fixture"),
                 (system_check, "whisper_cuda", (0, "CUDA unavailable")),
-                (providers, "whisper_weights", data),
+                (providers, "whisper_weights", data / settings.get("whisper_model", 'large-v3-turbo')),
                 (providers, "tts_gpu_weights", data),
                 (providers, "tts_cpu_weights", None),
                 (providers, "tts_cuda", "TTS CUDA unavailable"),

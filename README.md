@@ -63,7 +63,7 @@ Nếu muốn mở giao diện trước khi tải model:
 .\dev.cmd
 ```
 
-Vào **Thiết lập → Thiết lập tự động** để cài thư viện AI/model còn thiếu. Trong **Cài đặt**, có thể chọn Qwen 3B hoặc 7B trước khi bấm Setup; cấu hình mới mặc định 3B. Với Whisper ở chế độ AUTO hoặc GPU, Setup tự tải runtime GPU riêng khi máy có NVIDIA tương thích. Driver NVIDIA vẫn cần có sẵn trên máy; AUTO dùng CPU khi GPU chưa dùng được.
+Vào **Thiết lập → Thiết lập tự động** để cài thư viện AI và mô hình còn thiếu. Cấu hình mới mặc định dùng Qwen 3B. Trong **Cài đặt → Tùy chọn nâng cao**, danh sách nhận dạng lấy từ faster-whisper đang cài, còn danh sách dịch lấy từ các mô hình sinh văn bản đã tải vào Ollama đang chạy. Sau khi thêm mô hình vào Ollama, bấm **Cập nhật danh sách** để chọn nó. Với Whisper ở chế độ AUTO hoặc GPU, Setup tự tải runtime GPU riêng khi máy có NVIDIA tương thích. Driver NVIDIA vẫn cần có sẵn trên máy, và AUTO dùng CPU khi GPU chưa dùng được.
 
 Nhận dạng dùng `faster-whisper` với model mặc định `large-v3-turbo`. Sau cập nhật, mở lại app để áp dụng mặc định mới; cấu hình cũ đang dùng `small` được chuyển sang Turbo một lần. Các dự án đã lưu có cấu hình riêng: chọn **Bàn dựng → Mô hình và thiết bị của dự án → Mô hình nhận dạng**, chọn Turbo rồi **Lưu tùy chọn** nếu muốn nhận dạng lại. Thao tác này đánh dấu nhận dạng và các bước sau cần cập nhật. Turbo dùng CPU INT8 hoặc CUDA INT8/FP16 khi GPU hỗ trợ; model cũ vẫn có thể chọn để so sánh.
 

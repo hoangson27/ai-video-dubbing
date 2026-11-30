@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import StudioIcon from './StudioIcon.vue'
 import LoadingSpinner from './LoadingSpinner.vue'
+import ModelSelect from './ModelSelect.vue'
 import type { CheckReport, Metadata, Options, Settings } from '../workflow'
 import type { OperationFeedback } from '../loading'
 const props = defineProps<{ busy: boolean; ready: boolean; report: CheckReport | null; metadata: Metadata | null; voiceUrl: string; activity: string | null; operation?: OperationFeedback | null }>()
@@ -82,11 +83,11 @@ defineEmits<{ clearVoice: []; previewVoice: [voice: string | undefined]; voiceMo
                 <summary>Mô hình và thiết bị của dự án</summary>
                 <div class="form-grid mt-3">
                   <label>Mô hình nhận dạng
-                    <select v-model="projectSettings.whisper_model"><option value="large-v3-turbo">Whisper Large v3 Turbo (mặc định)</option><option value="small">Whisper Small</option><option value="medium">Whisper Medium</option><option value="large-v3">Whisper Large v3</option><option v-if="!['large-v3-turbo', 'small', 'medium', 'large-v3'].includes(projectSettings.whisper_model)" :value="projectSettings.whisper_model">{{ projectSettings.whisper_model }}</option></select>
+                    <ModelSelect v-model="projectSettings.whisper_model" :names="report?.model_choices?.whisper" whisper />
                     <span class="micro">Đổi model sẽ đánh dấu bước nhận dạng và các bước sau cần cập nhật.</span>
                   </label>
                   <label>Mô hình dịch
-                    <select v-model="projectSettings.ollama_model"><option value="qwen2.5:3b">Qwen 2.5 · 3B (mặc định)</option><option value="qwen2.5:7b">Qwen 2.5 · 7B</option><option v-if="!['qwen2.5:3b', 'qwen2.5:7b'].includes(projectSettings.ollama_model)" :value="projectSettings.ollama_model">{{ projectSettings.ollama_model }}</option></select>
+                    <ModelSelect v-model="projectSettings.ollama_model" :names="report?.model_choices?.ollama" />
                   </label>
                   <div class="device-fields"><label v-for="field in deviceFields" :key="field.key">{{ field.label }}<select v-model="projectSettings[field.key]"><option value="auto">Tự động</option><option value="cpu">CPU</option><option value="gpu">GPU</option></select></label></div>
                 </div>

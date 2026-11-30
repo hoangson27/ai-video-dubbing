@@ -214,10 +214,11 @@ function Get-InventoryHardware {
     [pscustomobject]@{ cpu = $cpu; ram_gb = $ram; gpus = @($gpus); gpu_status = $gpuStatus; cuda_devices = $null }
 }
 
-function Get-LocalOllamaModels {
-    param([string]$HostAddress = '127.0.0.1:11434')
+function Invoke-LocalOllamaInventoryRequest {
+    param([string]$HostAddress, [string]$Model)
     if ($HostAddress -notin @('127.0.0.1:11434', '127.0.0.1:11435')) { throw 'Only the managed IPv4 loopback Ollama endpoint is allowed.' }
-    $request = [Net.HttpWebRequest]::Create("http://$HostAddress/api/tags")
+    $endpoint = if ($Model) { 'show' } else { 'tags' }
+    $request = [Net.HttpWebRequest]::Create("http://$HostAddress/api/$endpoint")
     $request.Proxy = $null
     $request.AllowAutoRedirect = $false
     $request.Timeout = 2000
@@ -225,6 +226,14 @@ function Get-LocalOllamaModels {
     $response = $null
     $reader = $null
     try {
+        if ($Model) {
+            $request.Method = 'POST'
+            $request.ContentType = 'application/json'
+            $body = [Text.Encoding]::UTF8.GetBytes((@{ model = $Model } | ConvertTo-Json -Compress))
+            $request.ContentLength = $body.Length
+            $stream = $request.GetRequestStream()
+            try { $stream.Write($body, 0, $body.Length) } finally { $stream.Dispose() }
+        }
         $response = $request.GetResponse()
         if ([int]$response.StatusCode -ne 200) { throw 'Ollama trả mã HTTP không hợp lệ.' }
         $reader = [IO.StreamReader]::new($response.GetResponseStream(), [Text.Encoding]::UTF8)
@@ -236,14 +245,45 @@ function Get-LocalOllamaModels {
             $read += $count
         }
         if ($read -gt 2MB) { throw 'Ollama trả dữ liệu vượt giới hạn.' }
-        $body = ([string]::new($buffer, 0, $read)) | ConvertFrom-Json -ErrorAction Stop
+        ([string]::new($buffer, 0, $read)) | ConvertFrom-Json -ErrorAction Stop
+    } finally {
+        if ($reader) { $reader.Dispose() }
+        if ($response) { $response.Dispose() }
+    }
+}
+
+function Get-LocalOllamaModels {
+    param([string]$HostAddress = '127.0.0.1:11434')
+    try {
+        $body = Invoke-LocalOllamaInventoryRequest $HostAddress
         if ($null -eq $body.models) { throw 'Ollama trả danh sách model không hợp lệ.' }
         [pscustomobject]@{ available = $true; models = @($body.models); detail = "Đã kết nối http://$HostAddress." }
     } catch {
         [pscustomobject]@{ available = $false; models = @(); detail = "Chưa kết nối được Ollama tại $HostAddress. Cài hoặc khởi động Ollama để kiểm tra model." }
-    } finally {
-        if ($reader) { $reader.Dispose() }
-        if ($response) { $response.Dispose() }
+    }
+}
+
+function Resolve-LocalOllamaModelName {
+    param([string]$Name)
+    if ($Name -notmatch '^[a-zA-Z0-9_.-]+(?:/[a-zA-Z0-9_.-]+)?(?::[a-zA-Z0-9_.-]+)?\z' -or $Name -match '(?:-cloud|:cloud)(?:$|:)') { return '' }
+    if ($Name.Contains(':')) { return $Name }
+    return "${Name}:latest"
+}
+
+function Get-LocalOllamaWeightName {
+    param($Model)
+    if ($Model.remote_model -or $Model.remote_host -or ($Model.size -isnot [int] -and $Model.size -isnot [long]) -or $Model.size -le 0) { return '' }
+    Resolve-LocalOllamaModelName $(if ($Model.model) { $Model.model } else { $Model.name })
+}
+
+function Get-LocalOllamaCompletionModels {
+    param([string]$HostAddress, [object[]]$Models)
+    $names = @($Models | ForEach-Object { Get-LocalOllamaWeightName $_ } | Where-Object { $_ } | Sort-Object -Unique)
+    foreach ($name in $names) {
+        try {
+            $details = Invoke-LocalOllamaInventoryRequest $HostAddress $name
+            if ($details.capabilities -contains 'completion') { $name }
+        } catch { continue }
     }
 }
 
@@ -336,16 +376,21 @@ function Invoke-DependencyInventory {
 
     if ($devProfile) {
         $ollamaPath = Find-InventoryExecutable $devProfile.Settings.ollama_path @()
-        $ollama = if ($devProfile.OllamaOwned) { Get-LocalOllamaModels '127.0.0.1:11435' } else { [pscustomobject]@{ available = $false; models = @(); detail = 'Development Ollama at 127.0.0.1:11435 is not owned by this app; readiness was not probed.' } }
+        $ollamaHost = '127.0.0.1:11435'
+        $ollama = if ($devProfile.OllamaOwned) { Get-LocalOllamaModels $ollamaHost } else { [pscustomobject]@{ available = $false; models = @(); detail = 'Development Ollama at 127.0.0.1:11435 is not owned by this app; readiness was not probed.' } }
     } else {
         $ollamaPath = Find-InventoryExecutable '' @((Get-CommandFile 'ollama.exe'), (Join-Path $env:LOCALAPPDATA 'Programs\Ollama\ollama.exe'), (Join-Path $dataDir 'tools\ollama\ollama.exe'))
-        $ollama = Get-LocalOllamaModels
+        $ollamaHost = '127.0.0.1:11434'
+        $ollama = Get-LocalOllamaModels $ollamaHost
     }
     $rows.Add((New-DependencyRow 'ollama' 'Ứng dụng Ollama' $(if ($ollamaPath -or $ollama.available) { 'installed' } else { 'missing' }) $(if ($ollamaPath) { $ollamaPath } elseif ($ollama.available) { 'Dịch vụ Ollama đang có sẵn trên máy.' } else { 'Chưa tìm thấy Ollama. Nút cài đặt sẽ cài cho tài khoản hiện tại.' })))
     $rows.Add((New-DependencyRow 'ollama_service' 'Dịch vụ Ollama local' $(if ($ollama.available) { 'installed' } else { 'missing' }) $ollama.detail))
-    $qwenName = Get-InventorySetting $settings 'ollama_model' 'qwen2.5:3b'
-    $qwen = @($ollama.models | Where-Object { ($_.model -eq $qwenName -or $_.name -eq $qwenName) -and $_.size -gt 0 -and -not $_.remote_model -and -not $_.remote_host }) | Select-Object -First 1
-    $rows.Add((New-DependencyRow 'qwen' "Qwen ($qwenName)" $(if (-not $ollama.available) { 'unchecked' } elseif ($qwen) { 'installed' } else { 'missing' }) $(if (-not $ollama.available) { 'Chưa thể xác định model đã tải vì dịch vụ Ollama chưa chạy.' } elseif ($qwen) { 'Đã có trọng số model local.' } else { "Chưa có model local $qwenName." })))
+    $selectedOllamaModel = Get-InventorySetting $settings 'ollama_model' 'qwen2.5:3b'
+    $selectedName = Resolve-LocalOllamaModelName $selectedOllamaModel
+    $modelChoices = @{ whisper = $null; ollama = $null }
+    if ($ollama.available) { $modelChoices.ollama = @(Get-LocalOllamaCompletionModels $ollamaHost $ollama.models) }
+    $localModel = $selectedName -and @($ollama.models | ForEach-Object { Get-LocalOllamaWeightName $_ }) -ccontains $selectedName
+    $rows.Add((New-DependencyRow 'qwen' "Mô hình dịch Ollama ($selectedOllamaModel)" $(if (-not $ollama.available) { 'unchecked' } elseif ($localModel) { 'installed' } else { 'missing' }) $(if (-not $ollama.available) { 'Chưa thể xác định model đã tải vì dịch vụ Ollama chưa chạy.' } elseif ($localModel) { 'Đã có trọng số model local.' } else { "Chưa có model local $selectedOllamaModel." })))
 
     $hardware = Get-InventoryHardware
     $ready = $false
@@ -394,6 +439,7 @@ function Invoke-DependencyInventory {
                 $hardware.cuda_devices = $full.cuda_devices
             }
             $voices = @($response.data.voices)
+            if ($null -ne $response.data.model_choices.whisper) { $modelChoices.whisper = @($response.data.model_choices.whisper) }
             $ready = [bool]$response.data.ready
             if ($devProfile -and -not $ollamaPath) { $ready = $false }
             if ($devProfile -and -not $devProfile.OllamaOwned) {
@@ -410,7 +456,7 @@ function Invoke-DependencyInventory {
         }
     }
     [pscustomobject]@{
-        ready = $ready; checks = @($rows.ToArray()); hardware = $hardware; voices = @($voices)
+        ready = $ready; checks = @($rows.ToArray()); hardware = $hardware; voices = @($voices); model_choices = $modelChoices
         setup = [pscustomobject]@{ python_path = $pythonPath; ffmpeg_path = $ffmpeg; ffprobe_path = $ffprobe; ollama_path = $ollamaPath }
     }
 }

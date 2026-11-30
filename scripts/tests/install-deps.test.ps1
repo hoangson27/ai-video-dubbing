@@ -9,15 +9,16 @@ foreach ($path in @('relative', '\\server\share', '')) {
     try { $null = Assert-LocalDirectory $path } catch { $rejected = $true }
     Assert-Setup $rejected 'Setup must reject nonlocal data directories.'
 }
-foreach ($model in @('qwen2.5:7b-cloud', 'qwen2.5:cloud', 'qwen; calc.exe', 'other:7b')) {
+foreach ($model in @('qwen2.5:7b-cloud', 'qwen2.5:cloud', 'qwen; calc.exe')) {
     $rejected = $false
     try { $null = Assert-InstallSettings @{ ollama_model = $model } } catch { $rejected = $true }
     Assert-Setup $rejected 'Only supported local model names may reach the CLI.'
 }
 $choice = Assert-InstallSettings @{}
-Assert-Setup ($choice.whisper -eq 'large-v3-turbo' -and $choice.qwen -eq 'qwen2.5:3b') 'Fresh setup must select Whisper large-v3-turbo and Qwen 3B.'
+Assert-Setup ($choice.whisper -eq 'large-v3-turbo' -and $choice.ollama -eq 'qwen2.5:3b') 'Fresh setup must select Whisper large-v3-turbo and Qwen 3B.'
 $explicitChoice = Assert-InstallSettings @{ whisper_model = 'small'; ollama_model = 'qwen2.5:7b' }
-Assert-Setup ($explicitChoice.whisper -eq 'small' -and $explicitChoice.qwen -eq 'qwen2.5:7b') 'Explicit Whisper and Qwen selections must be preserved.'
+Assert-Setup ($explicitChoice.whisper -eq 'small' -and $explicitChoice.ollama -eq 'qwen2.5:7b') 'Explicit Whisper and Qwen selections must be preserved.'
+Assert-Setup ((Assert-InstallSettings @{ ollama_model = 'example/local-translator' }).ollama -eq 'example/local-translator:latest') 'Setup must preserve valid locally installed model names.'
 $stageChoice = Assert-InstallSettings @{ hardware_mode = 'cpu'; tts_device = 'gpu'; asr_device = 'auto'; translation_device = 'cpu' }
 Assert-Setup ($stageChoice.tts_mode -eq 'gpu' -and $stageChoice.asr_mode -eq 'auto' -and $stageChoice.translation_mode -eq 'cpu') 'Independent stage devices must control dependency preparation.'
 Write-Output 'PASS: local paths and model names validated'
@@ -311,7 +312,7 @@ function Invoke-InstallCommand {
     }
     Write-InstallLog 'offline fixture completed a dependency step'
 }
-function Get-LocalOllamaResponse { [pscustomobject]@{models=@()} }
+function Get-LocalOllamaResponse { [pscustomobject]@{models=@([pscustomobject]@{name='example/local-translator';size=10})} }
 '@
 $runner = Join-Path $scenario 'scripts\fixture-setup.ps1'
 $stub = $stub.Replace('__INSTALLER__', $installerPath.Replace("'", "''")).Replace('__ARCHIVE__', $portableArchive.Replace("'", "''")).Replace('__HASH__', $script:FixtureArchiveHash)
@@ -326,15 +327,17 @@ Assert-Setup ($events[-1].data.settings_patch.python_path -like '*venv\Scripts\p
 Assert-Setup (Test-Path -LiteralPath (Join-Path $scenario 'data\runtime\python311-nuget\.ai-video-dubbing-python.json') -PathType Leaf) 'Full setup must provision the independent portable runtime before creating the venv.'
 Assert-Setup ([bool]($events | Where-Object { $_.type -eq 'progress' -and $_.progress -ge 98 })) 'Setup did not report completion progress.'
 $commands = @(Get-Content -LiteralPath (Join-Path $scenario 'data\fixture-commands.jsonl') | ForEach-Object { [pscustomobject]@{arguments=(ConvertFrom-Json -InputObject $_)} })
+Assert-Setup ([bool]($commands | Where-Object { ($_.arguments -join ' ') -eq 'pull qwen2.5:1.5b' })) 'Setup must still download the requested Qwen model when absent.'
 $runtimeCommand = @($commands | Where-Object { $_.arguments -contains 'dubbing.gpu_runtime' })
 Assert-Setup ($runtimeCommand.Count -eq 1 -and $runtimeCommand[0].arguments[-1] -eq 'cpu') 'Full setup must invoke Whisper runtime preparation even in CPU mode.'
 Write-Output 'PASS: full setup orchestration emits progress and managed paths without real installs'
 
 $asrOnlyData = Join-Path $scenario 'asr-gpu-only-data'
-$asrOnlyRequest = @{data_dir=$asrOnlyData; settings=@{hardware_mode='cpu';asr_device='gpu';tts_device='cpu'}} | ConvertTo-Json -Compress -Depth 5
+$asrOnlyRequest = @{data_dir=$asrOnlyData; settings=@{hardware_mode='cpu';asr_device='gpu';tts_device='cpu';ollama_model='example/local-translator:latest'}} | ConvertTo-Json -Compress -Depth 5
 $asrOnlyRun = Invoke-InventoryProcess $powershell @('-NoProfile','-ExecutionPolicy','Bypass','-File',$runner,'-InstallMissing') -InputText $asrOnlyRequest -TimeoutMs 30000
 Assert-Setup ($asrOnlyRun.exit_code -eq 0) "Offline ASR GPU setup failed: $($asrOnlyRun.stderr) $($asrOnlyRun.stdout)"
 $commands = @(Get-Content -LiteralPath (Join-Path $asrOnlyData 'fixture-commands.jsonl') | ForEach-Object { [pscustomobject]@{arguments=(ConvertFrom-Json -InputObject $_)} })
+Assert-Setup (-not [bool]($commands | Where-Object { $_.arguments -contains 'pull' })) 'Setup must reuse a different locally installed model without pulling it again.'
 $runtimeCommand = @($commands | Where-Object { $_.arguments -contains 'dubbing.gpu_runtime' })
 Assert-Setup ($runtimeCommand.Count -eq 1 -and $runtimeCommand[0].arguments[-1] -eq 'gpu') 'Full setup must prepare Whisper runtime using the independent ASR GPU selection.'
 Assert-Setup (-not [bool]($commands | Where-Object { $_.arguments -contains 'torch==2.8.0' -or $_.arguments -contains '--gpu' })) 'ASR-only GPU setup must not install TTS CUDA Torch or request GPU TTS models.'

@@ -17,7 +17,7 @@ function loadComponent(filename) {
   }).outputText
   const module = { exports: {} }
   new Function('require', 'module', 'exports', compiled)(
-    (name) => name === '../workflow' ? workflow : name.endsWith('.vue') ? { render: () => null } : require(name), module, module.exports,
+    (name) => name === '../workflow' ? workflow : name === './ModelSelect.vue' ? loadComponent('ModelSelect') : name.endsWith('.vue') ? { render: () => null } : require(name), module, module.exports,
   )
   return module.exports.default
 }
@@ -183,13 +183,24 @@ test('ready setup keeps hardware and inventory collapsed while failures retain v
   assert.match(failure, /D:\\setup.log/)
 })
 
-test('settings keeps model choices accessible and tool paths in advanced settings', async () => {
+test('settings keeps existing custom choices available without exposing them in the main form', async () => {
   const html = await renderToString(vue.createSSRApp(loadComponent('SettingsForm'), {
-    modelValue: { ...workflow.defaultSettings, ollama_model: 'custom:model', python_path: 'D:\\Python\\python.exe' }, busy: false, dirty: true,
+    modelValue: { ...workflow.defaultSettings, ollama_model: 'custom:model', python_path: 'D:\\Python\\python.exe' },
+    modelChoices: { whisper: ['distil-large-v3.5', 'base.en'], ollama: ['gemma3:4b'] }, busy: false, dirty: true,
   }))
-  assert.match(html, /Thiết lập mặc định/)
-  assert.match(html, /<option value="custom:model">custom:model<\/option>/)
-  assert.match(html, /<details[^>]*>\s*<summary[^>]*>[^]*?Cài đặt nâng cao/)
-  assert.match(html, /value="D:\\Python\\python.exe"/)
-  assert.match(html, /Lưu và kiểm tra lại/)
+  const [main, advanced] = html.split(/<details\b[^>]*>/)
+  assert.match(main, /Nơi lưu video và dự án/)
+  assert.match(main, /Đổi thư mục/)
+  assert.match(main, /Chọn mô hình dịch/)
+  assert.match(main, /Cân bằng/)
+  assert.match(main, /Ưu tiên ngữ cảnh/)
+  assert.match(main, /Đang dùng mô hình tùy chỉnh/)
+  assert.doesNotMatch(main, /custom:model|Python|Whisper|Qwen/)
+  assert.match(advanced, /Tùy chọn nâng cao/)
+  assert.match(advanced, /<option[^>]*value="distil-large-v3\.5"/)
+  assert.match(advanced, /<option[^>]*value="gemma3:4b"/)
+  assert.match(advanced, /<option[^>]*disabled[^>]*value="custom:model"|<option[^>]*value="custom:model"[^>]*disabled/)
+  assert.doesNotMatch(advanced, /<option[^>]*value="qwen2\.5:[37]b"/)
+  assert.match(advanced, /value="D:\\Python\\python.exe"/)
+  assert.match(html, /Lưu thay đổi/)
 })

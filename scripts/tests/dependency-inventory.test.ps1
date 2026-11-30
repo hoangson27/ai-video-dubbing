@@ -35,6 +35,24 @@ for ($index = 0; $index -lt $expectedCandidates.Count; $index++) {
 Write-Output 'PASS: portable runtime discovery preserves explicit and venv precedence'
 
 & {
+    function Invoke-LocalOllamaInventoryRequest {
+        param($HostAddress, $Model)
+        if ($Model -eq 'gemma3:4b') { return [pscustomobject]@{ capabilities = @('completion', 'vision') } }
+        if ($Model -eq 'nomic-embed-text:latest') { return [pscustomobject]@{ capabilities = @('embedding') } }
+        throw "Unexpected Ollama metadata request for $Model."
+    }
+    $models = @(
+        [pscustomobject]@{ name = 'gemma3:4b'; size = 10 },
+        [pscustomobject]@{ model = 'nomic-embed-text:latest'; size = 10 },
+        [pscustomobject]@{ model = 'qwen:cloud'; size = 10 },
+        [pscustomobject]@{ model = 'remote:latest'; size = 10; remote_host = 'example.invalid' },
+        [pscustomobject]@{ model = 'empty:latest'; size = 0 }
+    )
+    $names = @(Get-LocalOllamaCompletionModels '127.0.0.1:11434' $models)
+    Assert-Inventory ($names.Count -eq 1 -and $names[0] -eq 'gemma3:4b') 'Only local completion models may be selected.'
+}
+
+& {
     # A Windows PowerShell registry provider can fail before honoring -ErrorAction.
     function Get-ChildItem { throw [System.Management.Automation.PSArgumentNullException]::new('drive') }
     function Get-CimInstance { throw 'CIM unavailable' }

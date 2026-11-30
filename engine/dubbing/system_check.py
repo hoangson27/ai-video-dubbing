@@ -153,6 +153,7 @@ def check(settings: dict, data_dir: Path) -> dict:
         except (OSError, subprocess.SubprocessError, ValueError) as exc:
             add(tool.upper(), "incompatible", str(exc))
 
+    whisper_models = None
     for distribution, module, pinned in (
         ("faster-whisper", "faster_whisper", providers.WHISPER_VERSION),
         ("ctranslate2", "ctranslate2", providers.CT2_VERSION),
@@ -162,13 +163,22 @@ def check(settings: dict, data_dir: Path) -> dict:
         ("numpy", "numpy", None),
         ("soundfile", "soundfile", None),
     ):
-        add(distribution, *_package(distribution, module, pinned))
+        status, detail = _package(distribution, module, pinned)
+        add(distribution, status, detail)
+        if distribution == "faster-whisper" and status == "installed":
+            try:
+                whisper_models = sorted(set(importlib.import_module(module).available_models()))
+            except (ImportError, AttributeError, OSError, RuntimeError, TypeError, ValueError):
+                pass  # The dependency report stays usable if model discovery fails.
     language_status, language_detail = _package("lingua-language-detector", "lingua", providers.LANGUAGE_DETECTOR_VERSION)
     checks.append({"name": "lingua-language-detector", "status": language_status, "detail": language_detail, "required": False})
 
     try:
         directory = providers.whisper_weights(settings, data_dir)
         add("Whisper model", "installed", str(directory))
+        selected = settings.get("whisper_model") or providers.WHISPER_DEFAULT_MODEL
+        if whisper_models is not None and selected not in whisper_models:
+            whisper_models = sorted([*whisper_models, selected])
     except FileNotFoundError as exc:
         add("Whisper model", "missing", str(exc))
     except (OSError, ValueError) as exc:
@@ -261,4 +271,5 @@ def check(settings: dict, data_dir: Path) -> dict:
     return {
         "ready": all(item["status"] == "installed" for item in checks if item.get("required", True)),
         "checks": checks, "hardware": _inventory(count), "voices": voices,
+        "model_choices": {"whisper": whisper_models},
     }

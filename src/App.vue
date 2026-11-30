@@ -27,6 +27,7 @@ import { applyDependencySettings, defaultSettings, hasDraftChange, mergeProjectU
 import type { CheckReport, DependencyInstallation, EngineEvent, Job, Metadata, Options, ProjectMode, Segment, Settings, SourceDraft, StageId, VoiceGenderOverride } from './workflow'
 
 const emit = defineEmits<{ startupStatus: [status: 'checking' | 'complete'] }>()
+defineProps<{ devPathsLocked?: boolean }>()
 
 const pages = [
   { id: 'home', label: 'Bàn làm việc', icon: 'film', title: 'Bàn làm việc', description: 'Theo dõi video từ lời gốc đến bản lồng tiếng hoàn chỉnh.' },
@@ -246,7 +247,7 @@ async function loadHistory() {
 
 async function checkSystem(openHomeWhenReady = false) {
   await perform('check', async () => {
-    if (report.value) report.value = { ...report.value, ready: false }
+    if (report.value) report.value = { ...report.value, ready: false, model_choices: undefined }
     if (!isTauri()) {
       hint.value = 'Mở ứng dụng bằng Tauri để kiểm tra máy và xử lý video.'
       return
@@ -913,11 +914,17 @@ function chooseDirectory(target: 'output_dir' | 'projects_dir' = 'output_dir') {
 }
 
 function saveSettings() {
-  if (busy.value) return
-  settings.value = { ...settingsDraft.value }
-  localStorage.setItem(storageKey, JSON.stringify(settings.value))
-  navigate('system')
-  void checkSystem()
+  if (busy.value || !settingsDirty.value) return
+  const next = { ...settingsDraft.value }
+  const environmentChanged = (Object.keys(next) as (keyof Settings)[]).some((key) =>
+    key !== 'projects_dir' && key !== 'verify_packets' && next[key] !== settings.value[key],
+  )
+  localStorage.setItem(storageKey, JSON.stringify(next))
+  settings.value = next
+  if (environmentChanged) {
+    navigate('system')
+    void checkSystem()
+  }
 }
 
 function onEngineEvent(payload: EngineEvent) {
@@ -1127,10 +1134,10 @@ onBeforeUnmount(() => {
       <footer class="board-footer"><span><StudioIcon name="shield" :size="14" /> Xử lý trên máy · Kết quả được lưu theo từng bước</span><button v-if="processing" class="text-button" @click="focusColumn(columnForStage(stage))">{{ activeStageLabel }} · {{ Math.round(progress) }}% — {{ processMessage }}</button><span v-else-if="selectedCue" class="micro">Đang chọn đoạn {{ timestamp(selectedCue.start) }}</span></footer>
     </main>
 
-    <main v-else class="page-workspace">
+    <main v-else class="page-workspace" :class="{ 'settings-workspace': tab === 'settings' }">
       <div v-if="currentJob" class="page-back"><button class="text-button" @click="navigate('home')">Về dự án đang mở <StudioIcon name="arrow" :size="14" /></button></div>
       <ProjectLibrary v-if="tab === 'projects'" :operation="operation" :jobs="jobs" :current-id="currentJob?.id" :busy="busy" @open="openJob" @refresh="refreshHistory" @create="chooseVideo" @open-project="openProject" @delete-project="manageProject('delete_project', false, $event)" />
-      <SettingsForm v-else-if="tab === 'settings'" :operation="operation" v-model="settingsDraft" :busy="busy" :dirty="settingsDirty" @choose-directory="chooseDirectory" @save="saveSettings" />
+      <SettingsForm v-else-if="tab === 'settings'" :operation="operation" v-model="settingsDraft" :busy="busy" :dirty="settingsDirty" :dev-paths-locked="devPathsLocked" :model-choices="report?.model_choices" @choose-directory="chooseDirectory" @refresh-models="checkSystem()" @save="saveSettings" />
       <SystemCheck v-else :operation="operation" :report="report" :busy="busy" :checking="activity === 'check'" :installation="installation" :whisper-model="settings.whisper_model" :ollama-model="settings.ollama_model" :asr-device="settings.asr_device || settings.hardware_mode" @check="checkSystem()" @install="installDependencies" @cancel="cancelInstallation" @settings="navigate('settings')" @home="navigate('home')" />
     </main>
 
