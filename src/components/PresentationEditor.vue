@@ -3,17 +3,22 @@ import { computed } from 'vue'
 import StudioIcon from './StudioIcon.vue'
 import LoadingSpinner from './LoadingSpinner.vue'
 import { presentationValidation, subtitleFonts } from '../presentation'
-import type { Presentation } from '../presentation'
+import type { AlignmentPreview, Presentation } from '../presentation'
 import type { OperationFeedback } from '../loading'
 
 const props = defineProps<{
   busy: boolean; dirty: boolean; previewBlock: string; duration: number
-  media: { url: string } | null; rendering?: boolean; cancelling: boolean
+  beforePreviewBlock?: string; warningStart?: number
+  media: { url: string; alignment?: AlignmentPreview } | null; rendering?: boolean; cancelling: boolean
   compact?: boolean
   projectId?: string
   operation?: OperationFeedback | null
 }>()
 const saving = computed(() => props.operation?.action === 'save-presentation' && props.operation.target === props.projectId)
+const renderingBefore = computed(() => !!props.rendering && props.operation?.action === 'preview-before-alignment')
+const renderingCurrent = computed(() => !!props.rendering && !renderingBefore.value)
+const hasComparison = computed(() => props.beforePreviewBlock !== undefined)
+const playingLabel = computed(() => props.media?.alignment === 'before' ? 'Bản trước điều chỉnh' : 'Bản sau điều chỉnh')
 const value = defineModel<Presentation>({ required: true })
 const start = defineModel<number>('start', { required: true })
 const validation = computed(() => presentationValidation(value.value))
@@ -21,7 +26,7 @@ const volumes = [
   { id: 'original', key: 'original_volume', label: 'Âm thanh gốc' },
   { id: 'dubbed', key: 'dubbed_volume', label: 'Giọng lồng tiếng' },
 ] as const
-defineEmits<{ save: []; preview: []; cancel: []; mediaError: [] }>()
+defineEmits<{ save: []; preview: [alignment?: AlignmentPreview]; cancel: []; mediaError: [] }>()
 </script>
 
 <template>
@@ -29,6 +34,26 @@ defineEmits<{ save: []; preview: []; cancel: []; mediaError: [] }>()
     <div class="panel-title presentation-heading">
       <div><h2 id="presentation-heading"><StudioIcon name="volume" /> Âm lượng và phụ đề</h2><p class="micro">Lưu riêng cho dự án. Xem thử cả hình và âm thanh trước khi xuất.</p></div>
       <span class="chip" :class="dirty ? 'warn' : 'good'">{{ dirty ? 'Chưa lưu' : 'Đã lưu' }}</span>
+    </div>
+    <div class="preview-controls">
+      <label>Bắt đầu xem thử (giây)
+        <input v-model.number="start" type="number" min="0" :max="Math.max(0, duration - 0.001)" step="0.1" :disabled="busy" />
+      </label>
+      <button v-if="warningStart !== undefined" class="text-button" type="button" :disabled="busy" @click="start = warningStart">Đến cảnh báo đầu tiên</button>
+      <div class="preview-buttons">
+        <button v-if="hasComparison" class="btn" type="button" :aria-busy="renderingBefore" :disabled="busy || !!beforePreviewBlock || !!validation" @click="$emit('preview', 'before')">
+          <LoadingSpinner v-if="renderingBefore" :size="17" />{{ renderingBefore ? 'Đang tạo bản xem thử…' : 'Xem trước điều chỉnh' }}
+        </button>
+        <button class="btn" type="button" data-action="preview" :aria-busy="renderingCurrent" :disabled="busy || !!previewBlock || !!validation" @click="$emit('preview')">
+          <LoadingSpinner v-if="renderingCurrent" :size="17" /><StudioIcon v-else-if="!hasComparison" name="play" :size="17" /> {{ renderingCurrent ? 'Đang tạo bản xem thử…' : hasComparison ? 'Xem sau điều chỉnh' : 'Xem thử 10 giây' }}
+        </button>
+      </div>
+      <button v-if="rendering" class="btn danger" type="button" :disabled="cancelling" :aria-busy="cancelling" @click="$emit('cancel')"><LoadingSpinner v-if="cancelling" :size="15" />{{ cancelling ? 'Đang hủy…' : 'Hủy xem thử' }}</button>
+      <p v-if="beforePreviewBlock || previewBlock || dirty" class="micro" :class="{ 'warn-text': dirty }">{{ beforePreviewBlock || previewBlock || 'Xem thử dùng thay đổi chưa lưu. Lưu trước khi xuất hoặc chạy tự động.' }}</p>
+      <div v-if="media">
+        <p v-if="hasComparison" class="micro" role="status">{{ playingLabel }}</p>
+        <video :key="media.url" class="result-video" :src="media.url" controls :aria-label="hasComparison ? playingLabel : 'Xem thử âm lượng và phụ đề'" @error="$emit('mediaError')" />
+      </div>
     </div>
     <fieldset :disabled="busy" class="form-grid presentation-fields">
       <div class="volume-fields">
@@ -56,14 +81,9 @@ defineEmits<{ save: []; preview: []; cancel: []; mediaError: [] }>()
       </details>
     </fieldset>
     <p v-if="validation" class="micro warn-text" role="alert">{{ validation }}</p>
-    <div class="presentation-actions form-grid">
+    <div class="presentation-actions">
       <button class="btn primary" type="button" data-action="save" :aria-busy="saving" :disabled="busy || !dirty || !!validation" @click="$emit('save')"><LoadingSpinner v-if="saving" :size="17" /><StudioIcon v-else name="check" :size="17" /> {{ saving ? operation?.label : 'Lưu âm lượng và phụ đề' }}</button>
-      <label>Bắt đầu xem thử (giây)<input v-model.number="start" type="number" min="0" :max="Math.max(0, duration - 0.001)" step="0.1" :disabled="busy" /></label>
-      <button class="btn" type="button" data-action="preview" :aria-busy="!!rendering" :disabled="busy || !!previewBlock || !!validation" @click="$emit('preview')"><LoadingSpinner v-if="rendering" :size="17" /><StudioIcon v-else name="play" :size="17" /> {{ rendering ? 'Đang tạo bản xem thử…' : 'Xem thử 10 giây' }}</button>
-      <button v-if="rendering" class="btn danger" type="button" :disabled="cancelling" :aria-busy="cancelling" @click="$emit('cancel')"><LoadingSpinner v-if="cancelling" :size="15" />{{ cancelling ? 'Đang hủy…' : 'Hủy xem thử' }}</button>
     </div>
-    <p class="micro" :class="{ 'warn-text': dirty }">{{ previewBlock || (dirty ? 'Xem thử dùng thay đổi chưa lưu. Lưu trước khi xuất hoặc chạy tự động.' : 'Xem thử dùng âm lượng và kiểu phụ đề đang chọn.') }}</p>
-    <video v-if="media" :key="media.url" class="result-video" :src="media.url" controls aria-label="Xem thử âm lượng và phụ đề" @error="$emit('mediaError')" />
   </section>
 </template>
 
@@ -77,8 +97,10 @@ defineEmits<{ save: []; preview: []; cancel: []; mediaError: [] }>()
 .volume-row input[type=number] { flex: 0 0 80px; max-width: 80px; margin-top: 0; }
 .subtitle-fields { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 14px; }
 .subtitle-fields input[type=color] { width: 100%; height: 42px; padding: 4px; }
-.presentation-actions { display: flex; align-items: end; flex-wrap: wrap; gap: 12px; margin: 18px 0 10px; }
-.presentation-actions label { max-width: 190px; }
+.presentation-actions { margin-top: 14px; }
+.preview-controls { display: grid; gap: 8px; padding: 0 0 14px; margin-bottom: 14px; border-bottom: 1px solid var(--line); }
+.preview-controls > .text-button { justify-self: start; }
+.preview-buttons { display: flex; flex-wrap: wrap; gap: 8px; }
 .subtitle-style summary { color: var(--muted); font-size: 12px; font-weight: 600; }
 .subtitle-style .subtitle-fields { margin-top: 12px; }
 .presentation-compact { padding: 0; border: 0; border-radius: 0; margin: 0 0 16px; background: transparent; }
@@ -88,8 +110,8 @@ defineEmits<{ save: []; preview: []; cancel: []; mediaError: [] }>()
 .presentation-compact .volume-fields { grid-template-columns: minmax(0, 1fr); gap: 12px; }
 .presentation-compact .volume-row input[type=number] { flex-basis: 56px; max-width: 56px; padding: 5px 7px; }
 .presentation-compact .subtitle-fields { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
-.presentation-compact .presentation-actions { display: grid; gap: 10px; margin-top: 14px; }
-.presentation-compact .presentation-actions label { max-width: none; }
+.presentation-compact .presentation-actions { display: grid; }
+.presentation-compact .preview-buttons .btn { flex: 1 1 125px; }
 .presentation-compact .micro { font-size: 11px; }
 @media (max-width: 850px) { .subtitle-fields { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
 @media (max-width: 550px) { .volume-fields, .subtitle-fields { grid-template-columns: minmax(0, 1fr); } .presentation-heading { flex-wrap: wrap; } }

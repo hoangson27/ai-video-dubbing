@@ -152,13 +152,18 @@ class ProjectEdits:
         changed_overrides = {identity: label for identity, label in overrides.items()
                              if by_id[identity].get("voice_gender_override", "auto") != label}
         before_voices = {item["id"]: selected_voice(item, before_options) for item in job["segments"]}
-        optional = {'character_names', 'addressing', 'pronunciations'}
+        optional_defaults = {'character_names': '', 'addressing': '', 'pronunciations': '', 'fit_speech_to_cues': False}
         changed_options = {key for key in before_options.keys() | options.keys()
-                           if before_options.get(key, '' if key in optional else None) != options.get(key, '' if key in optional else None)}
+                           if before_options.get(key, optional_defaults.get(key)) != options.get(key, optional_defaults.get(key))}
         changed_settings = {key for key in settings if before_settings.get(key, self.settings.get(key)) != settings[key]}
         if before_penalty == after_penalty:
             changed_settings.discard('translation_repeat_penalty')
         presentation_changed = presentation != before_presentation
+        fit_changed = 'fit_speech_to_cues' in changed_options
+        alignment_before = None
+        if fit_changed:
+            alignment_before = (job['artifacts']['dubbed'] if self.valid_stage(job, 'align') else
+                                job['artifacts'].get('alignment_before'))
         job.update(options=options, settings=settings, mode=mode, presentation=presentation)
         for identity, label in changed_overrides.items():
             by_id[identity]["voice_gender_override"] = label
@@ -171,8 +176,10 @@ class ProjectEdits:
             invalidate(job, "translate", translations=True)
         elif changed_options & {"voice", "speed", "voice_mode", "male_voice", "female_voice", 'pronunciations'} or changed_settings & {"tts_model_path", "tts_device"}:
             invalidate(job, "synthesize")
-        elif "alignment" in changed_settings:
+        elif fit_changed or "alignment" in changed_settings:
             invalidate(job, "align")
+            if alignment_before:
+                job['artifacts']['alignment_before'] = alignment_before
         elif changed_settings & {"output_format", "output_dir"}:
             invalidate(job, "mux")
         elif presentation_changed:

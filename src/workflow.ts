@@ -42,6 +42,7 @@ export interface Options {
   target_language?: 'vi'
   voice: string
   speed: number
+  fit_speech_to_cues?: boolean
   style: string
   glossary: string
   character_names?: string
@@ -270,6 +271,7 @@ export function projectOptionsChanged(draft: Options, saved: Options) {
   const normalize = (value: Options): Record<string, unknown> => ({
     ...value, target_language: value.target_language ?? 'vi', voice_mode: value.voice_mode ?? 'single', male_voice: value.male_voice ?? '', female_voice: value.female_voice ?? '',
     character_names: value.character_names?.trim() ?? '', addressing: value.addressing?.trim() ?? '', pronunciations: value.pronunciations?.trim() ?? '',
+    fit_speech_to_cues: value.fit_speech_to_cues ?? false,
   })
   const left = normalize(draft), right = normalize(saved)
   return [...new Set([...Object.keys(left), ...Object.keys(right)])].some((key) => left[key] !== right[key])

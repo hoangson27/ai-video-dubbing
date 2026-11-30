@@ -55,6 +55,11 @@ def job_options(options):
               "glossary": str(options.get("glossary", "")).strip()[:2500]}
     result.update(normalize_consistency_options(options))
     validate_pronunciations(result.get('pronunciations', ''))
+    fit_speech = options.get('fit_speech_to_cues', False)
+    if not isinstance(fit_speech, bool):
+        raise ValueError('Tùy chọn tự căn lời đọc không hợp lệ.')
+    if fit_speech:
+        result['fit_speech_to_cues'] = True
     track = options.get("audio_track")
     if track is not None:
         if not isinstance(track, int) or isinstance(track, bool) or track < 0:

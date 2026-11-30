@@ -19,7 +19,7 @@ class AlignmentGapTests(unittest.TestCase):
         tone(path, length)
         return {'id': identity, 'start': start, 'end': end, 'audio_path': str(path)}
 
-    def render(self, segments, duration):
+    def render(self, segments, duration, **options):
         speeds = []
 
         def retime(source, destination, speed):
@@ -28,7 +28,7 @@ class AlignmentGapTests(unittest.TestCase):
                 tone(destination, audio.getnframes() / RATE / speed)
 
         output = self.root / 'aligned.wav'
-        warnings = align(segments, duration, output, retime, lambda: None)
+        warnings = align(segments, duration, output, retime, lambda: None, **options)
         with wave.open(str(output)) as audio:
             samples = audio.readframes(audio.getnframes())
             self.assertEqual(audio.getnframes(), round(duration * RATE))
@@ -42,6 +42,24 @@ class AlignmentGapTests(unittest.TestCase):
         self.assertNotEqual(samples[round(.6 * RATE) * 2:round(.7 * RATE) * 2], bytes(round(.1 * RATE) * 2))
         self.assertIn('khoảng nghỉ', warnings.get('a', ''))
         self.assertEqual(segments, before)
+
+    def test_opt_in_uses_gentle_retime_before_borrowing_a_gap(self):
+        segments = [self.segment('a', .1, 1.1, 1.24), self.segment('b', 1.5, 1.7, .1)]
+        _, original_speeds, original_warnings = self.render(segments, 2)
+        self.assertEqual(original_speeds, [])
+        self.assertIn('0.240', original_warnings['a'])
+
+        samples, speeds, warnings = self.render(segments, 2, fit_speech_to_cues=True)
+        self.assertEqual(speeds, [1.24])
+        self.assertEqual(samples[round(1.1 * RATE) * 2:round(1.5 * RATE) * 2], bytes(round(.4 * RATE) * 2))
+        self.assertNotIn('a', warnings)
+
+    def test_opt_in_reports_any_remaining_gap_after_reaching_the_speed_limit(self):
+        segments = [self.segment('a', .1, 1.1, 1.8), self.segment('b', 1.5, 1.7, .1)]
+        _, speeds, warnings = self.render(segments, 2, fit_speech_to_cues=True)
+        self.assertEqual(speeds, [1.3])
+        self.assertIn('khoảng nghỉ', warnings['a'])
+        self.assertNotIn('đã được cắt', warnings['a'])
 
     def test_tail_extension_is_bounded_before_existing_speed_and_cut(self):
         samples, speeds, warnings = self.render([self.segment('a', .1, .3, 2)], 2)

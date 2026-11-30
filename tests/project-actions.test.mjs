@@ -492,6 +492,23 @@ test('changing preview settings clears the previous rendition and invalid starts
   assert.deepEqual(calls, [])
 })
 
+test('preview can play the earlier alignment while the new alignment is waiting to run', async () => {
+  const updated = {}
+  const { app, calls, first } = appState(undefined, updated)
+  first.metadata = { duration: 30 }
+  first.stages = { align: { status: 'stale' }, probe: { status: 'ready' } }
+  first.artifacts = { dubbed: 'old.wav', alignment_before: 'old.wav' }
+  app.showJob(first)
+  app.presentationStart.value = 7
+  Object.assign(updated, first, { artifacts: { ...first.artifacts, presentation_preview: 'before.mp4' } })
+  app.previewPresentation('before')
+  await settled()
+  assert.equal(calls[0].alignment, 'before')
+  assert.equal(calls[0].start, 7)
+  assert.equal(app.presentationMedia.value.url, 'media:before.mp4')
+  assert.equal(app.presentationMedia.value.alignment, 'before')
+})
+
 test('starting a new processing request freezes a stale old running timer until a fresh event arrives', async () => {
   for (const method of ['processVideo', 'runStage', 'exportJob']) {
     const { app, calls, first } = appState(undefined, new Promise(() => {}))
@@ -577,6 +594,24 @@ test('changing a saved project ASR model becomes dirty and persists the explicit
   assert.equal(calls[0].settings.whisper_model, 'large-v3-turbo')
   assert.equal(app.projectSettings.value.whisper_model, 'large-v3-turbo')
   assert.equal(app.projectDirty.value, false)
+})
+
+test('saving automatic speech alignment persists just that choice and keeps pending project edits', async () => {
+  const waiting = deferred()
+  const { app, calls, first } = appState(undefined, () => waiting.promise)
+  first.options = { ...app.options.value, style: 'Saved style' }
+  app.showJob(first)
+  app.options.value.style = 'Unsaved style'
+  const checkbox = { checked: true }
+  const saving = app.saveAlignmentPreference({ target: checkbox })
+  assert.equal(checkbox.checked, false)
+  assert.deepEqual(calls, [{ action: 'update_project', job_id: first.id, options: { fit_speech_to_cues: true } }])
+  waiting.resolve({ ...first, options: { ...first.options, fit_speech_to_cues: true }, stages: { align: { status: 'stale' } } })
+  await saving
+  assert.equal(app.currentJob.value.options.fit_speech_to_cues, true)
+  assert.equal(app.options.value.fit_speech_to_cues, true)
+  assert.equal(app.options.value.style, 'Unsaved style')
+  assert.equal(app.projectDirty.value, true)
 })
 
 test('deleting a list row targets the confirmed project and preserves the other open editor', async () => {

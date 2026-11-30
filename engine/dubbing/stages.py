@@ -17,8 +17,9 @@ def model_signature(directory, paths):
     return [fingerprint(path) for name in paths if (path := directory / name).is_file()]
 
 
-def invalidate(job, stage, *, translations=False):
-    for name in STAGES[STAGES.index(stage):]:
+def invalidate(job, stage, *, translations=False, keep_alignment_before=False):
+    affected = STAGES[STAGES.index(stage):]
+    for name in affected:
         record = job["stages"][name]
         record["status"] = "stale" if record.get("key") or record["status"] != "pending" else "pending"
         record.pop("error", None)
@@ -27,7 +28,11 @@ def invalidate(job, stage, *, translations=False):
             if not item.get("translation_manual"):
                 item["translation_stale"] = True
     job["output"] = None
-    job.get("artifacts", {}).pop("presentation_preview", None)
+    artifacts = job.get("artifacts", {})
+    artifacts.pop("presentation_preview", None)
+    if "align" in affected and not keep_alignment_before and "alignment_before" in artifacts:
+        # Send a cleared value to clients that merge incremental artifact updates.
+        artifacts["alignment_before"] = ""
     job["revision"] = job.get("revision", 0) + 1
 
 
@@ -98,7 +103,8 @@ class StageRunner:
             rules = options.get('pronunciations', '').strip()
             return digest('speech-pronunciation-v1', base, rules, SPOKEN_TEXT_VERSION) if rules else base
         if stage == "align":
-            return digest("align-v3", [(item["id"], item["start"], item["end"], item.get("audio_key"), item.get("audio_path")) for item in job["segments"]], job["metadata"]["duration"], self.settings.get("alignment"))
+            version = 'align-fit-speech-v1' if options.get('fit_speech_to_cues') else 'align-v3'
+            return digest(version, [(item["id"], item["start"], item["end"], item.get("audio_key"), item.get("audio_path")) for item in job["segments"]], job["metadata"]["duration"], self.settings.get("alignment"))
         return digest("mux-v3", records["align"].get("key"), self.settings.get("output_format", "auto"),
                       job.get("source_sha256", job["fingerprint"]), presentation_key(job.get("presentation")),
                       options.get("audio_track"))
@@ -219,7 +225,7 @@ class StageRunner:
         # A rerun never discards source edits without an explicit new import.
         if stage == "transcribe" and any(item.get("source_manual") for item in job["segments"]):
             raise ValueError("Lời gốc có chỉnh sửa thủ công. Nhập transcript mới để thay thế có chủ đích.")
-        invalidate(job, stage)
+        invalidate(job, stage, keep_alignment_before=stage == "align")
         record = job["stages"][stage]
         record.update(status="running", error=None)
         record.pop("manual", None)
@@ -550,7 +556,8 @@ class StageRunner:
     def stage_align(self, job, **_):
         self.progress("align", 84, "Đồng bộ lời đọc với mốc thời gian nguồn.")
         destination = self.jobs.directory(job["id"]) / "06-aligned" / f"dubbed-{uuid.uuid4().hex[:12]}.wav"
-        warnings = align(job["segments"], job["metadata"]["duration"], destination, self.media.retime, self.checkpoint)
+        warnings = align(job["segments"], job["metadata"]["duration"], destination, self.media.retime, self.checkpoint,
+                         fit_speech_to_cues=job['options'].get('fit_speech_to_cues', False))
         for item in job["segments"]:
             item["warning"] = warnings.get(item["id"])
         job["warnings"] = [f"Đoạn {identity}: {value}" for identity, value in warnings.items()]

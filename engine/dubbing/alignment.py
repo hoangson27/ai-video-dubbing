@@ -6,6 +6,7 @@ from pathlib import Path
 RATE = 48_000
 MAX_FIT_SPEED = 1.30
 MAX_TAIL_GAP = 0.75
+TIMING_TOLERANCE = round(RATE * 0.02)
 BLOCK = 16_384
 
 
@@ -50,7 +51,7 @@ def write_normalized(output, path, frames, checkpoint):
             output.writeframesraw(samples.tobytes())
 
 
-def align(segments: list[dict], duration: float, destination: Path, retime, checkpoint) -> dict[str, str]:
+def align(segments: list[dict], duration: float, destination: Path, retime, checkpoint, *, fit_speech_to_cues: bool = False) -> dict[str, str]:
     """Lay out PCM audio in non-overlapping video-relative slots."""
     total = round(duration * RATE)
     if total <= 0 or 2 * total >= (2**32 - 44):
@@ -76,18 +77,21 @@ def align(segments: list[dict], duration: float, destination: Path, retime, chec
                 if capacity > 0:
                     source = Path(segment["audio_path"])
                     length = frame_count(source)
-                    if length > capacity:
-                        speed = min(MAX_FIT_SPEED, length / capacity)
+                    target = capacity
+                    if fit_speech_to_cues and original_capacity > 0 and length - original_capacity > TIMING_TOLERANCE:
+                        target = original_capacity
+                    if length > target:
+                        speed = min(MAX_FIT_SPEED, length / target)
                         retime(source, fitted, speed)
                         if fitted.is_file():
                             source = fitted
                             length = frame_count(fitted)
                         if length > capacity:
-                            if length - capacity > RATE * 0.02:
+                            if length - capacity > TIMING_TOLERANCE:
                                 notes.append("Lời đọc vượt khung và đã được cắt. Hãy rút ngắn bản dịch.")
                             length = capacity
                     used_gap = max(0, length - max(0, original_capacity))
-                    if used_gap > RATE * 0.02:
+                    if used_gap > TIMING_TOLERANCE:
                         notes.append(f'Lời đọc dùng thêm {used_gap / RATE:.3f} giây khoảng nghỉ sau đoạn.')
                     write_silence(output, start - cursor, checkpoint)
                     write_normalized(output, source, length, checkpoint)

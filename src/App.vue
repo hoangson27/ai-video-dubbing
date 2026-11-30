@@ -21,7 +21,7 @@ import { columnForStage, columnStatus, stageActionBlock, studioColumns } from '.
 import type { StudioColumnId } from './studio'
 import { jobStatusLabels, segmentReviewWarnings, stages, timestamp } from './workflow'
 import { presentationChanged, presentationDefaults, presentationPreviewBlock, presentationValidation } from './presentation'
-import type { Presentation } from './presentation'
+import type { AlignmentPreview, Presentation } from './presentation'
 import { cancelEngine, engine, mediaUrl, pauseEngine, pickArtifact, pickDirectory, pickVideo } from './native'
 import { applyDependencySettings, defaultSettings, hasDraftChange, mergeProjectUpdate, mergeSetupLog, migrateSettings, processingBlock, projectOptionsChanged, reconcileDrafts, recordSetupError, sourceEditBlock, stageBlock, voiceModeBlock } from './workflow'
 import type { CheckReport, DependencyInstallation, EngineEvent, Job, Metadata, Options, ProjectMode, Segment, Settings, SourceDraft, StageId, VoiceGenderOverride } from './workflow'
@@ -98,10 +98,16 @@ const pendingProjectByJob = new Map<string, { options: Options; settings: Settin
 const presentationDraft = ref<Presentation>(presentationDefaults())
 const pendingPresentationByJob = new Map<string, Presentation>()
 const presentationStart = ref(0)
-const presentationMedia = ref<{ url: string } | null>(null)
+const presentationMedia = ref<{ url: string; alignment?: AlignmentPreview } | null>(null)
 watch([presentationDraft, presentationStart], () => { presentationMedia.value = null }, { deep: true })
 const presentationDirty = computed(() => !!currentJob.value && presentationChanged(presentationDraft.value, currentJob.value.presentation))
 const previewPresentationBlock = computed(() => presentationPreviewBlock(currentJob.value, presentationStart.value))
+const beforeAlignmentPreviewBlock = computed(() => currentJob.value?.artifacts?.alignment_before
+  ? presentationPreviewBlock(currentJob.value, presentationStart.value, 'before') : undefined)
+const alignmentWarningStart = computed(() => {
+  const cue = currentJob.value?.segments.find((item) => item.warning)
+  return cue ? Math.max(0, Math.floor((cue.start - 1) * 10) / 10) : undefined
+})
 const exportReady = computed(() => ready.value || !!(currentJob.value?.artifacts?.dubbed && currentJob.value.stages?.align?.status === 'ready' && currentJob.value.stages?.probe?.status === 'ready'))
 const editorDirty = computed(() => currentJob.value?.segments.some((segment) => hasDraftChange(drafts.value[segment.id], segment.translation)) ?? false)
 const sourceDirty = computed(() => currentJob.value?.segments.some((segment) => {
@@ -337,7 +343,7 @@ async function inspectSource(path: string) {
   videoError.value = false
   activity.value = 'probe'
   operation.value = { action: 'inspect-video', label: activityLabels.probe }
-  const job = await engine(settings.value, 'create_project', { source: path, options: { ...options.value }, copy_source: copySource.value })
+  const job = await engine(settings.value, 'create_project', { source: path, options: { ...options.value, fit_speech_to_cues: false }, copy_source: copySource.value })
   showJob(job)
   await loadSourceMedia(job)
   source.value = job.source
@@ -613,6 +619,25 @@ function updateProject(nextMode?: ProjectMode) {
   }, { action: nextMode ? 'save-mode' : 'save-options', target: job.id, label: nextMode ? 'Đang đổi chế độ…' : 'Đang lưu tùy chọn…' })
 }
 
+function saveAlignmentPreference(event: Event) {
+  const input = event.target as HTMLInputElement
+  const enabled = input.checked
+  const job = currentJob.value
+  input.checked = job?.options.fit_speech_to_cues === true
+  if (!job || job.legacy || enabled === input.checked) return
+  return perform('project', async () => {
+    const updated = await engine(settings.value, 'update_project', {
+      job_id: job.id, options: { fit_speech_to_cues: enabled },
+    })
+    storeJob(updated)
+    options.value.fit_speech_to_cues = updated.options.fit_speech_to_cues ?? false
+    if (updated.stages?.align?.status === 'stale') {
+      resultMedia.value = null
+      hint.value = 'Đã lưu. Đồng bộ lại trong cột Kết quả để xem bản sau điều chỉnh.'
+    }
+  }, { action: 'save-alignment', target: job.id, label: 'Đang lưu tùy chọn đồng bộ…' })
+}
+
 function savePresentation() {
   const job = currentJob.value
   if (!job || !presentationDirty.value) return
@@ -629,10 +654,10 @@ function savePresentation() {
   }, { action: 'save-presentation', target: job.id, label: 'Đang lưu âm lượng và phụ đề…' })
 }
 
-function previewPresentation() {
+function previewPresentation(alignment: AlignmentPreview = 'current') {
   const job = currentJob.value
   if (!job) return
-  const blocked = presentationValidation(presentationDraft.value) || previewPresentationBlock.value
+  const blocked = presentationValidation(presentationDraft.value) || presentationPreviewBlock(job, presentationStart.value, alignment)
   if (blocked) { hint.value = blocked; return }
   const presentation = presentationDefaults(presentationDraft.value)
   const start = presentationStart.value
@@ -641,16 +666,18 @@ function previewPresentation() {
     canCancel.value = true
     cancelling.value = false
     try {
-      const updated = await engine(settings.value, 'preview_presentation', { job_id: job.id, presentation, start, duration: 10 })
+      const updated = await engine(settings.value, 'preview_presentation', {
+        job_id: job.id, presentation, start, duration: 10, ...(alignment === 'before' ? { alignment } : {}),
+      })
       storeJob(updated)
       const path = updated.artifacts?.presentation_preview
       if (!path) throw new Error('Chưa tạo được bản xem thử. Hãy thử lại.')
-      presentationMedia.value = { url: await mediaUrl(path) }
+      presentationMedia.value = { url: await mediaUrl(path), alignment }
     } finally {
       canCancel.value = false
       cancelling.value = false
     }
-  }, { action: 'preview-presentation', target: job.id, label: 'Đang tạo bản xem thử…' })
+  }, { action: alignment === 'before' ? 'preview-before-alignment' : 'preview-presentation', target: job.id, label: 'Đang tạo bản xem thử…' })
 }
 
 function editSource(segment: Segment) {
@@ -749,7 +776,7 @@ function duplicateProject() {
   void perform('select', async () => {
     const path = await pickVideo()
     if (!path) return
-    showJob(await engine(settings.value, 'create_project', { source: path, options: { ...options.value }, copy_source: copySource.value, new_project: true }))
+    showJob(await engine(settings.value, 'create_project', { source: path, options: { ...options.value, fit_speech_to_cues: false }, copy_source: copySource.value, new_project: true }))
     if (currentJob.value) await loadSourceMedia(currentJob.value)
     navigate('processing')
   }, { action: 'duplicate-project', target: jobId, label: 'Đang tạo dự án riêng…' })
@@ -1100,11 +1127,11 @@ onBeforeUnmount(() => {
 
           <template v-else>
             <template v-if="currentJob">
-              <div class="output-preview">
+              <div v-if="resultMedia?.video || currentJob.output" class="output-preview">
                 <video v-if="resultMedia?.video" :key="resultMedia.url" class="result-video" :src="resultMedia.url" controls aria-label="Video kết quả" @error="error = 'Không phát được video kết quả.'" />
-                <div v-else class="output-placeholder"><StudioIcon :name="currentJob.output ? 'check' : 'film'" :size="30" /><h3>{{ currentJob.output ? 'Video đã sẵn sàng' : 'Bản lồng tiếng của bạn' }}</h3><p>{{ currentJob.output ? 'Mở bản xuất để xem kết quả.' : 'Hoàn tất tạo giọng và đồng bộ để xem thử hoặc xuất video.' }}</p><button v-if="currentJob.output" class="btn primary" :disabled="artifactLoadingPath === currentJob.output" :aria-busy="artifactLoadingPath === currentJob.output" @click="previewArtifact(currentJob.output)"><LoadingSpinner v-if="artifactLoadingPath === currentJob.output" /><StudioIcon v-else name="play" :size="16" /> {{ artifactLoadingPath === currentJob.output ? 'Đang mở video…' : 'Xem video đã xuất' }}</button></div>
+                <div v-else-if="currentJob.output" class="output-placeholder"><StudioIcon name="check" :size="30" /><h3>Video đã sẵn sàng</h3><button class="btn primary" :disabled="artifactLoadingPath === currentJob.output" :aria-busy="artifactLoadingPath === currentJob.output" @click="previewArtifact(currentJob.output)"><LoadingSpinner v-if="artifactLoadingPath === currentJob.output" /><StudioIcon v-else name="play" :size="16" /> {{ artifactLoadingPath === currentJob.output ? 'Đang mở video…' : 'Xem video đã xuất' }}</button></div>
               </div>
-              <PresentationEditor :operation="operation" :project-id="currentJob.id" v-model="presentationDraft" v-model:start="presentationStart" :busy="busy" :dirty="presentationDirty" :preview-block="previewPresentationBlock" :duration="currentJob.metadata?.duration || 0" :media="presentationMedia" :rendering="activity === 'presentation'" :cancelling="cancelling" compact @save="savePresentation" @preview="previewPresentation" @cancel="cancel" @media-error="error = 'Không phát được bản xem thử.'" />
+              <PresentationEditor :operation="operation" :project-id="currentJob.id" v-model="presentationDraft" v-model:start="presentationStart" :busy="busy" :dirty="presentationDirty" :preview-block="previewPresentationBlock" :before-preview-block="beforeAlignmentPreviewBlock" :warning-start="alignmentWarningStart" :duration="currentJob.metadata?.duration || 0" :media="presentationMedia" :rendering="activity === 'presentation'" :cancelling="cancelling" compact @save="savePresentation" @preview="previewPresentation" @cancel="cancel" @media-error="error = 'Không phát được bản xem thử.'" />
               <p v-if="reviewCount" class="notice warn"><StudioIcon name="alert" :size="17" /><span>{{ reviewCount }} đoạn cần xem lại. Cảnh báo không chặn xuất video.</span></p>
               <details v-if="currentJob.warnings?.length" class="column-details"><summary>{{ currentJob.warnings.length }} lưu ý đồng bộ</summary><ul class="plain-list"><li v-for="(warning, warningIndex) in currentJob.warnings" :key="warningIndex">{{ warning }}</li></ul></details>
               <details v-if="currentJob.exports?.length" class="column-details"><summary>Các bản đã xuất ({{ currentJob.exports.length }})</summary><ol class="export-history"><li v-for="(item, outputIndex) in [...currentJob.exports].reverse()" :key="item.path"><div><strong>Bản {{ currentJob.exports.length - outputIndex }}</strong><p :title="item.path">{{ basename(item.path) }}</p></div><button class="btn small" :disabled="artifactLoadingPath === item.path" :aria-busy="artifactLoadingPath === item.path" @click="previewArtifact(item.path)"><LoadingSpinner v-if="artifactLoadingPath === item.path" />{{ artifactLoadingPath === item.path ? 'Đang mở…' : 'Xem' }}</button></li></ol></details>
@@ -1123,9 +1150,20 @@ onBeforeUnmount(() => {
               <button class="text-button" :disabled="busy || allDirty || !currentJob || currentJob.legacy" :aria-busy="isLoading('import-' + (column.id === 'source' ? 'transcribe' : 'translate'))" @click="importArtifact(column.id === 'source' ? 'transcribe' : 'translate')"><LoadingSpinner v-if="isLoading('import-' + (column.id === 'source' ? 'transcribe' : 'translate'))" :size="13" />{{ isLoading('import-' + (column.id === 'source' ? 'transcribe' : 'translate')) ? 'Đang nhập tệp…' : 'Nhập ' + (column.id === 'source' ? 'lời gốc' : 'bản dịch') + ' từ SRT / JSON' }}</button>
             </template>
             <template v-else-if="column.id === 'voice'">
-              <p v-if="runBlock('synthesize') && runBlock('align')" class="micro action-reason">{{ runBlock('synthesize') }}</p><button class="btn primary" :disabled="!!runBlock('synthesize')" :aria-busy="isStageLoading('synthesize')" @click="runStage('synthesize', rerun('synthesize'))"><LoadingSpinner v-if="isStageLoading('synthesize')" />{{ isStageLoading('synthesize') ? 'Đang tạo giọng…' : rerun('synthesize') ? 'Tạo lại toàn bộ giọng' : 'Tạo giọng đọc' }}</button><button class="btn" :disabled="!!runBlock('align')" :aria-busy="isStageLoading('align')" :title="runBlock('align')" @click="runStage('align', rerun('align'))"><LoadingSpinner v-if="isStageLoading('align')" />{{ isStageLoading('align') ? 'Đang đồng bộ…' : rerun('align') ? 'Đồng bộ lại với video' : 'Đồng bộ với video' }}</button>
+              <p v-if="runBlock('synthesize') && runBlock('align')" class="micro action-reason">{{ runBlock('synthesize') }}</p>
+              <button class="btn primary" :disabled="!!runBlock('synthesize')" :aria-busy="isStageLoading('synthesize')" @click="runStage('synthesize', rerun('synthesize'))"><LoadingSpinner v-if="isStageLoading('synthesize')" />{{ isStageLoading('synthesize') ? 'Đang tạo giọng…' : rerun('synthesize') ? 'Tạo lại toàn bộ giọng' : 'Tạo giọng đọc' }}</button>
+              <button class="btn" :disabled="!!runBlock('align')" :aria-busy="isStageLoading('align')" :title="runBlock('align')" @click="runStage('align', rerun('align'))"><LoadingSpinner v-if="isStageLoading('align')" />{{ isStageLoading('align') ? 'Đang đồng bộ…' : (rerun('align') || currentJob?.artifacts?.dubbed) ? 'Đồng bộ lại với video' : 'Đồng bộ với video' }}</button>
             </template>
             <template v-else-if="column.id === 'result'">
+              <div v-if="currentJob && !currentJob.legacy">
+                <label class="checkbox-field">
+                  <input type="checkbox" :checked="currentJob.options.fit_speech_to_cues === true" :disabled="busy"
+                    aria-describedby="fit-speech-note" @change="saveAlignmentPreference" />
+                  <strong>Tự căn lời đọc theo mốc gốc</strong>
+                </label>
+                <p id="fit-speech-note" class="micro">Tăng tốc từng câu khi cần để lời đọc vừa thời gian câu gốc.</p>
+              </div>
+              <button v-if="currentJob?.stages?.synthesize?.status === 'ready' && currentJob.stages.align?.status !== 'ready'" class="btn" :disabled="!!runBlock('align')" :aria-busy="isStageLoading('align')" :title="runBlock('align')" @click="runStage('align')"><LoadingSpinner v-if="isStageLoading('align')" />{{ isStageLoading('align') ? 'Đang đồng bộ…' : currentJob.artifacts?.dubbed ? 'Đồng bộ lại với video' : 'Đồng bộ với video' }}</button>
               <p v-if="runBlock('mux')" class="micro action-reason">{{ runBlock('mux') }}</p><button class="btn primary" :disabled="!!runBlock('mux')" :aria-busy="activity === 'export' || isStageLoading('mux')" @click="exportJob"><LoadingSpinner v-if="activity === 'export' || isStageLoading('mux')" /><StudioIcon v-else name="download" :size="17" /> {{ activity === 'export' || isStageLoading('mux') ? 'Đang xuất video…' : currentJob?.output ? 'Xuất lại video' : 'Xuất video' }}</button>
             </template>
           </template>
