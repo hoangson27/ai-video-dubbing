@@ -41,6 +41,7 @@ const statusIcons: Record<StageStatus, string> = {
 .column-status.stale, .column-status.paused { color: var(--amber); }
 .column-status.failed { color: var(--error); }
 .column-body { flex: 1; min-height: 0; padding: 14px; overflow-y: auto; overscroll-behavior: contain; scrollbar-width: thin; container-type: size; }
+.column-split .column-body { overflow: hidden; }
 .column-actions { flex: none; padding: 12px 14px; border-top: 1px solid var(--line); }
 @media (max-height: 650px) {
   .column-description { display: none; }

@@ -39,6 +39,8 @@ const showOnlyErrors = ref(false)
 const search = ref('')
 const selectedCueId = ref(props.selectedId || props.job?.segments[0]?.id)
 const cueList = ref<HTMLOListElement | null>(null)
+const cueViewport = ref<HTMLElement | null>(null)
+const cueInspector = ref<HTMLElement | null>(null)
 const followControls = ref<HTMLElement | null>(null)
 const followedCueId = ref<string>()
 const followStageActive = computed(() => !!props.processing && (
@@ -100,22 +102,28 @@ function changePage(delta: number) {
   page.value += delta
 }
 function pauseOnWheel(event: WheelEvent) {
-  if (event.deltaY < 0) pauseFollow()
+  if (event.deltaY) pauseFollow()
 }
 watch([search, showOnlyErrors], () => {
   if (!changingFollowFilters) pauseFollow()
   page.value = 1
+  if (cueViewport.value) cueViewport.value.scrollTop = 0
 }, { flush: 'sync' })
+watch(page, () => { if (cueViewport.value) cueViewport.value.scrollTop = 0 }, { flush: 'sync' })
+watch([() => inspectedSegment.value?.id, () => props.view], () => {
+  if (cueInspector.value) cueInspector.value.scrollTop = 0
+})
 watch(() => props.job?.id, () => {
   clearFollowFilters()
   page.value = 1
+  if (cueViewport.value) cueViewport.value.scrollTop = 0
   selectedCueId.value = props.job?.segments[0]?.id
   followedCueId.value = undefined
   followEnabled.value = true
 }, { flush: 'sync' })
 revealSelection(props.selectedId)
 watch([() => props.job?.id, () => props.selectedId], async ([jobId, id], [previousJobId, previousId]) => {
-  if (id === previousId) return
+  if (id === previousId || id === selectedCueId.value) return
   const initialSelection = !previousId && id === props.job?.segments[0]?.id
   if (jobId === previousJobId && !initialSelection) pauseFollow()
   revealSelection(id)
@@ -139,14 +147,16 @@ watch([following, () => props.progressId, () => props.job?.id, () => props.activ
   page.value = Math.floor(index / pageSize) + 1
   await nextTick()
   if (request !== followRequest || !following.value || props.job?.id !== jobId || props.progressId !== id || props.activeStage !== stage || props.view !== view) return
-  const body = cueList.value?.closest?.('.column-body') as HTMLElement | null
+  const viewport = props.embedded ? cueViewport.value : null
+  const body = viewport ?? (cueList.value?.closest?.('.column-body') as HTMLElement | null)
   const row = cueList.value?.querySelector?.('[data-followed="true"]') as HTMLElement | null
   if (!body || !row) return
   const bodyBounds = body.getBoundingClientRect()
   const rowBounds = row.getBoundingClientRect()
   const bodyTop = bodyBounds.top + body.clientTop
   const visibleBottom = bodyTop + body.clientHeight
-  const visibleTop = Math.max(bodyTop, Math.min(visibleBottom, followControls.value?.getBoundingClientRect().bottom ?? bodyTop))
+  const visibleTop = viewport ? bodyTop
+    : Math.max(bodyTop, Math.min(visibleBottom, followControls.value?.getBoundingClientRect().bottom ?? bodyTop))
   const offset = rowBounds.top < visibleTop ? rowBounds.top - visibleTop : Math.max(0, rowBounds.bottom - visibleBottom)
   const top = Math.max(0, Math.min(body.scrollHeight - body.clientHeight, body.scrollTop + offset))
   if (top === body.scrollTop) return
@@ -195,6 +205,7 @@ function selectSegment(segment: Segment) {
       <button class="btn" @click="$emit('history')"><StudioIcon name="clock" :size="16" /> Xem công việc</button>
       <button class="btn primary" @click="$emit('home')">Về bàn dựng <StudioIcon name="arrow" :size="17" /></button>
     </div>
+    <slot name="extras" />
   </div>
   <template v-else>
     <ProcessingTime v-if="!embedded" :timing="job.timing" :active="!!processing" />
@@ -206,14 +217,14 @@ function selectSegment(segment: Segment) {
       <section class="cue-summary">
         <div>
           <p v-if="!embedded" class="cue-count">{{ job.segments.length }} đoạn thoại</p>
-          <p v-if="dirty" class="micro warn-text">Lưu các đoạn và tùy chọn đã sửa trước khi xuất lại.</p>
+          <p v-if="dirty && !embedded" class="micro warn-text">Lưu các đoạn và tùy chọn đã sửa trước khi xuất lại.</p>
           <p v-else-if="!embedded" class="micro">Sửa lời gốc, mốc thời gian và bản dịch trước khi tạo giọng.</p>
           <label class="cue-search"><input v-model="search" type="search" aria-label="Tìm đoạn thoại" placeholder="Tìm lời gốc, bản dịch hoặc số đoạn" /></label>
           <div class="cue-actions">
             <button class="btn small" :class="{ primary: showOnlyErrors }" :aria-pressed="reviewDetails ? undefined : showOnlyErrors" :aria-haspopup="reviewDetails ? 'dialog' : undefined" @click="openReview"><StudioIcon name="alert" :size="16" /> Cần kiểm tra ({{ errorSegments.length }})</button>
             <button v-if="showOnlyErrors" class="btn small" @click="showOnlyErrors = false">Xem tất cả</button>
           </div>
-        <p v-if="errorSegments.length" class="micro cue-review-hint">Cảnh báo không chặn xử lý. Chọn đoạn để xem và chỉnh sửa.</p>
+          <p v-if="errorSegments.length" class="micro cue-review-hint">Cảnh báo không chặn xử lý. Chọn đoạn để xem và chỉnh sửa.</p>
         </div>
         <button v-if="!embedded" class="btn primary" :aria-busy="pending('export')" :disabled="busy || !(exportReady ?? ready) || dirty" @click="$emit('export')">
           <LoadingSpinner v-if="pending('export')" :size="18" /><StudioIcon v-else name="download" :size="18" /> {{ pending('export') ? operation?.label : job.output ? 'Xuất lại video' : 'Xuất video' }}
@@ -229,24 +240,26 @@ function selectSegment(segment: Segment) {
         <span class="micro">Đoạn {{ filteredSegments.length ? (page - 1) * pageSize + 1 : 0 }}–{{ Math.min(page * pageSize, filteredSegments.length) }} / {{ filteredSegments.length }}</span>
         <div><button class="btn small" :disabled="page <= 1" @click="changePage(-1)">Trước</button><span>{{ page }} / {{ pageCount }}</span><button class="btn small" :disabled="page >= pageCount" @click="changePage(1)">Sau</button></div>
       </nav>
+      <div ref="cueViewport" class="cue-list-viewport" @wheel.passive="pauseOnWheel" @pointerdown="pauseFollow" @keydown="pauseFollow">
       <p v-if="showOnlyErrors && !filteredSegments.length" class="notice">Không có đoạn dịch cần kiểm tra. Chọn Xem tất cả để tiếp tục chỉnh sửa.</p>
       <p v-if="search && !filteredSegments.length" class="notice">Không tìm thấy đoạn phù hợp. Thử lời gốc, bản dịch hoặc số đoạn.</p>
-      <ol ref="cueList" class="cue-list" aria-label="Danh sách đoạn thoại" @wheel.passive="pauseOnWheel">
+      <ol ref="cueList" class="cue-list" aria-label="Danh sách đoạn thoại">
         <li v-for="segment in visibleSegments" :key="segment.id" class="cue-row" :data-selected="selectedCueId === segment.id" :data-followed="following && followedCueId === segment.id" :value="segmentNumbers.get(segment.id)">
           <button class="cue-select" :data-cue-id="segment.id" :aria-pressed="selectedCueId === segment.id" :aria-label="'Chọn đoạn ' + segmentNumbers.get(segment.id)" @click="selectSegment(segment)">
             <span class="cue-row-heading"><span class="cue">{{ String(segmentNumbers.get(segment.id)).padStart(2, '0') }}</span><time>{{ timestamp(segment.start) }}–{{ timestamp(segment.end) }}</time><span v-if="following && followedCueId === segment.id" class="cue-following">Đang theo dõi</span><span v-if="sourceChanged(segment) || hasDraftChange(drafts[segment.id], segment.translation)" class="cue-draft">Chưa lưu</span></span>
-            <span v-if="view !== 'voice'" class="cue-original">{{ segment.text || 'Chưa có lời gốc' }}</span>
-            <span v-if="view !== 'source'" class="cue-preview">{{ drafts[segment.id] || segment.translation || 'Chưa có bản dịch' }}</span>
-            <span v-if="view === 'voice'" class="cue-audio-state">{{ segment.audio_path ? 'Đã có giọng đọc' : 'Chưa tạo giọng' }}</span>
+            <span v-if="embedded || view !== 'voice'" class="cue-original">{{ segment.text || 'Chưa có lời gốc' }}</span>
+            <span v-if="embedded || view !== 'source'" class="cue-preview">{{ drafts[segment.id] || segment.translation || 'Chưa có bản dịch' }}</span>
+            <span v-if="!embedded && view === 'voice'" class="cue-audio-state">{{ segment.audio_path ? 'Đã có giọng đọc' : 'Chưa tạo giọng' }}</span>
           </button>
           <p v-if="needsReview(segment)" class="cue-review-badge"><StudioIcon name="alert" :size="12" /> Cần xem lại</p>
         </li>
       </ol>
-      <nav v-if="pageCount > 1" class="cue-pagination" aria-label="Trang tiếp theo của lời thoại">
+      </div>
+      <nav v-if="pageCount > 1 && !embedded" class="cue-pagination" aria-label="Trang tiếp theo của lời thoại">
         <span class="micro">Trang {{ page }} / {{ pageCount }}</span><div><button class="btn small" :disabled="page <= 1" @click="changePage(-1)">Trang trước</button><button class="btn small" :disabled="page >= pageCount" @click="changePage(1)">Trang sau</button></div>
       </nav>
     </div>
-    <section class="cue-inspector" aria-label="Chi tiết đoạn thoại">
+    <section ref="cueInspector" class="cue-inspector" aria-label="Chi tiết đoạn thoại" @wheel.passive="pauseOnWheel">
       <template v-if="inspectedSegment">
         <header class="cue-inspector-header">
           <div>
@@ -260,6 +273,7 @@ function selectSegment(segment: Segment) {
         </header>
         <div v-if="showTranslation && !showSource" class="cue-context"><strong>Lời gốc</strong><p>{{ inspectedSegment.text || 'Chưa có lời gốc' }}</p></div>
         <div v-if="showVoice && !showTranslation" class="cue-context"><strong>Bản dịch</strong><p>{{ drafts[inspectedSegment.id] || inspectedSegment.translation || 'Chưa có bản dịch' }}</p></div>
+        <p v-if="showVoice && embedded" class="micro cue-audio-state">{{ inspectedSegment.audio_path ? 'Đã có giọng đọc' : 'Chưa tạo giọng' }}</p>
         <div class="cue-form">
           <label v-if="showVoice && job.options.voice_mode === 'gender'">Giọng nguồn của đoạn
             <select :value="inspectedSegment.voice_gender_override || 'auto'" :aria-busy="pending('set-segment-voice', inspectedSegment.id)" :disabled="busy || job.legacy || sourceChanged(inspectedSegment)" @change="$emit('voiceGender', inspectedSegment, ($event.target as HTMLSelectElement).value as VoiceGenderOverride)"><option value="auto">Tự động</option><option value="male">Giọng nam</option><option value="female">Giọng nữ</option><option value="unknown">Dùng giọng dự phòng</option></select>
@@ -301,6 +315,7 @@ function selectSegment(segment: Segment) {
           <p v-if="typeof inspectedSegment.translation === 'string' && (inspectedSegment.translation_stale || (inspectedSegment.translation_needs_review && !inspectedSegment.translation_error))" class="notice warn cue-advisory"><StudioIcon name="alert" :size="17" /> {{ inspectedSegment.translation_stale ? 'Lời gốc đã thay đổi. Cập nhật bản dịch đoạn này trước khi tạo giọng.' : 'Lời gốc hoặc ngữ cảnh đã thay đổi. Rà soát bản dịch đoạn này.' }}</p>
       </template>
       <p v-else class="micro">Chọn một đoạn trong danh sách để xem hoặc chỉnh sửa.</p>
+      <slot name="extras" />
     </section>
     </div>
   </template>
@@ -312,6 +327,15 @@ function selectSegment(segment: Segment) {
 .cue-workspace { display: grid; grid-template-columns: minmax(205px, min(34%, 360px)) minmax(0, 1fr); gap: 18px; align-items: start; }
 .cue-browser { min-width: 0; }
 .cue-inspector { position: sticky; top: 0; min-width: 0; max-height: 100cqh; overflow: auto; scrollbar-width: thin; display: grid; gap: 12px; padding: 16px; border: 1px solid var(--line); border-radius: 8px; background: var(--panel); }
+.cue-editor.embedded, .embedded .cue-workspace { height: 100%; min-height: 0; }
+.embedded .cue-workspace { align-items: stretch; }
+.embedded :is(.cue-browser, .cue-inspector) { min-height: 0; }
+.embedded .cue-browser { display: flex; flex-direction: column; }
+.embedded .cue-browser > :not(.cue-list-viewport) { flex: none; }
+.embedded .cue-list-viewport { flex: 1; min-height: 0; overflow: auto; overscroll-behavior: contain; scrollbar-width: thin; scrollbar-gutter: stable; padding: 2px; }
+.embedded .cue-inspector { position: static; align-content: start; scrollbar-gutter: stable; overscroll-behavior: contain; }
+.embedded .cue-follow-controls { position: static; padding: 0 0 8px; }
+.embedded .cue-empty { max-height: 100%; overflow: auto; }
 .cue-inspector-header { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
 .cue-inspector-header h3 { margin: 0; font-size: 17px; font-weight: 650; }
 .cue-inspector-header .micro { margin: 2px 0 0; }

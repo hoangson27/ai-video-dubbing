@@ -280,19 +280,16 @@ test('manual selection, pagination, search, review filtering and shared selectio
   }
 })
 
-test('scrolling upward in the list pauses follow until the button resumes it', async (t) => {
+test('manually scrolling the list pauses follow until the button resumes it', async (t) => {
   const editor = editorState(makeJob(65), { view: 'voice', processing: true, activeStage: 'synthesize' })
   t.after(editor.unmount)
   const dom = columnScroll(editor)
   editor.props.progressId = 'cue-33'
   await flushEditor()
-  const list = editor.nodes().find((node) => node.type === 'ol')
-  const wheel = list.props.onWheelPassive
+  const viewport = editor.nodes().find((node) => node.props?.class === 'cue-list-viewport')
+  const wheel = viewport.props.onWheelPassive
   assert.equal(typeof wheel, 'function')
   wheel({ deltaY: 30 })
-  await flushEditor()
-  assert.equal(editor.button('Theo dõi mới nhất').props['aria-pressed'], true)
-  wheel({ deltaY: -30 })
   await flushEditor()
   editor.props.progressId = 'cue-64'
   await flushEditor()
@@ -670,7 +667,7 @@ test('embedded columns show compact review badges and keep full reasons availabl
     assert.equal(editor.nodes().some((node) => node.props?.class === 'cue-count'), false)
     assert.equal(editor.nodes().some((node) => node.type === 'input' && node.props?.['aria-label'] === 'Tìm đoạn thoại'), true)
     assert.ok(editor.pagination())
-    assert.match(editor.nodes().map(editor.text).join(''), /Lưu các đoạn và tùy chọn đã sửa/)
+    assert.equal(editor.nodes().some((node) => node.props?.class === 'micro warn-text' && editor.text(node).includes('Lưu các đoạn và tùy chọn đã sửa')), false)
     const reviewButton = editor.nodes().find((node) => node.type === 'button' && editor.text(node).trim() === 'Cần kiểm tra (3)')
     assert.equal(!!reviewButton, true)
     assert.equal(editor.nodes().some((node) => node.type === 'p' && editor.text(node).includes('Cảnh báo không chặn xử lý')), true)

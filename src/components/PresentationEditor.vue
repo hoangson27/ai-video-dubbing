@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed } from 'vue'
+import { computed, ref, watch } from 'vue'
 import StudioIcon from './StudioIcon.vue'
 import LoadingSpinner from './LoadingSpinner.vue'
 import { presentationValidation, subtitleFonts } from '../presentation'
@@ -10,6 +10,7 @@ const props = defineProps<{
   busy: boolean; dirty: boolean; previewBlock: string; duration: number
   beforePreviewBlock?: string; warningStart?: number
   media: { url: string; alignment?: AlignmentPreview } | null; rendering?: boolean; cancelling: boolean
+  mediaStale?: boolean
   compact?: boolean
   projectId?: string
   operation?: OperationFeedback | null
@@ -19,6 +20,8 @@ const renderingBefore = computed(() => !!props.rendering && props.operation?.act
 const renderingCurrent = computed(() => !!props.rendering && !renderingBefore.value)
 const hasComparison = computed(() => props.beforePreviewBlock !== undefined)
 const playingLabel = computed(() => props.media?.alignment === 'before' ? 'Bản trước điều chỉnh' : 'Bản sau điều chỉnh')
+const previewPlayer = ref<HTMLVideoElement | null>(null)
+watch(() => props.rendering, (rendering) => { if (rendering) previewPlayer.value?.pause() })
 const value = defineModel<Presentation>({ required: true })
 const start = defineModel<number>('start', { required: true })
 const validation = computed(() => presentationValidation(value.value))
@@ -49,10 +52,10 @@ defineEmits<{ save: []; preview: [alignment?: AlignmentPreview]; cancel: []; med
         </button>
       </div>
       <button v-if="rendering" class="btn danger" type="button" :disabled="cancelling" :aria-busy="cancelling" @click="$emit('cancel')"><LoadingSpinner v-if="cancelling" :size="15" />{{ cancelling ? 'Đang hủy…' : 'Hủy xem thử' }}</button>
-      <p v-if="beforePreviewBlock || previewBlock || dirty" class="micro" :class="{ 'warn-text': dirty }">{{ beforePreviewBlock || previewBlock || 'Xem thử dùng thay đổi chưa lưu. Lưu trước khi xuất hoặc chạy tự động.' }}</p>
-      <div v-if="media">
-        <p v-if="hasComparison" class="micro" role="status">{{ playingLabel }}</p>
-        <video :key="media.url" class="result-video" :src="media.url" controls :aria-label="hasComparison ? playingLabel : 'Xem thử âm lượng và phụ đề'" @error="$emit('mediaError')" />
+      <p v-if="beforePreviewBlock || previewBlock" class="micro">{{ beforePreviewBlock || previewBlock }}</p>
+      <div v-if="media" class="presentation-preview">
+        <p class="micro" :class="{ 'warn-text': mediaStale }" role="status">{{ mediaStale ? 'Bản xem thử cũ · Bấm xem thử để cập nhật.' : hasComparison ? playingLabel : 'Bản xem thử' }}</p>
+        <video ref="previewPlayer" :key="media.url" class="result-video" :src="media.url" controls :aria-label="hasComparison ? playingLabel : 'Xem thử âm lượng và phụ đề'" @error="$emit('mediaError')" />
       </div>
     </div>
     <fieldset :disabled="busy" class="form-grid presentation-fields">

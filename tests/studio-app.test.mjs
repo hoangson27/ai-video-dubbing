@@ -181,7 +181,7 @@ async function mountStudio(t, fixture = syntheticJob(), control = {}) {
         return null
       },
       scrollTo(options) {
-        assert.ok(hasClass(this, 'column-body'), 'Automatic following must scroll only a column body')
+        assert.ok(hasClass(this, 'cue-list-viewport'), 'Automatic following must scroll only the cue list')
         assert.equal(options.left, undefined, 'Following must not move the horizontal board')
         assert.ok(Number.isFinite(options.top) && options.top > 0, 'Following must reveal the row with a real vertical scroll offset')
         this.scrollTop = options.top
@@ -199,7 +199,7 @@ async function mountStudio(t, fixture = syntheticJob(), control = {}) {
         scrolls.push({ column: this.props['data-column'], cue: cueIds(this)[0], ...options })
       },
       getBoundingClientRect() {
-        if (hasClass(this, 'column-body')) return { left: 0, top: 0, bottom: 300 }
+        if (hasClass(this, 'cue-list-viewport')) return { left: 0, top: 0, bottom: 300 }
         if (hasClass(this, 'cue-follow-controls')) return { left: 0, top: 0, bottom: 52 }
         return { left: 0, top: 400, bottom: 500 }
       },
@@ -537,6 +537,7 @@ test('automatic processing opens one active step and follows its real cue across
   await app.emit({ type: 'project', data: checkpoint })
   await app.emit({ type: 'progress', stage: 'synthesize', progress: 54, message: 'Voice ready', segment_id: 'cue-100' })
   const voice = column(app.root, 'voice')
+  assert.equal(voice, translation, 'Switching cue stages keeps the same scroll container')
   assert.deepEqual(findAll(app.root, (entry) => entry.props['data-column']), [voice])
   assert.equal(followedCue(voice), 100)
   await app.emit({ type: 'progress', stage: 'synthesize', progress: 81, message: 'Final voice', segment_id: 'cue-2696' })

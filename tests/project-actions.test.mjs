@@ -476,16 +476,21 @@ test('export remains available with aligned audio when optional AI dependencies 
   assert.equal(calls[0]?.action, 'export')
 })
 
-test('changing preview settings clears the previous rendition and invalid starts never render', async () => {
+test('changing preview settings marks the existing rendition stale and invalid starts never render', async () => {
   const { app, calls, first } = appState()
   first.metadata = { duration: 30 }
   first.stages = { align: { status: 'ready' } }
   first.artifacts = { dubbed: 'aligned.wav' }
   app.showJob(first)
-  app.presentationMedia.value = { url: 'media:old-preview.mp4' }
+  app.presentationMedia.value = {
+    url: 'media:old-preview.mp4', alignment: 'current', start: 0, audioPath: 'aligned.wav',
+    presentation: presentation.presentationDefaults(app.presentationDraft.value),
+  }
+  assert.equal(app.presentationMediaStale.value, false)
   app.presentationDraft.value.audio.original_volume = 20
   await vue.nextTick()
-  assert.equal(app.presentationMedia.value, null)
+  assert.equal(app.presentationMedia.value.url, 'media:old-preview.mp4')
+  assert.equal(app.presentationMediaStale.value, true)
   app.presentationStart.value = 30
   app.previewPresentation()
   await settled()
