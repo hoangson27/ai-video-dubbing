@@ -7,9 +7,9 @@ type EngineActions = {
   install_dependencies: { args: {}; result: CheckReport }
   get_setup_log: { args: {}; result: SetupLog }
   probe: { args: { source: string }; result: Metadata }
-  prepare_preview: { args: { source: string }; result: { path: string } }
+  prepare_preview: { args: { source: string; job_id?: string }; result: { path: string } }
   run: { args: ({ source: string; options: Options } | { job_id: string }) & { verify_packets: boolean; mode?: ProjectMode; stop_after?: StageId }; result: Job }
-  create_project: { args: { source: string; options: Options; copy_source?: boolean; new_project?: boolean }; result: Job }
+  create_project: { args: { source: string; options: Options; copy_source?: boolean; new_project?: boolean; prepare_subtitles?: boolean }; result: Job }
   open_project: { args: { path: string }; result: Job }
   relink_source: { args: { job_id: string; source: string }; result: Job }
   run_stage: { args: { job_id: string; stage: StageId; force?: boolean; verify_packets?: boolean }; result: Job }

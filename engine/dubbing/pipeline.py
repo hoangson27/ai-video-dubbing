@@ -184,6 +184,8 @@ class Engine(StageRunner, ProjectEdits):
         job.setdefault("artifacts", {})
         job.setdefault("exports", [])
         job.setdefault("metadata", None)
+        if prepare_source:
+            self.prepare_source_subtitles(job)
         # Legacy checkpoints remain authoritative until explicitly replaced; no model work is needed to migrate.
         if prepare_source and (not self.jobs.is_project(job) or job.get("provenance", "").startswith("legacy")):
             if job["segments"] and not job.get("legacy_prepared"):
@@ -214,13 +216,52 @@ class Engine(StageRunner, ProjectEdits):
         validate_video(path)
         return path
 
-    def source_for(self, job):
+    def source_for(self, job, *, original=False):
         source = self.path(job["source"])
         actual = fingerprint(source)
         expected = job["fingerprint"]
         if (actual[1:] != expected[1:] if job.get("source_mode") == "copy" else actual != expected):
             raise ValueError("Video nguồn đã thay đổi. Hãy chọn lại tệp và tạo dự án mới.")
-        return source
+        prepared = job.get("artifacts", {}).get("subtitle_clean_source")
+        return self.path(prepared) if prepared and not original else source
+
+    def prepare_source_subtitles(self, job):
+        if not job.get("source_subtitles_pending") or not isinstance(self.media, Media):
+            return
+        source = self.source_for(job, original=True)
+        metadata = self.media.probe(source)
+        job.pop("source_subtitle_warning", None)
+        try:
+            from .subtitle_detection import detect_subtitle_region
+            region = detect_subtitle_region(self.media, source, metadata)
+        except (ImportError, OSError, RuntimeError, ValueError) as error:
+            region = None
+            job["source_subtitle_warning"] = "Không kiểm tra được phụ đề dính trên hình."
+            self.jobs.log(job, "warning", str(error))
+        directory = self.jobs.directory(job["id"]) / "01-source"
+        safe_tree(directory)
+        try:
+            result = self.media.remove_source_subtitles(source, metadata, region, directory)
+        except (RuntimeError, ValueError) as error:
+            if region is None:
+                raise
+            job["source_subtitle_warning"] = "Đã phát hiện chữ nhưng không xử lý được vùng phụ đề dính trên hình."
+            self.jobs.log(job, "warning", str(error))
+            result = self.media.remove_source_subtitles(source, metadata, None, directory)
+        if result:
+            path, prepared = result
+            selected = job["options"].get("audio_track")
+            original_tracks = sorted(track["index"] for track in metadata["audio_tracks"])
+            prepared_tracks = sorted(track["index"] for track in prepared["audio_tracks"])
+            if selected in original_tracks:
+                job["options"]["audio_track"] = prepared_tracks[original_tracks.index(selected)]
+            job["artifacts"]["subtitle_clean_source"] = str(path)
+            presentation = normalize_presentation(job.get("presentation"))
+            presentation["subtitles"]["enabled"] = True
+            job["presentation"] = presentation
+            metadata = prepared
+        job["metadata"] = metadata
+        job.pop("source_subtitles_pending", None)
 
     def dispatch(self, request):
         self.checkpoint()
@@ -240,6 +281,11 @@ class Engine(StageRunner, ProjectEdits):
             return self.media.probe(self.path(request["source"]))
         if action == "prepare_preview":
             source = self.path(request["source"])
+            if request.get("job_id"):
+                job = self.jobs.load(request["job_id"])
+                if source != self.source_for(job, original=True):
+                    raise ValueError("Video đã chọn không khớp nguồn của dự án.")
+                source = self.source_for(job)
             directory = self.data_dir / "previews"
             directory.mkdir(parents=True, exist_ok=True)
             output = directory / f"{digest('proxy-v2', fingerprint(source))}.mp4"
@@ -259,7 +305,9 @@ class Engine(StageRunner, ProjectEdits):
         if action == "create_project" or (action == "run" and not request.get("job_id")):
             job = self.jobs.create(self.path(request["source"]), job_options(request.get("options", {})),
                                    settings=self.settings, copy_source=bool(request.get("copy_source")),
-                                   new_project=bool(request.get("new_project")))
+                                   new_project=bool(request.get("new_project")),
+                                   prepare_subtitles=request.get("prepare_subtitles") is True)
+            self.prepare_source_subtitles(job)
             self.save_event(job)
             if action == "create_project":
                 return self.jobs.view(job)

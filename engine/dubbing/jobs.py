@@ -191,7 +191,8 @@ class Jobs:
         write_json(directory / ".dubbing-project", {"version": 1, "id": job_id})
         return directory
 
-    def create(self, source, options, *, settings=None, copy_source=False, new_project=False):
+    def create(self, source, options, *, settings=None, copy_source=False, new_project=False,
+               prepare_subtitles=False):
         original = fingerprint(source)
         if not new_project:
             for view in self.list():
@@ -217,6 +218,8 @@ class Jobs:
             "metadata": None, "stages": {stage: {"status": "pending"} for stage in STAGES},
             "artifacts": {}, "exports": [], "presentation": normalize_presentation(),
         }
+        if prepare_subtitles:
+            job["source_subtitles_pending"] = True
         self.register(directory, job_id)
         self.save(job)
         return job

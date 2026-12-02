@@ -379,7 +379,7 @@ async function inspectSource(path: string) {
   videoError.value = false
   activity.value = 'probe'
   operation.value = { action: 'inspect-video', label: activityLabels.probe }
-  const job = await engine(settings.value, 'create_project', { source: path, options: { ...options.value, fit_speech_to_cues: false }, copy_source: copySource.value })
+  const job = await engine(settings.value, 'create_project', { source: path, options: { ...options.value, fit_speech_to_cues: false }, copy_source: copySource.value, prepare_subtitles: true })
   showJob(job)
   focusColumn('video')
   await loadSourceMedia(job)
@@ -397,7 +397,8 @@ function chooseVideo() {
 
 function preparePreview() {
   void perform('proxy', async () => {
-    const { path } = await engine(settings.value, 'prepare_preview', { source: source.value })
+    const job = currentJob.value
+    const { path } = await engine(settings.value, 'prepare_preview', { source: source.value, job_id: job?.artifacts?.subtitle_clean_source ? job.id : undefined })
     sourceUrl.value = await mediaUrl(path)
     usingProxy.value = true
     videoError.value = false
@@ -504,7 +505,7 @@ async function loadSourceMedia(job: Job) {
   sourceUrl.value = ''
   videoError.value = false
   try {
-    const url = await mediaUrl(job.source)
+    const url = await mediaUrl(job.artifacts?.subtitle_clean_source ?? job.source)
     if (request === sourceMediaRequest && currentJob.value?.id === job.id && currentJob.value.source === job.source) sourceUrl.value = url
   } catch {
     if (request === sourceMediaRequest && currentJob.value?.id === job.id) videoError.value = true
@@ -814,7 +815,7 @@ function duplicateProject() {
   void perform('select', async () => {
     const path = await pickVideo()
     if (!path) return
-    showJob(await engine(settings.value, 'create_project', { source: path, options: { ...options.value, fit_speech_to_cues: false }, copy_source: copySource.value, new_project: true }))
+    showJob(await engine(settings.value, 'create_project', { source: path, options: { ...options.value, fit_speech_to_cues: false }, copy_source: copySource.value, new_project: true, prepare_subtitles: true }))
     if (currentJob.value) await loadSourceMedia(currentJob.value)
     navigate('processing')
   }, { action: 'duplicate-project', target: jobId, label: 'Đang tạo dự án riêng…' })
@@ -1138,6 +1139,7 @@ onBeforeUnmount(() => {
       </div>
 
       <div v-if="currentJob?.source_available === false" class="notice warn board-alert"><StudioIcon name="alert" :size="18" /><span>Không tìm thấy video gốc. Chọn lại video để tiếp tục.</span><button class="btn small" :disabled="busy" :aria-busy="isLoading('relink-source', currentJob.id)" @click="relinkSource"><LoadingSpinner v-if="isLoading('relink-source', currentJob.id)" :size="14" />{{ isLoading('relink-source', currentJob.id) ? 'Đang liên kết video…' : 'Chọn lại video' }}</button></div>
+      <div v-if="currentJob?.source_subtitle_warning" class="notice warn board-alert"><StudioIcon name="alert" :size="18" /><span>{{ currentJob.source_subtitle_warning }}</span></div>
       <div v-if="currentJob?.legacy" class="notice warn board-alert"><StudioIcon name="folder" :size="18" /><span>Dự án từ phiên bản cũ cần được chuyển sang thư mục riêng.</span><button class="btn small" :disabled="busy" :aria-busy="isLoading('migrate-project', currentJob.id)" @click="migrateProject"><LoadingSpinner v-if="isLoading('migrate-project', currentJob.id)" :size="14" />{{ isLoading('migrate-project', currentJob.id) ? 'Đang chuyển dữ liệu…' : 'Chuyển thành dự án' }}</button></div>
       <div v-if="currentJob?.error && !processing" class="notice error board-alert"><StudioIcon name="alert" :size="18" /><span>{{ currentJob.error }}</span><button class="btn small" @click="openDetails()">Xem chi tiết</button></div>
 

@@ -111,6 +111,7 @@ export interface Job {
   metadata?: Metadata
   stages?: Partial<Record<StageId, StageRecord>>
   artifacts?: Record<string, string>
+  source_subtitle_warning?: string
   exports?: { path: string; created: string | number; revision: string | number }[]
   settings?: Partial<Settings>
   legacy?: boolean

@@ -9,16 +9,33 @@ from array import array
 from pathlib import Path
 from unittest.mock import patch
 
+import numpy as np
+
 from dubbing.alignment import RATE, align
 from dubbing.jobs import Jobs
 from dubbing.media import Media
 from dubbing.pipeline import Engine
+from dubbing.subtitle_detection import subtitle_region
 
 
 def tone(path, seconds):
     with wave.open(str(path), "wb") as wav:
         wav.setparams((1, 2, RATE, 0, "NONE", "not compressed"))
         wav.writeframes(array("h", [500, -500] * int(RATE * seconds / 2)).tobytes())
+
+
+class SubtitleDetectionTests(unittest.TestCase):
+    def test_requires_changing_text_in_a_recurring_lower_region(self):
+        frames = []
+        for shift in (0, 4, 8):
+            frame = np.zeros((240, 400), dtype=np.uint8)
+            for x in range(112 + shift, 288, 12):
+                frame[190:206, x:x + 3] = 255
+            frames.append(frame)
+        self.assertIsNotNone(subtitle_region(frames))
+        self.assertIsNone(subtitle_region([frames[0]] * 3))
+        self.assertIsNone(subtitle_region([np.roll(frame, -150, axis=0) for frame in frames]))
+        self.assertIsNone(subtitle_region(frames[:2]))
 
 
 class AlignmentTests(unittest.TestCase):
@@ -177,6 +194,55 @@ class ProtocolTests(unittest.TestCase):
 
 @unittest.skipUnless(shutil.which("ffmpeg") and shutil.which("ffprobe"), "FFmpeg/FFprobe absent")
 class MediaTests(unittest.TestCase):
+    def test_new_project_cleans_source_before_processing(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            media = Media({})
+            source = root / "source.mp4"
+            captions = root / "old.srt"
+            captions.write_text("1\n00:00:00,000 --> 00:00:01,000\nOld caption\n", encoding="utf-8")
+            media.ffmpeg([
+                "-f", "lavfi", "-i", "color=black:size=160x120:rate=10:duration=1",
+                "-f", "lavfi", "-i", "sine=frequency=440:duration=1",
+                "-i", str(captions), "-map", "0:v", "-map", "1:a", "-map", "2:s", "-map", "2:s",
+                "-metadata:s:s:0", "language=eng", "-metadata:s:s:1", "language=zho",
+                "-vf", "drawbox=x=40:y=96:w=80:h=8:color=white:t=fill",
+                "-c:v", "libx264", "-c:a", "aac", "-c:s", "mov_text", str(source),
+            ])
+            original = source.read_bytes()
+            self.assertTrue(media.probe(source)["has_subtitle_tracks"])
+            for region in (None, (0.10, 0.75, 0.80, 0.20)):
+                with self.subTest(region=region):
+                    engine = Engine(root, {}, None, lambda _: None)
+                    with patch("dubbing.subtitle_detection.detect_subtitle_region", return_value=region):
+                        project = engine.dispatch({"action": "create_project", "source": str(source),
+                                                   "prepare_subtitles": True, "new_project": True})
+                    cleaned = Path(project["artifacts"]["subtitle_clean_source"])
+                    self.assertTrue(project["presentation"]["subtitles"]["enabled"])
+                    self.assertEqual(project["stages"]["extract"]["status"], "pending")
+                    self.assertEqual(engine.source_for(engine.jobs.load(project["id"])), cleaned)
+                    self.assertFalse(media.probe(cleaned)["has_subtitle_tracks"])
+                    self.assertEqual(source.read_bytes(), original)
+                    for path in (source, cleaned):
+                        output = path.with_suffix(".wav")
+                        media.extract(path, media.probe(path), output)
+                    self.assertEqual(source.with_suffix(".wav").read_bytes(), cleaned.with_suffix(".wav").read_bytes())
+                    pixel = media.ffmpeg(["-i", str(cleaned), "-vf", "crop=2:2:80:100,format=gray",
+                                          "-frames:v", "1", "-f", "rawvideo", "pipe:1"])
+                    self.assertEqual(len(pixel), 4)
+                    self.assertTrue(all(value < 20 if region else value > 220 for value in pixel))
+                    engine.dispatch({"action": "update_project", "job_id": project["id"],
+                                     "presentation": {"subtitles": {"enabled": False}}})
+                    reopened = engine.dispatch({"action": "get_job", "job_id": project["id"]})
+                    self.assertFalse(reopened["presentation"]["subtitles"]["enabled"])
+            plain = root / "plain.mp4"
+            media.ffmpeg(["-i", str(source), "-map", "0:v:0", "-map", "0:a:0", "-c", "copy", str(plain)])
+            engine = Engine(root, {}, None, lambda _: None)
+            project = engine.dispatch({"action": "create_project", "source": str(plain), "prepare_subtitles": True})
+            self.assertNotIn("subtitle_clean_source", project["artifacts"])
+            self.assertFalse(project["presentation"]["subtitles"]["enabled"])
+            self.assertEqual(engine.source_for(engine.jobs.load(project["id"])), plain)
+
     def test_extract_pads_shorter_aac_audio_through_video_end(self):
         with tempfile.TemporaryDirectory() as root:
             root = Path(root)

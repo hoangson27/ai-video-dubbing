@@ -7,6 +7,7 @@ import struct
 import subprocess
 import tempfile
 import wave
+import uuid
 from fractions import Fraction
 from pathlib import Path
 
@@ -190,12 +191,42 @@ class Media:
             "fps": frame_total / duration if frame_total else fps,
             "codec": video["codec_name"], "size": path.stat().st_size,
             "video_index": video["index"], "video_start": video_start, "video_frames": frame_total,
+            "has_subtitle_tracks": any(stream["codec_type"] == "subtitle" for stream in streams),
             "audio_tracks": [
                 {"index": stream["index"], "codec": stream.get("codec_name"),
                  "channels": stream.get("channels"), "language": stream.get("tags", {}).get("language")}
                 for stream in audio
             ],
         }
+
+    def remove_source_subtitles(self, source, metadata, region, directory):
+        # Region coordinates are percentages of the displayed (auto-rotated) picture.
+        filters = []
+        if region:
+            x, y, w, h = region
+            width, height = metadata["display_width"], metadata["display_height"]
+            left, top = max(2, round(width * x)), max(2, round(height * y))
+            right, bottom = min(width - 2, round(width * (x + w))), min(height - 2, round(height * (y + h)))
+            if right - left >= 4 and bottom - top >= 4:
+                filters = ["-vf", f"delogo=x={left}:y={top}:w={right-left}:h={bottom-top}",
+                           "-c:v:0", "libx264", "-crf", "18", "-preset", "fast", "-fps_mode", "passthrough"]
+        if not filters and not metadata["has_subtitle_tracks"]:
+            return None
+        with tempfile.TemporaryDirectory(dir=directory) as temp:
+            part = Path(temp) / source.name
+            self.ffmpeg([
+                "-copyts", *input_format(source), "-i", str(source),
+                "-map", f"0:{metadata['video_index']}", "-map", "0:a?", "-c", "copy",
+                "-avoid_negative_ts", "disabled", *filters, str(part),
+            ])
+            prepared = self.probe(part)
+            if (prepared["has_subtitle_tracks"] or
+                    len(prepared["audio_tracks"]) != len(metadata["audio_tracks"]) or
+                    abs(prepared["duration"] - metadata["duration"]) > 0.1):
+                raise RuntimeError("Video đã xử lý không giữ được thời lượng hoặc các track âm thanh nguồn.")
+            output = directory / f"subtitle-clean-{uuid.uuid4().hex[:12]}{source.suffix.lower()}"
+            part.replace(output)
+            return output, prepared
 
     def extract(self, source: Path, metadata: dict, destination: Path):
         if not metadata["audio_tracks"]:

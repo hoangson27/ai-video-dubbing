@@ -69,9 +69,13 @@ Nhận dạng dùng `faster-whisper` với model mặc định `large-v3-turbo`.
 
 ### Âm lượng và phụ đề của dự án
 
+Khi thêm video vào dự án mới, ứng dụng tự bỏ mọi track phụ đề nguồn trước khi tách âm thanh. Với chữ dính trên hình, ứng dụng dò nét tương phản và hình dạng thay đổi giữa các khung hình mẫu. Khi phát hiện dòng chữ ở vị trí lặp lại gần đáy hình, ứng dụng nội suy vùng đó. Cách dò này không đọc nội dung chữ và không cần gói ngôn ngữ. Chữ ít tương phản, đứng yên, xuất hiện ngắn hoặc nằm ngoài vùng dò có thể còn sót. Vùng xử lý có thể còn vệt trên nền chuyển động.
+
+Bàn làm việc, bản xem thử và bản xuất dùng bản đã xử lý trong thư mục dự án. Tệp nguồn giữ nguyên. Để áp dụng cho video thuộc một dự án đã có, dùng **Chi tiết xử lý → Tạo dự án riêng từ video**.
+
 Mở một dự án rồi dùng thẻ **Âm lượng và phụ đề** ở Bàn dựng, Dự án hoặc Lời thoại. Hai thanh **Âm thanh gốc** và **Giọng lồng tiếng** độc lập trong khoảng **0–100%**, mặc định đều 100%; ví dụ đặt gốc 80% và lồng tiếng 90%. Mức 0% tắt track đó. Âm thanh gốc gồm toàn bộ tiếng nói, nhạc và tiếng động của track nguồn đang chọn. Âm thanh được trộn ở 48kHz stereo, có giới hạn đỉnh để giảm vỡ tiếng.
 
-Bật **Hiển thị phụ đề tiếng Việt trong video xuất** để chọn font, cỡ chữ, màu, đậm/nghiêng, viền, bóng và vị trí. Phụ đề mặc định tắt. Mỗi bản xuất có thêm file `.srt` và `.ass` cùng tên; `.ass` giữ kiểu chữ đã chọn. Bật phụ đề cần render hình nên xuất chậm hơn trường hợp chỉ trộn âm thanh.
+Khi ứng dụng đã xử lý phụ đề nguồn cho dự án mới, tùy chọn **Hiển thị phụ đề tiếng Việt trong video xuất** tự bật để chèn phụ đề mới. Bạn vẫn có thể bật/tắt tùy chọn này và chỉnh font, cỡ chữ, màu, đậm/nghiêng, viền, bóng và vị trí. Mỗi bản xuất có thêm file `.srt` và `.ass` cùng tên. Tệp `.ass` giữ kiểu chữ đã chọn. Ghi phụ đề lên hình cần render nên xuất chậm hơn trường hợp chỉ trộn âm thanh.
 
 Bấm **Lưu âm lượng và phụ đề** để lưu theo dự án. Sau khi có kết quả bước **Đồng bộ**, chọn giây bắt đầu và bấm **Xem thử 10 giây** để nghe/xem bản phối, kể cả thay đổi chưa lưu. Xem thử dùng cùng bộ trộn và trình ghi phụ đề với bản xuất, có thể hủy. Lưu thay đổi trước khi xuất hoặc chạy tự động. Đổi âm lượng/kiểu phụ đề chỉ cập nhật phần xuất, tái sử dụng âm thanh đã đồng bộ; không nhận dạng, dịch hay tạo giọng lại. Tính năng dùng FFmpeg đã có, không cần tải thêm model.
 
