@@ -102,6 +102,19 @@ test('project summaries use saved transcription receipts when cue bodies are not
   assert.doesNotMatch(html, /0 đoạn thoại/)
 })
 
+test('library uses lightweight summary counts and loaded cues override stale counts', async () => {
+  const summary = job('summary', { segment_count: 2696, review_count: 4 })
+  const html = await render({ jobs: [summary] })
+  assert.match(html, /2696 đoạn thoại/)
+  assert.match(html, /4 đoạn cần kiểm tra/)
+
+  const loaded = await render({ jobs: [{ ...summary, segments: [{ text: 'Source', translation: 'Bản dịch' }] }] })
+  assert.match(loaded, /1 đoạn thoại/)
+  assert.doesNotMatch(loaded, /đoạn cần kiểm tra/)
+  const empty = await render({ jobs: [{ ...summary, segment_count: 0 }] })
+  assert.doesNotMatch(empty, /đoạn cần kiểm tra/)
+})
+
 test('unfinished ASR chunk counts are not presented as finalized dialogue counts', async () => {
   const html = await render({ jobs: [job('paused-asr', { status: 'paused', stages: {
     transcribe: { status: 'paused', completed: 2, total: 5, progress_unit: 'chunks' },

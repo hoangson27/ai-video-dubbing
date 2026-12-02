@@ -898,26 +898,24 @@ async function saveReviewSegments(segments: Segment[], all = false) {
   }
   if (!edits.length) { reviewNotice.value = 'Không có bản sửa cần lưu.'; return }
   await perform('edit', async () => {
-    let saved = 0
-    for (const edit of edits) {
-      try {
-        const updated = await engine(settings.value, 'edit_segment', { job_id: job.id, segment_id: edit.id, text: edit.text })
-        if (currentJob.value?.id === job.id) {
-          storeJob(updated)
-          if (segmentAudio.value?.id === edit.id) segmentAudio.value = null
-        } else {
-          const index = jobs.value.findIndex((item) => item.id === job.id)
-          if (index >= 0) jobs.value[index] = mergeProjectUpdate(jobs.value[index]!, updated)
-        }
-        saved += 1
-        reviewNotice.value = `Đã lưu ${saved}/${edits.length} đoạn.`
-        if (all && operation.value?.action === 'save-translations') operation.value.label = `Đang lưu ${saved}/${edits.length} đoạn…`
-      } catch (cause) {
-        reviewError.value = `Đã lưu ${saved}/${edits.length} đoạn. Đoạn ${edit.id}: ${errorMessage(cause)}. Các bản sửa chưa lưu vẫn được giữ.`
-        throw new Error(reviewError.value)
+    try {
+      const edit = edits[0]!
+      const updated = all || edits.length > 1
+        ? await engine(settings.value, 'edit_segments', { job_id: job.id, edits })
+        : await engine(settings.value, 'edit_segment', { job_id: job.id, segment_id: edit.id, text: edit.text })
+      if (currentJob.value?.id === job.id) {
+        storeJob(updated)
+        if (edits.some((item) => item.id === segmentAudio.value?.id)) segmentAudio.value = null
+      } else {
+        const index = jobs.value.findIndex((item) => item.id === job.id)
+        if (index >= 0) jobs.value[index] = mergeProjectUpdate(jobs.value[index]!, updated)
       }
+      reviewNotice.value = `Đã lưu ${edits.length}/${edits.length} đoạn.`
+      hint.value = reviewNotice.value
+    } catch (cause) {
+      reviewError.value = `Chưa xác nhận lưu ${edits.length} đoạn: ${errorMessage(cause)}. Các bản sửa vẫn được giữ để thử lại.`
+      throw new Error(reviewError.value)
     }
-    hint.value = reviewNotice.value
   }, { action: all ? 'save-translations' : 'save-translation', target: all ? job.id : edits[0]!.id,
     label: all ? `Đang lưu 0/${edits.length} đoạn…` : 'Đang lưu bản dịch…' })
 }

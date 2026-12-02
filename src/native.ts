@@ -27,6 +27,7 @@ type EngineActions = {
   get_job: { args: { job_id: string }; result: Job }
   preview_voice: { args: { voice: string; speed: number }; result: { path: string } }
   edit_segment: { args: { job_id: string; segment_id: string; text: string }; result: Job }
+  edit_segments: { args: { job_id: string; edits: { id: string; text: string }[] }; result: Job }
   retranslate_segment: { args: { job_id: string; segment_id: string }; result: Job }
   regenerate_segment: { args: { job_id: string; segment_id: string }; result: Job }
   export: { args: { job_id: string; verify_packets: boolean }; result: Job }

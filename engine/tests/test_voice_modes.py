@@ -7,7 +7,7 @@ from unittest.mock import patch
 
 import test_projects
 from test_workflow import tone
-from dubbing import providers
+from dubbing import jobs, providers, stages
 from dubbing.pipeline import job_options
 
 
@@ -168,7 +168,7 @@ class VoiceModeTests(unittest.TestCase):
 
         def send(event):
             original_send(event)
-            if event["type"] == "project" and event["data"]["segments"] and event["data"]["segments"][0].get("voice_gender_key"):
+            if event["type"] == "progress" and event["message"].startswith("Phân loại giọng đoạn"):
                 pause.touch()
 
         self.engine.send = send
@@ -177,12 +177,95 @@ class VoiceModeTests(unittest.TestCase):
         self.assertEqual(paused["segments"][0]["voice_gender"], "male")
         self.assertEqual(len(self.classifications), 1)
         self.assertEqual(self.voices, [])
+        reopened = self.engine.jobs.load(project['id'])
+        for artifact in ('transcript', 'translation'):
+            stored = json.loads(Path(reopened['artifacts'][artifact]).read_text(encoding='utf-8'))
+            self.assertEqual(stored['segments'][0]['voice_gender'], 'male')
+            self.assertNotIn('voice_gender', stored['segments'][1])
         pause.unlink()
         self.engine.send = original_send
         done = self.run_project(project)
         self.assertEqual(done["status"], "completed")
         self.assertEqual(len(self.classifications), 2)
         self.assertEqual(self.voices, ["male-one", "female-one"])
+
+    def test_classification_bounds_full_snapshots_artifact_writes_and_project_events(self):
+        project = self.create()
+        self.engine.dispatch({'action': 'run', 'job_id': project['id'], 'stop_after': 'translate'})
+        job = self.engine.jobs.load(project['id'])
+        base = job['segments'][0]
+        job['segments'] = [dict(base, id=str(index), start=index * .5, end=index * .5 + .4) for index in range(120)]
+        self.engine.jobs.save(job)
+        self.fixture.events.clear()
+        written = []
+        original = jobs.write_json
+
+        def write_json(path, data):
+            original(path, data)
+            written.append(Path(path))
+
+        with patch.object(jobs, 'write_json', write_json), patch.object(stages, 'write_json', write_json):
+            self.engine.ensure_voice_assignments(job)
+
+        directory = self.engine.jobs.directory(job['id'])
+        self.assertLessEqual(written.count(directory / 'project.json'), 4)
+        for artifact in ('transcript', 'translation'):
+            path = Path(job['artifacts'][artifact])
+            self.assertEqual(written.count(path), 1)
+            stored = json.loads(path.read_text(encoding='utf-8'))
+            self.assertEqual(len(stored['segments']), 120)
+            self.assertTrue(all(row.get('voice_gender_key') for row in stored['segments']))
+        self.assertLessEqual(sum(event['type'] == 'project' for event in self.fixture.events), 1)
+        self.assertEqual(len(self.classifications), 120)
+        self.assertEqual(self.engine.jobs.load(job['id'])['segments'], job['segments'])
+
+    def test_classification_failure_saves_completed_metadata_and_resume_skips_it(self):
+        project = self.create()
+        module = sys.modules['dubbing.voice_gender']
+        original = module.VoiceGenderClassifier.classify
+
+        def fail_second(classifier, audio, start, end):
+            if start >= .5:
+                raise RuntimeError('classification interrupted')
+            return original(classifier, audio, start, end)
+
+        with patch.object(module.VoiceGenderClassifier, 'classify', fail_second):
+            with self.assertRaisesRegex(RuntimeError, 'classification interrupted'):
+                self.run_project(project)
+
+        failed = self.engine.jobs.load(project['id'])
+        self.assertEqual(failed['status'], 'failed')
+        for artifact in ('transcript', 'translation'):
+            stored = json.loads(Path(failed['artifacts'][artifact]).read_text(encoding='utf-8'))
+            self.assertEqual(stored['segments'][0]['voice_gender'], 'male')
+            self.assertNotIn('voice_gender', stored['segments'][1])
+        self.assertEqual(len(self.classifications), 1)
+        done = self.run_project(project)
+        self.assertEqual(done['status'], 'completed')
+        self.assertEqual(len(self.classifications), 2)
+        self.assertEqual(self.voices, ['male-one', 'female-one'])
+
+    def test_replayed_classification_refreshes_artifacts_without_model_work(self):
+        project = self.create()
+        self.engine.dispatch({'action': 'run', 'job_id': project['id'], 'stop_after': 'translate'})
+        job = self.engine.jobs.load(project['id'])
+        audio = Path(job['artifacts']['source_audio'])
+        for row, gender in zip(job['segments'], ('male', 'female')):
+            row.update(voice_gender=gender, voice_gender_confidence=.95,
+                       voice_gender_key=self.engine.voice_assignment_key(row, audio, 'fixture-classifier-v1'))
+            self.engine.jobs.save_segment_progress(job, row)
+        # Simulate a stopped process after durable journal appends, before the
+        # classification boundary can update the transcript and translation.
+        journal = self.engine.jobs.directory(job['id']) / '05-voice' / 'segment-progress.jsonl'
+        self.assertTrue(journal.is_file())
+        reloaded = self.engine.jobs.load(job['id'])
+        self.failure = AssertionError('Replayed classifications must not load a model')
+        self.engine.ensure_voice_assignments(reloaded)
+        for artifact in ('transcript', 'translation'):
+            stored = json.loads(Path(reloaded['artifacts'][artifact]).read_text(encoding='utf-8'))
+            self.assertEqual([row.get('voice_gender') for row in stored['segments']], ['male', 'female'])
+        self.assertFalse(journal.exists())
+        self.assertEqual(self.classifications, [])
 
     def test_imported_wav_is_preserved_until_its_effective_voice_is_changed(self):
         done = self.run_project(self.create())

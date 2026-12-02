@@ -97,6 +97,8 @@ export interface Job {
   error?: string | null
   output?: string | null
   segments: Segment[]
+  segment_count?: number
+  review_count?: number
   warnings: string[]
   options: Options
   presentation?: Presentation

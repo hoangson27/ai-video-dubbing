@@ -229,27 +229,42 @@ test('review saves offline using the existing manual edit API and updates shared
   assert.match(app.reviewNotice.value, /Đã lưu/)
 })
 
-test('bulk review saving keeps remaining drafts when a later cue fails', async () => {
-  let backend
-  const { app, first, calls } = appState(undefined, async (_action, args) => {
-    if (args.segment_id === 'review-2') throw new Error('disk full')
-    const row = backend.segments.find((item) => item.id === args.segment_id)
-    row.translation = args.text
-    row.translation_error = null
-    return structuredClone(backend)
-  })
+test('bulk review saving uses one request and keeps every draft if the batch fails', async () => {
+  const { app, first, calls } = appState('disk full')
   first.segments = [1, 2, 3].map((index) => ({ id: `review-${index}`, text: 'Source', translation: '', start: index, end: index + 1, translation_error: 'Empty output' }))
-  backend = structuredClone(first)
   app.showJob(first)
   for (const row of first.segments) app.drafts.value[row.id] = `Bản sửa ${row.id}`
-  await app.saveReviewSegments(first.segments)
-  assert.deepEqual(calls.map((call) => call.segment_id), ['review-1', 'review-2'])
-  assert.equal(app.currentJob.value.segments[0].translation, 'Bản sửa review-1')
+  await app.saveReviewSegments(first.segments, true)
+  assert.equal(calls.length, 1)
+  assert.equal(calls[0].action, 'edit_segments')
+  assert.deepEqual(calls[0].edits, first.segments.map((row) => ({ id: row.id, text: `Bản sửa ${row.id}` })))
+  assert.equal(app.currentJob.value.segments[0].translation, '')
+  assert.equal(app.drafts.value['review-1'], 'Bản sửa review-1')
   assert.equal(app.drafts.value['review-2'], 'Bản sửa review-2')
   assert.equal(app.drafts.value['review-3'], 'Bản sửa review-3')
-  assert.match(app.reviewError.value, /1\/3/)
-  assert.match(app.reviewError.value, /review-2/)
   assert.match(app.reviewError.value, /disk full/)
+  assert.equal(app.busy.value, false)
+})
+
+test('save all commits many translations once and keeps unrelated drafts and source edits', async () => {
+  const { app, first, calls } = appState(undefined, (_action, args) => ({
+    ...first,
+    segments: first.segments.map((row) => ({ ...row, translation: args.edits.find((edit) => edit.id === row.id)?.text ?? row.translation })),
+  }))
+  first.segments = [1, 2, 3].map((index) => ({ id: `review-${index}`, text: 'Source', translation: 'Old', start: index, end: index + 1 }))
+  app.showJob(first)
+  app.drafts.value['review-1'] = '  Bản sửa một.  '
+  app.drafts.value['review-2'] = 'Bản sửa hai.'
+  app.drafts.value['review-3'] = 'Bản nháp chưa chọn.'
+  app.sourceDrafts.value['review-1'].text = 'Unsaved source'
+  await app.saveReviewSegments(first.segments.slice(0, 2), true)
+  assert.equal(calls.length, 1)
+  assert.equal(calls[0].action, 'edit_segments')
+  assert.deepEqual(calls[0].edits, [{ id: 'review-1', text: 'Bản sửa một.' }, { id: 'review-2', text: 'Bản sửa hai.' }])
+  assert.equal(app.currentJob.value.segments[0].translation, 'Bản sửa một.')
+  assert.equal(app.drafts.value['review-3'], 'Bản nháp chưa chọn.')
+  assert.equal(app.sourceDrafts.value['review-1'].text, 'Unsaved source')
+  assert.match(app.reviewNotice.value, /2\/2/)
   assert.equal(app.busy.value, false)
 })
 

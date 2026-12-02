@@ -108,7 +108,7 @@ fn handle_request(app: &AppHandle, mut request: Value) -> Result<Value, String> 
     let action = request.get("action").and_then(Value::as_str)
         .ok_or("Thiếu thao tác cho Python Engine.")?.to_owned();
     let timeout = match action.as_str() {
-        "probe" | "list_jobs" | "get_job" | "edit_segment" | "get_setup_log" | "open_project" | "update_project" | "edit_source_segment" |
+        "probe" | "list_jobs" | "get_job" | "edit_segment" | "edit_segments" | "get_setup_log" | "open_project" | "update_project" | "edit_source_segment" |
         "open_project_folder" | "open_project_output" | "forget_project" | "delete_project" | "clean_project" => Duration::from_secs(90),
         "check" | "prepare_preview" | "preview_voice" | "preview_presentation" => Duration::from_secs(300),
         "run" | "run_stage" | "create_project" | "export" | "regenerate_segment" | "retranslate_segment" | "import_artifact" | "migrate_project" | "relink_source" | "install_dependencies" => Duration::from_secs(12 * 3600),
@@ -184,7 +184,7 @@ fn handle_request(app: &AppHandle, mut request: Value) -> Result<Value, String> 
     // Leave the marker after a failed cancellation so job recovery can identify it.
     lease.keep_cancel_marker = result.is_err() && matches!(
         action.as_str(),
-        "run" | "run_stage" | "export" | "edit_segment" | "regenerate_segment" | "retranslate_segment"
+        "run" | "run_stage" | "export" | "edit_segment" | "edit_segments" | "regenerate_segment" | "retranslate_segment"
     );
     match result {
         Ok(value) => {

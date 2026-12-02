@@ -195,20 +195,34 @@ class StageRunner:
             audio = Path(job["artifacts"]["source_audio"])
         from .voice_gender import CLASSIFIER_ID, VoiceGenderClassifier
         classifier = None
-        for item in automatic:
-            key = self.voice_assignment_key(item, audio, CLASSIFIER_ID)
-            if item.get("voice_gender_key") == key and item.get("voice_gender") in ("male", "female", "unknown"):
-                continue
-            self.checkpoint()
-            if classifier is None:
-                classifier = VoiceGenderClassifier(self.data_dir)
-            result = classifier.classify(audio, item["start"], item["end"])
-            metadata = {"voice_gender": result["gender"], "voice_gender_confidence": result["confidence"], "voice_gender_key": key}
-            validate_voice_metadata(metadata)
-            item.update(metadata)
-            self.persist_voice_assignments(job)
-            self.progress("synthesize", 51, f"Phân loại giọng đoạn {item['id']}: {item['voice_gender']}.")
-            self.boundary()
+        have_assignments = False
+        try:
+            for item in automatic:
+                key = self.voice_assignment_key(item, audio, CLASSIFIER_ID)
+                if item.get("voice_gender_key") == key and item.get("voice_gender") in ("male", "female", "unknown"):
+                    # A previous process may have saved only the journal, so
+                    # cached assignments also need publishing to the artifacts.
+                    have_assignments = True
+                    continue
+                self.checkpoint()
+                if classifier is None:
+                    classifier = VoiceGenderClassifier(self.data_dir)
+                result = classifier.classify(audio, item["start"], item["end"])
+                metadata = {"voice_gender": result["gender"], "voice_gender_confidence": result["confidence"], "voice_gender_key": key}
+                validate_voice_metadata(metadata)
+                item.update(metadata)
+                have_assignments = True
+                if self.jobs.is_project(job):
+                    self.jobs.save_segment_progress(job, item)
+                else:
+                    self.jobs.save(job)
+                self.progress("synthesize", 51, f"Phân loại giọng đoạn {item['id']}: {item['voice_gender']}.")
+                self.boundary()
+        finally:
+            if have_assignments:
+                # Keep per-cue checkpoints durable, but rebuild full artifacts
+                # and publish a project snapshot only at completion/pause/error.
+                self.persist_voice_assignments(job)
 
     def run_one(self, job, stage, force=False, verify_packets=False):
         if stage not in STAGES:
