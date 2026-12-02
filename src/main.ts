@@ -6,6 +6,7 @@ async function start() {
     const { default: App } = await import('./App.vue')
     const statusLabel = splash?.querySelector('.startup-status')
     createApp(App, {
+      devPathsLocked: import.meta.env.DEV && '__TAURI_INTERNALS__' in window,
       onStartupStatus(status: 'checking' | 'complete') {
         if (status === 'checking') {
           if (statusLabel) statusLabel.textContent = 'Đang kiểm tra hệ thống…'

@@ -141,11 +141,7 @@ async fn pick_directory(app: AppHandle) -> Result<Option<String>, String> {
 
 pub fn run() {
     let mut context = tauri::generate_context!();
-    if profile::dev_root().is_some() {
-        for window in &mut context.config_mut().app.windows {
-            if window.label == "main" { window.create = false; }
-        }
-    }
+    profile::configure_window_identity(context.config_mut());
     let app = tauri::Builder::default()
         .plugin(tauri_plugin_single_instance::init(|app, _, _| {
             if let Some(window) = app.get_webview_window("main") {

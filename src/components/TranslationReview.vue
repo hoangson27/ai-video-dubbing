@@ -43,9 +43,11 @@ const selected = ref('')
 const panel = ref<HTMLElement | null>(null)
 const cueList = ref<HTMLOListElement | null>(null)
 let priorFocus: HTMLElement | null = null
-const rows = computed<ReviewRow[]>(() => props.job.segments.map((segment, index) => ({
+const diagnosedSegments = computed(() => props.job.segments.map((segment, index) => ({
   segment, number: index + 1, warnings: segmentReviewWarnings(segment, props.job.options),
-  changed: hasDraftChange(drafts.value[segment.id], segment.translation),
+})))
+const rows = computed<ReviewRow[]>(() => diagnosedSegments.value.map((row) => ({
+  ...row, changed: hasDraftChange(drafts.value[row.segment.id], row.segment.translation),
 })))
 const dirtyRows = computed(() => rows.value.filter((row) => row.changed))
 const warningRows = computed(() => rows.value.filter((row) => row.warnings.length))
@@ -172,10 +174,7 @@ onBeforeUnmount(() => { if (priorFocus?.isConnected) priorFocus.focus?.({ preven
         </nav>
         <label class="review-search"><span>Tìm đoạn</span><input v-model="query" type="search" aria-label="Tìm cảnh báo" placeholder="Số đoạn, thời gian, lời gốc hoặc bản dịch" /></label>
       </div>
-      <div v-if="error || notice || processing || saving" class="review-messages">
-        <p v-if="error" class="notice error" role="alert"><StudioIcon name="alert" :size="18" />{{ error }}</p>
-        <p v-else-if="saving" class="notice info" role="status"><LoadingSpinner :size="18" />{{ operation?.label }}</p>
-        <p v-else-if="notice" class="notice info" role="status"><StudioIcon name="check" :size="18" />{{ notice }}</p>
+      <div v-if="processing" class="review-messages">
         <div v-if="processing" class="notice warn review-processing"><span>Đang xử lý video. Bạn có thể xem cảnh báo; tạm dừng để chỉnh sửa.</span><button class="btn small" :disabled="pausing" :aria-busy="pausing" @click="$emit('pause')"><template v-if="pausing"><LoadingSpinner :size="15" />Đang chờ tạm dừng</template><template v-else>Tạm dừng để chỉnh sửa</template></button></div>
       </div>
       <div class="review-body">
@@ -199,9 +198,9 @@ onBeforeUnmount(() => { if (priorFocus?.isConnected) priorFocus.focus?.({ preven
           <section class="review-source"><div class="review-field-heading"><h4>Lời gốc</h4><button class="text-button" :disabled="busy" @click="$emit('source', selectedRow.segment)">Sửa lời gốc trên bàn làm việc</button></div><p tabindex="0" aria-label="Lời gốc của đoạn đang chọn">{{ selectedRow.segment.text }}</p></section>
           <label class="review-translation">Bản dịch tiếng Việt<textarea v-model="drafts[selectedRow.segment.id]" :data-review-editor-id="selectedRow.segment.id" aria-label="Bản dịch đang chỉnh sửa" :disabled="busy" maxlength="2000" rows="4" /></label>
           <div class="review-editor-meta"><span>{{ selectedRow.changed ? 'Bản sửa chưa lưu' : 'Nội dung đã lưu' }}</span><span :class="{ invalid: selectedText.trim().length > 2000 }">{{ selectedText.trim().length.toLocaleString('vi') }} / 2.000 ký tự</span></div>
+          <div class="review-editor-actions"><button class="btn primary" :aria-busy="savingSelected" :disabled="!canSave" @click="saveSelected"><LoadingSpinner v-if="savingSelected" :size="17" /><StudioIcon v-else name="check" :size="17" />{{ savingSelected ? operation?.label : canConfirm ? 'Xác nhận bản dịch' : 'Lưu đoạn' }}</button><button class="btn" :disabled="!canNext" @click="nextWarning">Đoạn cảnh báo tiếp</button><span v-if="canConfirm && !savingSelected" class="review-confirm-help">Giữ nguyên nội dung và xác nhận bạn đã rà soát đoạn này.</span></div>
           <p v-if="selectedRow.changed && invalidText(selectedRow.segment)" class="review-validation">{{ invalidText(selectedRow.segment) }}</p>
           <div v-if="selectedRow.changed" class="review-draft-state" :class="{ required: draftState?.needsFix }"><strong>Sau khi lưu bản sửa</strong><p>{{ draftState?.detail }}</p><p v-if="selectedRow.segment.audio_path">Giọng đã có của đoạn này sẽ cần cập nhật theo bản dịch mới.</p></div>
-          <div class="review-editor-actions"><button class="btn primary" :aria-busy="savingSelected" :disabled="!canSave" @click="saveSelected"><LoadingSpinner v-if="savingSelected" :size="17" /><StudioIcon v-else name="check" :size="17" />{{ savingSelected ? operation?.label : canConfirm ? 'Xác nhận bản dịch' : 'Lưu đoạn' }}</button><button class="btn" :disabled="!canNext" @click="nextWarning">Đoạn cảnh báo tiếp</button><span v-if="canConfirm && !savingSelected" class="review-confirm-help">Giữ nguyên nội dung và xác nhận bạn đã rà soát đoạn này.</span></div>
           <div v-if="selectedRow.warnings.length" class="review-warning-details"><h4>Lý do và hướng xử lý</h4><ul class="review-reasons" aria-label="Lý do cần kiểm tra">
             <li v-for="warning in selectedRow.warnings" :key="warning.code" :class="warning.impact"><StudioIcon :name="warning.impact === 'required' ? 'alert' : 'lines'" :size="17" /><div><h4>{{ warning.title }}</h4><p>{{ warning.detail }}</p><p class="review-reason-impact">{{ warning.tts }}</p><p v-if="warning.action" class="review-reason-action">{{ warning.action }}</p></div></li>
           </ul></div>
@@ -209,7 +208,17 @@ onBeforeUnmount(() => { if (priorFocus?.isConnected) priorFocus.focus?.({ preven
         </section>
         <section v-else class="review-detail review-empty"><StudioIcon name="check" :size="32" /><h3>{{ warningRows.length || dirtyRows.length ? 'Chọn một đoạn để rà soát' : 'Không còn cảnh báo bản dịch' }}</h3><p>{{ warningRows.length || dirtyRows.length ? 'Đổi bộ lọc hoặc tìm kiếm để xem các đoạn khác.' : 'Bạn có thể đóng màn hình này để tiếp tục trên bàn làm việc.' }}</p><p>Cảnh báo nội dung, ngôn ngữ và thời gian không tự chặn tạo giọng. Các đoạn thiếu chữ hoặc số cần được sửa để tạo giọng mới.</p></section>
       </div>
-      <footer class="review-footer"><div><p>Các bộ lọc dựa trên dữ liệu đã lưu. Bản sửa chỉ có hiệu lực sau khi lưu.</p><p v-if="invalidDirtyRow" class="review-validation">Đoạn {{ invalidDirtyRow.number }}: {{ invalidText(invalidDirtyRow.segment) }}</p><p v-else-if="dirtyRows.length">Lưu tất cả áp dụng cho {{ dirtyRows.length }} bản dịch đã sửa của dự án này.</p></div><div class="review-footer-actions"><button class="btn" @click="$emit('close')">Đóng</button><button class="btn primary" :aria-busy="savingAll" :disabled="!canSaveAll" @click="saveAll"><LoadingSpinner v-if="savingAll" :size="17" /><StudioIcon v-else name="check" :size="17" />{{ savingAll ? operation?.label : `Lưu tất cả bản sửa (${dirtyRows.length})` }}</button></div></footer>
+      <footer class="review-footer">
+        <div class="review-footer-copy">
+          <p v-if="error" class="review-validation" role="alert">{{ error }}</p>
+          <p v-else-if="saving" class="review-feedback" role="status"><LoadingSpinner :size="14" />{{ operation?.label }}</p>
+          <p v-else-if="notice" class="review-feedback" role="status"><StudioIcon name="check" :size="14" />{{ notice }}</p>
+          <p v-else>Các bộ lọc dựa trên dữ liệu đã lưu.</p>
+          <p v-if="invalidDirtyRow" class="review-validation">Đoạn {{ invalidDirtyRow.number }}: {{ invalidText(invalidDirtyRow.segment) }}</p>
+          <p v-else-if="dirtyRows.length && !saving">Có {{ dirtyRows.length }} bản dịch đã sửa cần lưu.</p>
+        </div>
+        <div class="review-footer-actions"><button class="btn" @click="$emit('close')">Đóng</button><button class="btn primary" :aria-busy="savingAll" :disabled="!canSaveAll" @click="saveAll"><LoadingSpinner v-if="savingAll" :size="17" /><StudioIcon v-else name="check" :size="17" />{{ savingAll ? operation?.label : `Lưu tất cả bản sửa (${dirtyRows.length})` }}</button></div>
+      </footer>
     </section>
   </div>
 </template>
@@ -300,7 +309,10 @@ onBeforeUnmount(() => { if (priorFocus?.isConnected) priorFocus.focus?.({ preven
 .review-empty h3 { font-size: 17px; color: var(--text); }
 .review-empty p { max-width: 58ch; font-size: 12px; line-height: 1.7; }
 .review-footer { display: flex; align-items: center; justify-content: space-between; gap: 15px; border-top: 1px solid var(--line); padding: 13px 24px; background: #f8fafc; }
+.review-footer-copy { display: grid; align-content: center; min-width: 0; height: 42px; overflow-y: auto; scrollbar-width: thin; overflow-wrap: anywhere; }
+.review-footer-copy:has(p[role=alert]) { align-content: start; }
 .review-footer p { font-size: 11px; color: var(--muted); line-height: 1.6; }
+.review-footer .review-feedback { display: flex; align-items: center; gap: 5px; color: var(--accent); }
 .review-footer p.review-validation { color: var(--error); }
 .review-footer-actions { display: flex; align-items: center; flex: none; gap: 8px; }
 @media (max-width: 1050px) {

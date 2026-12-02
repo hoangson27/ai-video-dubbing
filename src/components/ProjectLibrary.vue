@@ -20,7 +20,7 @@ const filteredJobs = computed(() => {
 })
 const status = (job: Job) => job.status === 'running' && job.id === props.currentId && props.busy ? 'Đang chạy' : jobStatusLabels[job.status]
 const transcriptSummary = (job: Job) => {
-  if (job.segments.length) return `${job.segments.length} đoạn thoại`
+  if (job.segments.length || job.segment_count) return `${job.segments.length || job.segment_count} đoạn thoại`
   const receipt = job.stages?.transcribe
   if (receipt?.progress_unit === 'chunks' && receipt.total) return `Nhận dạng ${receipt.completed ?? 0}/${receipt.total} khối âm thanh`
   if (receipt?.total && receipt.total > 0) return `${receipt.total} đoạn thoại`
@@ -28,7 +28,9 @@ const transcriptSummary = (job: Job) => {
   if (receipt?.status === 'stale') return 'Có lời gốc cần cập nhật'
   return 'Chưa có lời thoại'
 }
-const reviewCount = (job: Job) => job.segments.filter((segment) => segmentReviewWarnings(segment, job.options).length > 0).length
+const reviewCount = (job: Job) => job.segments.length
+  ? job.segments.filter((segment) => segmentReviewWarnings(segment, job.options).length > 0).length
+  : job.segment_count === 0 ? 0 : job.review_count ?? 0
 const exportCount = (job: Job) => job.exports?.length || (job.output ? 1 : 0)
 </script>
 

@@ -3,12 +3,14 @@ import json
 import math
 import os
 import shutil
+import struct
 import subprocess
 import tempfile
+import wave
 from fractions import Fraction
 from pathlib import Path
 
-from .alignment import RATE
+from .alignment import BLOCK, RATE
 
 DEMUXERS = {".mp4": "mov", ".mov": "mov", ".mkv": "matroska"}
 NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
@@ -72,6 +74,48 @@ def validate_video(path):
 
 def input_format(path):
     return ["-protocol_whitelist", "file,pipe", "-f", DEMUXERS[path.suffix.lower()]]
+
+
+def complete_pcm_wav(path):
+    """Only bypass conversion for a complete, correctly framed PCM WAV."""
+    try:
+        with path.open('rb') as stream:
+            header = stream.read(12)
+            if len(header) != 12 or header[:4] != b'RIFF' or header[8:] != b'WAVE':
+                return False
+            end = int.from_bytes(header[4:8], 'little') + 8
+            stream.seek(0, os.SEEK_END)
+            if stream.tell() != end:
+                return False
+            stream.seek(12)
+            while stream.tell() < end:
+                if end - stream.tell() < 8:
+                    return False
+                chunk = stream.read(8)
+                if len(chunk) != 8:
+                    return False
+                size = int.from_bytes(chunk[4:8], 'little')
+                next_chunk = stream.tell() + size + (size & 1)
+                if next_chunk > end:
+                    return False
+                if chunk[:4] == b'fmt ':
+                    # wave.open ignores byte rate/block alignment and rounds
+                    # sample widths up; require the exact PCM16 core header.
+                    if size < 16 or stream.read(16) != struct.pack('<HHIIHH', 1, 1, RATE, RATE * 2, 2, 16):
+                        return False
+                stream.seek(next_chunk)
+            stream.seek(0)
+            with wave.open(stream, 'rb') as wav:
+                if (wav.getnchannels(), wav.getsampwidth(), wav.getframerate(), wav.getcomptype()) != (1, 2, RATE, 'NONE'):
+                    return False
+                frames = wav.getnframes()
+                for offset in range(0, frames, BLOCK):
+                    length = min(BLOCK, frames - offset)
+                    if len(wav.readframes(length)) != length * 2:
+                        return False
+                return not wav.readframes(1)
+    except (OSError, EOFError, wave.Error):
+        return False
 
 
 class Media:
@@ -165,6 +209,11 @@ class Media:
         ])
 
     def retime(self, source: Path, destination: Path, speed: float):
+        if source.resolve() == destination.resolve() or (source.is_file() and destination.exists() and source.samefile(destination)):
+            raise ValueError("Đường dẫn âm thanh đầu ra trùng với tệp nguồn.")
+        if speed == 1 and complete_pcm_wav(source):
+            shutil.copyfile(source, destination)
+            return
         filters = ["-af", f"atempo={speed:.8f}"] if speed != 1 else []
         self.ffmpeg([
             "-y", "-protocol_whitelist", "file,pipe", "-i", str(source), "-vn",

@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, nextTick, ref, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import StudioIcon from './StudioIcon.vue'
 import LoadingSpinner from './LoadingSpinner.vue'
 import type { OperationFeedback } from '../loading'
@@ -19,7 +19,7 @@ const props = defineProps<{
   mediaLoading?: boolean
   seekRequest?: { time: number; nonce: number } | null
 }>()
-const emit = defineEmits<{ pick: []; failed: []; proxy: [] }>()
+const emit = defineEmits<{ pick: []; failed: []; proxy: []; rememberPosition: [url: string, time: number] }>()
 
 const video = ref<HTMLVideoElement | null>(null)
 const pendingSeek = ref<number | null>(null)
@@ -31,6 +31,13 @@ const loading = computed(() => !!preparing.value || (!!props.videoUrl && !props.
 const loadingLabel = computed(() => pending('prepare-proxy') ? 'Đang tạo bản xem trước…' : props.probing || pending('inspect-video') ? 'Đang đọc thông tin video…' : 'Đang tải video…')
 function videoReady() { buffering.value = false; applyPendingSeek() }
 function videoFailed() { buffering.value = false; emit('failed') }
+onMounted(applyPendingSeek)
+onBeforeUnmount(() => {
+  const player = video.value
+  if (pendingSeek.value === null && !seekNotice.value && player && !props.videoError && player.readyState >= 1 && Number.isFinite(player.currentTime)) {
+    emit('rememberPosition', props.videoUrl, player.currentTime)
+  }
+})
 watch(() => props.videoUrl, (url) => { buffering.value = !!url && !props.videoError }, { flush: 'sync' })
 watch(() => props.videoError, (failed) => { if (failed) buffering.value = false }, { flush: 'sync' })
 

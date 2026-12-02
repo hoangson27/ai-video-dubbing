@@ -152,13 +152,18 @@ class ProjectEdits:
         changed_overrides = {identity: label for identity, label in overrides.items()
                              if by_id[identity].get("voice_gender_override", "auto") != label}
         before_voices = {item["id"]: selected_voice(item, before_options) for item in job["segments"]}
-        optional = {'character_names', 'addressing', 'pronunciations'}
+        optional_defaults = {'character_names': '', 'addressing': '', 'pronunciations': '', 'fit_speech_to_cues': False}
         changed_options = {key for key in before_options.keys() | options.keys()
-                           if before_options.get(key, '' if key in optional else None) != options.get(key, '' if key in optional else None)}
+                           if before_options.get(key, optional_defaults.get(key)) != options.get(key, optional_defaults.get(key))}
         changed_settings = {key for key in settings if before_settings.get(key, self.settings.get(key)) != settings[key]}
         if before_penalty == after_penalty:
             changed_settings.discard('translation_repeat_penalty')
         presentation_changed = presentation != before_presentation
+        fit_changed = 'fit_speech_to_cues' in changed_options
+        alignment_before = None
+        if fit_changed:
+            alignment_before = (job['artifacts']['dubbed'] if self.valid_stage(job, 'align') else
+                                job['artifacts'].get('alignment_before'))
         job.update(options=options, settings=settings, mode=mode, presentation=presentation)
         for identity, label in changed_overrides.items():
             by_id[identity]["voice_gender_override"] = label
@@ -171,8 +176,10 @@ class ProjectEdits:
             invalidate(job, "translate", translations=True)
         elif changed_options & {"voice", "speed", "voice_mode", "male_voice", "female_voice", 'pronunciations'} or changed_settings & {"tts_model_path", "tts_device"}:
             invalidate(job, "synthesize")
-        elif "alignment" in changed_settings:
+        elif fit_changed or "alignment" in changed_settings:
             invalidate(job, "align")
+            if alignment_before:
+                job['artifacts']['alignment_before'] = alignment_before
         elif changed_settings & {"output_format", "output_dir"}:
             invalidate(job, "mux")
         elif presentation_changed:
@@ -195,6 +202,59 @@ class ProjectEdits:
         if item is None:
             raise ValueError("Không tìm thấy đoạn lời thoại.")
         return item
+
+    @staticmethod
+    def validate_translation_edits(job, edits):
+        if not isinstance(edits, list) or not edits or len(edits) > len(job['segments']):
+            raise ValueError('Danh sách bản sửa không hợp lệ.')
+        by_id = {item['id']: item for item in job['segments']}
+        seen = set()
+        validated = []
+        for edit in edits:
+            identity = edit.get('id') if isinstance(edit, dict) else None
+            if not isinstance(identity, str) or identity not in by_id or identity in seen:
+                raise ValueError('ID đoạn cần lưu bị trùng hoặc không tồn tại.')
+            text = edit.get('text')
+            if not isinstance(text, str) or not text.strip() or len(text) > 2000:
+                raise ValueError(f'Đoạn {identity}: bản dịch phải có từ 1 đến 2.000 ký tự.')
+            seen.add(identity)
+            validated.append((by_id[identity], text.strip()))
+        return validated
+
+    def apply_translation_edit(self, job, item, text, action, generation_issue=None):
+        issue = generation_issue or self.translation_warning(item['text'], text, job['options'].get('target_language', 'vi'))
+        if action == 'retranslate_segment' and text == item.get('translation') and not item.get('translation_generation_issue'):
+            issue = issue or item.get('translation_error')
+        text_changed = text != item.get('translation')
+        item.update(translation=text, translation_stale=False, translation_needs_review=bool(issue), translation_error=issue,
+                    translation_manual=action == 'edit_segment', translation_generation_issue=generation_issue)
+        if text_changed:
+            item.update(audio_path=None, audio_key=None, audio_manual=False, warning=None)
+            item.pop('spoken_text', None)
+            item.pop('spoken_text_version', None)
+        item['duration_warning'] = duration_warning(item)
+        item.setdefault('edits', []).append({'kind': action, 'created': time.time(), 'revision': job.get('revision', 0) + 1})
+
+    def finish_translation_edits(self, job, identity):
+        if all(isinstance(segment.get('translation'), str) and not segment.get('translation_stale')
+               for segment in job['segments']):
+            job['translation_identity'] = identity if identity is not None else self.effective_translation_identity(job)
+            job['translation_key'] = self.translation_signature(job, job['translation_identity'])
+            job['stages']['translate'].update(status='ready', key=job['translation_key'])
+        else:
+            job['stages']['translate']['status'] = 'stale'
+
+    def edit_segments(self, job, edits):
+        identity = self.effective_translation_identity(job, resolve_model=False)
+        self.reconcile_translation(job, identity=identity)
+        for item, text in edits:
+            self.apply_translation_edit(job, item, text, 'edit_segment')
+        invalidate(job, 'synthesize')
+        self.finish_translation_edits(job, identity)
+        self.persist_translation(job)
+        job['status'] = 'edited'
+        # The context manager commits and publishes the batch once at its boundary.
+        self.boundary()
 
     def segment_action(self, job, request):
         action = request["action"]
@@ -231,27 +291,10 @@ class ProjectEdits:
             if not isinstance(text, str) or (action != 'retranslate_segment' and (not text.strip() or len(text) > 2000)):
                 raise ValueError("Bản dịch phải có từ 1 đến 2.000 ký tự.")
             text = text if action == 'retranslate_segment' else text.strip()
-            text_changed = text != item.get('translation')
-            issue = generation_issue or self.translation_warning(item['text'], text, job['options'].get('target_language', 'vi'))
-            if action == 'retranslate_segment' and text == item.get('translation') and not item.get('translation_generation_issue'):
-                issue = issue or item.get('translation_error')
-            item.update(translation=text, translation_stale=False, translation_needs_review=bool(issue), translation_error=issue,
-                        translation_manual=action == "edit_segment", translation_generation_issue=generation_issue)
-            if text_changed:
-                item.update(audio_path=None, audio_key=None, audio_manual=False, warning=None)
-                item.pop('spoken_text', None)
-                item.pop('spoken_text_version', None)
-            item['duration_warning'] = duration_warning(item)
-            item.setdefault("edits", []).append({"kind": action, "created": time.time(), "revision": job.get("revision", 0) + 1})
+            self.apply_translation_edit(job, item, text, action, generation_issue)
             invalidate(job, "synthesize")
             self.persist_translation(job)
-            if all(isinstance(segment.get('translation'), str)
-                   and not segment.get("translation_stale") for segment in job["segments"]):
-                job["translation_identity"] = identity if identity is not None else self.effective_translation_identity(job)
-                job["translation_key"] = self.translation_signature(job, job['translation_identity'])
-                job["stages"]["translate"].update(status="ready", key=job["translation_key"])
-            else:
-                job['stages']['translate']['status'] = 'stale'
+            self.finish_translation_edits(job, identity)
         job["status"] = "edited"
         # working() durably saves and publishes the final edit before returning.
         if action != 'edit_segment':

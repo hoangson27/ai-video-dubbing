@@ -288,6 +288,12 @@ class TranslationTests(unittest.TestCase):
         self.assertEqual(identity["model"], "qwen2.5:3b")
         self.assertIsNone(identity["digest"])
 
+    def test_identity_resolves_an_untagged_listing_as_latest(self):
+        model = {"name": "example/translator", "size": 10, "digest": "sha256:local"}
+        with patch.object(providers, "ollama_models", return_value=[model]):
+            identity = providers.translation_identity({"ollama_model": "example/translator:latest"})
+        self.assertEqual(identity["digest"], "sha256:local")
+
     def test_stage_device_overrides_old_global_mode_for_ollama(self):
         options = []
         def request(endpoint, payload=None, **_):

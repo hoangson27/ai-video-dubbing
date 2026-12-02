@@ -12,6 +12,7 @@ from contextlib import contextmanager
 from pathlib import Path
 
 from .presentation import normalize_presentation
+from .review_summary import review_count
 
 STAGES = ("probe", "extract", "transcribe", "translate", "synthesize", "align", "mux")
 FOLDERS = ("01-source", "02-audio", "03-transcript", "04-translation", "05-voice", "06-aligned", "07-output", "logs")
@@ -354,7 +355,13 @@ class Jobs:
                 job.setdefault('stages', {}).setdefault('synthesize', {}).update(progress)
         return job
 
-    def load(self, job_id):
+    @staticmethod
+    def _summary(job):
+        segments = job.get('segments', [])
+        return {**job, 'segments': [], 'segment_count': len(segments),
+                'review_count': review_count(segments, job.get('options', {}))}
+
+    def load(self, job_id, *, include_segments=True):
         directory = self.directory(job_id)
         path = directory / ("project.json" if (directory / ".dubbing-project").is_file() else "job.json")
         if not path.is_file():
@@ -364,8 +371,10 @@ class Jobs:
             raise ValueError("Manifest không khớp mã dự án.")
         if self.is_project(job):
             self._replay_voice(job, directory)
+            if not include_segments:
+                job = self._summary(job)
             return self._paths(job, directory, False)
-        return job
+        return job if include_segments else self._summary(job)
 
     def recover(self, job):
         """Called only under the engine mutation lock, never during reads."""
@@ -425,7 +434,11 @@ class Jobs:
             log.write(f"[{level}] {message}\n")
 
     def view(self, job, include_segments=True):
+        if not include_segments and (job.get('segments') or 'segment_count' not in job or 'review_count' not in job):
+            job = self._summary(job)
         public = copy.deepcopy(job)
+        if include_segments:
+            public['segment_count'] = len(job.get('segments', []))
         public.setdefault('options', {}).setdefault('target_language', 'vi')
         public.pop("cancel_path", None)
         public.pop("pending_output", None)
@@ -459,7 +472,7 @@ class Jobs:
         ids.difference_update(index.get("forgotten", []))
         for identity in ids:
             try:
-                jobs.append(self.load(identity))
+                jobs.append(self.load(identity, include_segments=False))
             except (OSError, ValueError, KeyError, TypeError):
                 continue
         return [self.view(job, False) for job in sorted(jobs, key=lambda job: -job.get("updated", 0))]

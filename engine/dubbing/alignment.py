@@ -1,11 +1,11 @@
 import math
 import wave
-from array import array
 from pathlib import Path
 
 RATE = 48_000
 MAX_FIT_SPEED = 1.30
 MAX_TAIL_GAP = 0.75
+TIMING_TOLERANCE = round(RATE * 0.02)
 BLOCK = 16_384
 
 
@@ -26,14 +26,18 @@ def write_silence(output, frames, checkpoint):
 
 
 def write_normalized(output, path, frames, checkpoint):
+    import numpy as np
+
     peak = 0
     power = 0
     with wave.open(str(path), "rb") as wav:
         for offset in range(0, frames, BLOCK):
             checkpoint()
-            samples = array("h", wav.readframes(min(BLOCK, frames - offset)))
-            peak = max(peak, max(map(abs, samples), default=0))
-            power += sum(sample * sample for sample in samples)
+            samples = np.frombuffer(wav.readframes(min(BLOCK, frames - offset)), dtype='<i2').astype(np.int64)
+            peak = max(peak, int(np.abs(samples).max(initial=0)))
+            # PCM16 squares and a BLOCK-sized reduction fit int64; accumulate
+            # block totals as Python integers so long clips cannot overflow.
+            power += int(np.sum(samples * samples, dtype=np.int64))
         if not peak:
             write_silence(output, frames, checkpoint)
             return
@@ -42,15 +46,18 @@ def write_normalized(output, path, frames, checkpoint):
         wav.rewind()
         for offset in range(0, frames, BLOCK):
             checkpoint()
-            samples = array("h", wav.readframes(min(BLOCK, frames - offset)))
-            for index, sample in enumerate(samples):
-                position = offset + index
-                envelope = min(1.0, position / fade, (frames - 1 - position) / fade) if fade else 1.0
-                samples[index] = round(sample * gain * envelope)
-            output.writeframesraw(samples.tobytes())
+            samples = np.frombuffer(wav.readframes(min(BLOCK, frames - offset)), dtype='<i2')
+            if fade:
+                positions = np.arange(offset, offset + samples.size, dtype=np.float64)
+                envelope = np.minimum(1.0, np.minimum(positions / fade, (frames - 1 - positions) / fade))
+            else:
+                envelope = 1.0
+            # Preserve the scalar multiplication order and round-to-even before
+            # converting back to little-endian PCM16.
+            output.writeframesraw(np.rint(samples * gain * envelope).astype('<i2').tobytes())
 
 
-def align(segments: list[dict], duration: float, destination: Path, retime, checkpoint) -> dict[str, str]:
+def align(segments: list[dict], duration: float, destination: Path, retime, checkpoint, *, fit_speech_to_cues: bool = False) -> dict[str, str]:
     """Lay out PCM audio in non-overlapping video-relative slots."""
     total = round(duration * RATE)
     if total <= 0 or 2 * total >= (2**32 - 44):
@@ -76,18 +83,21 @@ def align(segments: list[dict], duration: float, destination: Path, retime, chec
                 if capacity > 0:
                     source = Path(segment["audio_path"])
                     length = frame_count(source)
-                    if length > capacity:
-                        speed = min(MAX_FIT_SPEED, length / capacity)
+                    target = capacity
+                    if fit_speech_to_cues and original_capacity > 0 and length - original_capacity > TIMING_TOLERANCE:
+                        target = original_capacity
+                    if length > target:
+                        speed = min(MAX_FIT_SPEED, length / target)
                         retime(source, fitted, speed)
                         if fitted.is_file():
                             source = fitted
                             length = frame_count(fitted)
                         if length > capacity:
-                            if length - capacity > RATE * 0.02:
+                            if length - capacity > TIMING_TOLERANCE:
                                 notes.append("Lời đọc vượt khung và đã được cắt. Hãy rút ngắn bản dịch.")
                             length = capacity
                     used_gap = max(0, length - max(0, original_capacity))
-                    if used_gap > RATE * 0.02:
+                    if used_gap > TIMING_TOLERANCE:
                         notes.append(f'Lời đọc dùng thêm {used_gap / RATE:.3f} giây khoảng nghỉ sau đoạn.')
                     write_silence(output, start - cursor, checkpoint)
                     write_normalized(output, source, length, checkpoint)

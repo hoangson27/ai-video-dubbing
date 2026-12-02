@@ -10,6 +10,7 @@ export interface Presentation {
   }
 }
 export type PresentationInput = { audio?: Partial<Presentation['audio']>; subtitles?: Partial<Presentation['subtitles']> }
+export type AlignmentPreview = 'before' | 'current'
 
 export function presentationDefaults(value?: PresentationInput): Presentation {
   return {
@@ -34,8 +35,13 @@ export function presentationValidation(value: Presentation) {
   return ''
 }
 
-export function presentationPreviewBlock(job: Job | null, start: number) {
-  if (!job?.metadata || !job.artifacts?.dubbed || job.stages?.align?.status !== 'ready') return 'Hoàn tất bước Đồng bộ để xem thử âm lượng và phụ đề.'
+export function presentationPreviewBlock(job: Job | null, start: number, alignment: AlignmentPreview = 'current') {
+  if (!job?.metadata) return 'Hoàn tất bước Đồng bộ để xem thử âm lượng và phụ đề.'
+  if (alignment === 'before') {
+    if (!job.artifacts?.alignment_before) return 'Chưa có bản xem thử trước điều chỉnh.'
+  } else if (!job.artifacts?.dubbed || job.stages?.align?.status !== 'ready') {
+    return 'Hoàn tất bước Đồng bộ để xem thử âm lượng và phụ đề.'
+  }
   if (job.source_available === false) return 'Chọn lại video gốc để xem thử.'
   if (!Number.isFinite(start) || start < 0 || start >= job.metadata.duration) return 'Mốc xem thử cần nằm trong thời lượng video.'
   return ''

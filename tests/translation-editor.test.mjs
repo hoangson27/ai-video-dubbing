@@ -280,19 +280,16 @@ test('manual selection, pagination, search, review filtering and shared selectio
   }
 })
 
-test('scrolling upward in the list pauses follow until the button resumes it', async (t) => {
+test('manually scrolling the list pauses follow until the button resumes it', async (t) => {
   const editor = editorState(makeJob(65), { view: 'voice', processing: true, activeStage: 'synthesize' })
   t.after(editor.unmount)
   const dom = columnScroll(editor)
   editor.props.progressId = 'cue-33'
   await flushEditor()
-  const list = editor.nodes().find((node) => node.type === 'ol')
-  const wheel = list.props.onWheelPassive
+  const viewport = editor.nodes().find((node) => node.props?.class === 'cue-list-viewport')
+  const wheel = viewport.props.onWheelPassive
   assert.equal(typeof wheel, 'function')
   wheel({ deltaY: 30 })
-  await flushEditor()
-  assert.equal(editor.button('Theo dõi mới nhất').props['aria-pressed'], true)
-  wheel({ deltaY: -30 })
   await flushEditor()
   editor.props.progressId = 'cue-64'
   await flushEditor()
@@ -466,13 +463,13 @@ test('each output column keeps an independent follow preference', async (t) => {
 test('translation errors show a review count and their reason beside the affected translation', async () => {
   const job = makeJob()
   job.segments[2].translation_needs_review = true
-  const html = await render(editorProps(job))
+  const html = await render(editorProps(job, { selectedId: 'cue-1' }))
   assert.match(html, /<button[^>]*aria-pressed="false"[^>]*>[^]*?Cần kiểm tra \(2\)/)
   const rows = [...html.matchAll(/<li\b[^>]*>[^]*?<\/li>/g)].map((match) => match[0])
-  assert.match(rows[1], /Lỗi dịch đoạn 2/)
+  assert.match(rows[1], /Cần xem lại/)
   assert.match(rows[1], /Bản dịch 2/)
   assert.doesNotMatch(rows[0], /Lỗi dịch đoạn 2/)
-  assert.match(html, /Lời gốc hoặc ngữ cảnh đã thay đổi/)
+  assert.match(html, /Chi tiết đoạn thoại[^]*?Lỗi dịch đoạn 2/)
 })
 
 test('pending untranslated cues are excluded from review counts and changed-source explanations', async (t) => {
@@ -483,7 +480,9 @@ test('pending untranslated cues are excluded from review counts and changed-sour
   const editor = editorState(job)
   t.after(editor.unmount)
   for (const row of editor.rows().slice(0, 2)) assert.doesNotMatch(editor.text(row), /Lời gốc.*thay đổi|Cần xem lại/)
-  assert.match(editor.text(editor.rows()[2]), /Lời gốc đã thay đổi/)
+  editor.select('cue-2')
+  await vue.nextTick()
+  assert.match(inspectorText(editor), /Lời gốc đã thay đổi/)
   editor.button('Cần kiểm tra (1)').props.onClick()
   await vue.nextTick()
   assert.equal(editor.rows().length, 1)
@@ -523,6 +522,8 @@ test('language review warnings retain editable output and allow voice generation
   assert.deepEqual(actions, [['regenerate', 'cue-0'], ['export'], ['save', 'cue-0']])
 })
 
+const inspectorText = (editor) => editor.text(editor.nodes().find((node) => node.props?.class === 'cue-inspector'))
+
 test('recognition and duration advisories share the filter and spoken form is inspectable', async (t) => {
   const job = makeJob(3, [])
   job.segments[0].asr_warning = 'Nghe lại lời gốc.'
@@ -532,8 +533,8 @@ test('recognition and duration advisories share the filter and spoken form is in
   job.segments[0].spoken_text = 'Giôn gặp An Na.'
   const editor = editorState(job, { view: 'voice', embedded: true })
   t.after(editor.unmount)
-  assert.match(editor.text(editor.rows()[0]), /Nội dung đã tạo giọng: Giôn gặp An Na\./)
-  assert.match(editor.text(editor.rows()[0]), /Nghe lại lời gốc\./)
+  assert.match(inspectorText(editor), /Nội dung đã tạo giọng: Giôn gặp An Na\./)
+  assert.match(inspectorText(editor), /Nghe lại lời gốc\./)
   assert.match(editor.text(editor.rows()[1]), /Cần xem lại/)
   editor.button('Cần kiểm tra (2)').props.onClick()
   await vue.nextTick()
@@ -541,11 +542,11 @@ test('recognition and duration advisories share the filter and spoken form is in
   assert.equal(editor.button('Tạo lại giọng').props.disabled, false)
   editor.select('cue-1')
   await vue.nextTick()
-  assert.match(editor.text(editor.rows()[1]), /Kiểm tra nhịp đọc\./)
+  assert.match(inspectorText(editor), /Kiểm tra nhịp đọc\./)
   editor.select('cue-0')
   editor.props.job.segments[0].audio_path = null
   await vue.nextTick()
-  assert.doesNotMatch(editor.text(editor.rows()[0]), /Nội dung đã tạo giọng/)
+  assert.doesNotMatch(inspectorText(editor), /Nội dung đã tạo giọng/)
 })
 
 test('review filter resets pagination and shows only error segments across the project', async (t) => {
@@ -558,9 +559,7 @@ test('review filter resets pagination and shows only error segments across the p
   await vue.nextTick()
   assert.equal(editor.button('Cần kiểm tra (3)').props['aria-pressed'], true)
   assert.equal(editor.rows().length, 3)
-  assert.deepEqual(editor.rows().map((row) => editor.text(row).match(/Lỗi dịch đoạn \d+/)?.[0]), [
-    'Lỗi dịch đoạn 2', 'Lỗi dịch đoạn 34', 'Lỗi dịch đoạn 65',
-  ])
+  assert.ok(editor.rows().every((row) => editor.text(row).includes('Cần xem lại')))
   assert.deepEqual(editor.nodes().filter((node) => node.type === 'span' && node.props?.class === 'cue').map(editor.text), ['02', '34', '65'])
   assert.match(editor.text(editor.pagination()), /1–3 \/ 3/)
   editor.button('Cần kiểm tra (3)').props.onClick()
@@ -668,19 +667,19 @@ test('embedded columns show compact review badges and keep full reasons availabl
     assert.equal(editor.nodes().some((node) => node.props?.class === 'cue-count'), false)
     assert.equal(editor.nodes().some((node) => node.type === 'input' && node.props?.['aria-label'] === 'Tìm đoạn thoại'), true)
     assert.ok(editor.pagination())
-    assert.match(editor.nodes().map(editor.text).join(''), /Lưu các đoạn và tùy chọn đã sửa/)
+    assert.equal(editor.nodes().some((node) => node.props?.class === 'micro warn-text' && editor.text(node).includes('Lưu các đoạn và tùy chọn đã sửa')), false)
     const reviewButton = editor.nodes().find((node) => node.type === 'button' && editor.text(node).trim() === 'Cần kiểm tra (3)')
     assert.equal(!!reviewButton, true)
     assert.equal(editor.nodes().some((node) => node.type === 'p' && editor.text(node).includes('Cảnh báo không chặn xử lý')), true)
-    assert.match(editor.text(editor.rows()[0]), /Khoảng nghỉ của đoạn đầu hơi ngắn/)
+    assert.match(inspectorText(editor), /Khoảng nghỉ của đoạn đầu hơi ngắn/)
     assert.match(editor.text(editor.rows()[1]), /Cần xem lại/)
     assert.doesNotMatch(editor.text(editor.rows()[1]), /Lỗi dịch đoạn 2/)
     assert.match(editor.text(editor.rows()[2]), /Cần xem lại/)
     assert.doesNotMatch(editor.text(editor.rows()[2]), /Lời gốc hoặc ngữ cảnh đã thay đổi/)
     editor.select('cue-1')
     await vue.nextTick()
-    assert.match(editor.text(editor.rows()[1]), /Lỗi dịch đoạn 2/)
-    assert.doesNotMatch(editor.text(editor.rows()[1]), /Cần xem lại/)
+    assert.match(inspectorText(editor), /Lỗi dịch đoạn 2/)
+    assert.match(editor.text(editor.rows()[1]), /Cần xem lại/)
     assert.match(editor.text(editor.rows()[0]), /Cần xem lại/)
     assert.doesNotMatch(editor.text(editor.rows()[0]), /Khoảng nghỉ của đoạn đầu hơi ngắn/)
   }
@@ -726,9 +725,13 @@ test('review filter includes metadata-only review and stale flags across all pag
   await vue.nextTick()
   assert.equal(editor.rows().length, 3)
   assert.deepEqual(editor.rows().map((row) => row.props.value), [2, 34, 65])
-  assert.match(editor.text(editor.rows()[0]), /Lỗi dịch đoạn 2/)
-  assert.match(editor.text(editor.rows()[1]), /Lời gốc hoặc ngữ cảnh đã thay đổi/)
-  assert.match(editor.text(editor.rows()[2]), /Lời gốc đã thay đổi/)
+  assert.match(inspectorText(editor), /Lời gốc hoặc ngữ cảnh đã thay đổi/)
+  editor.select('cue-1')
+  await vue.nextTick()
+  assert.match(inspectorText(editor), /Lỗi dịch đoạn 2/)
+  editor.select('cue-64')
+  await vue.nextTick()
+  assert.match(inspectorText(editor), /Lời gốc đã thay đổi/)
   assert.equal(editor.nodes().find((node) => node.type === 'textarea').props.disabled, false)
   editor.props.job.segments[33].translation_needs_review = false
   await vue.nextTick()
@@ -757,7 +760,7 @@ test('external selection scrolls the selected row into view while local browsing
   await vue.nextTick()
   assert.deepEqual(scrolls, [[65, { block: 'nearest', inline: 'nearest' }]])
   const selectedButton = editor.nodes().find((node) => node.type === 'button' && node.props?.['data-cue-id'] === 'cue-64')
-  assert.equal(selectedButton.props['aria-label'], 'Chọn đoạn 65 và xem tại mốc này')
+  assert.equal(selectedButton.props['aria-label'], 'Chọn đoạn 65')
   editor.props.job.segments = editor.props.job.segments.map((segment) => ({ ...segment }))
   editor.search('65')
   await vue.nextTick()
@@ -787,7 +790,7 @@ test('source view retains timing validation, source saves and busy pause without
   const job = makeJob(1, [])
   const actions = []
   const editor = editorState(job, {
-    view: 'source', embedded: true,
+    view: 'source',
     sourceDrafts: { 'cue-0': { text: job.segments[0].text, start: 0, end: 1 } },
     onSaveSource: (segment) => actions.push(['saveSource', segment.id]),
     onPause: () => actions.push(['pause']),

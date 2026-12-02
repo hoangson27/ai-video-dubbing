@@ -1,5 +1,30 @@
 # Kiểm thử AI Video Dubbing
 
+## Tối ưu lưu dữ liệu, phân loại giọng và waveform — 30/11/2026
+
+Các thay đổi giữ cấu trúc dự án và cache hiện có:
+
+- **Lưu tất cả bản dịch:** một lệnh `edit_segments` kiểm tra toàn bộ ID/văn bản trước khi sửa, dùng receipt model offline, cập nhật các đoạn và ghi bản dịch/manifest một lần. Xác nhận nội dung không đổi giữ WAV thủ công; thay nội dung làm hết hạn giọng tương ứng. Cả nhóm có chung revision. Pause/cancel sau khi ghi artifact vẫn lưu đủ nhóm để tiếp tục; lỗi lưu giữ bản nháp trên UI để thử lại.
+- **Phân loại hai giọng:** checkpoint từng câu dùng journal/fsync hiện có, gộp manifest mỗi 50 câu; transcript/bản dịch và project event được xuất ở biên kết thúc, tạm dừng hoặc lỗi. Resume từ journal cập nhật lại artifact kể cả khi toàn bộ nhãn giọng đã có. Tiến độ vẫn gửi từng câu.
+- **Waveform:** chuẩn hóa theo khối 16.384 frame bằng NumPy import lười. Giữ gain/fade, thứ tự nhân, round-to-even và checkpoint; các fixture so SHA-256 toàn WAV với thuật toán trước. Tốc độ 1 chỉ chép trực tiếp WAV PCM mono 16-bit/48 kHz có header và dữ liệu hoàn chỉnh; trường hợp khác tiếp tục qua FFmpeg. Kiểm tra alias để không ghi đè nguồn.
+- **Thư viện:** `list_jobs` trả `segment_count`/`review_count` sau replay journal, bỏ cue trước deepcopy và chuyển đường dẫn. Vẫn kiểm tra đường dẫn nguồn/artifact/export được trả về. Fixture dùng chung kiểm tra quy tắc cảnh báo Python/Vue và payload `list_jobs` thật đi qua component thư viện.
+
+Benchmark dữ liệu tổng hợp trên máy hiện tại, không chạy model hoặc sửa dự án người dùng:
+
+| Phép đo | Trước | Sau |
+| --- | ---: | ---: |
+| CLI lưu 5 bản sửa trên dự án 2.696 đoạn | 2,191 giây / 5,08 MB stdout | 0,396 giây / 1,02 MB stdout |
+| Lưu checkpoint phân loại 100 câu, classifier giả lập | 5,038 giây / 10,73 MB JSON/SRT | 1,379 giây / 0,237 MB gồm journal |
+| Chuẩn hóa WAV 30 giây, median 3 lượt | 0,915 giây | 0,0233 giây |
+| Đổi tốc độ 1 của WAV 3 giây, median 10 lượt | 0,0745 giây | 0,00232 giây |
+| Liệt kê 1 dự án 2.696 đoạn với đường dẫn WAV riêng, median 3 lượt | 13,671 giây | 0,0342 giây |
+
+Đây là phép đo riêng CLI, persistence, waveform và listing; không phải tốc độ toàn pipeline hay chất lượng AI. Đo waveform không gồm lần import NumPy đầu tiên. Phép đo listing chạy khi có kiểm thử khác trên máy, nên thời gian chỉ mang tính tham khảo; regression riêng xác nhận không xử lý các đường dẫn cue đã lược bỏ. Các bài mẫu waveform không thay thế việc nghe đầu ra thực tế.
+
+Kiểm chứng lại trên mã nguồn cuối ngày **02/12/2026**, gồm bản sửa header WAV sau review: **199/199 UI tests**, TypeScript/Vite production build đạt; bộ Python đầy đủ chạy **364 bài, không lỗi, 5 bỏ qua** trong 148,287 giây bằng TEMP/TMP ngắn và chuẩn hóa tại `.verification/rt`. Rust offline: **21 bài đạt**; bài truy vấn tiến trình sở hữu cổng TCP bị sandbox trả Windows 5 trong lượt trước, cùng giới hạn đã biết. Lượt cuối chạy với `--skip listener_owner_matches_the_actual_process_and_port`. Năm ca Python bỏ qua gồm hai bài live AI và ba fixture tạo hardlink/directory link bị host chặn; test hardlink WAV từng đạt khi dùng TEMP mặc định. Review độc lập ngày 02/12 xác nhận trường hợp PCM hợp lệ vẫn chép trực tiếp, header sai chuyển qua FFmpeg và không còn phát hiện cần xử lý. Không nghiệm thu model thật hoặc bộ cài NSIS trong lượt tối ưu này.
+
+Bằng chứng cục bộ: `.verification/optimization-resume-{ui,build,python,rust}.log` cho lượt cuối ngày 02/12; `.verification/optimization-final-{ui,build,python,rust}.log`, `optimization-rust-supported.log`, `batch-edits-final.log`, `batch-save-benchmark.json`, `gender-after.json`, `summary-list-benchmark.json` và các báo cáo `gender-optimization-report.md`, `summary-optimization-report.md`, `audio-optimization-report.md`, `optimization-review-findings.md` cho quá trình triển khai/review.
+
 ## Loading theo thao tác — 26/11/2026
 
 Trạng thái chờ gắn với tên thao tác và ID đích: chỉ nút đang lưu/mở/dịch/tạo giọng/nhập tệp có vòng quay và nhãn tương ứng; thao tác không liên quan không bị hiểu nhầm là đang chạy. Trạng thái lệnh được đặt trước khi chờ và xóa trong `finally`. Màn rà soát phân biệt lưu một đoạn và lưu tất cả, kể cả chỉ còn một bản sửa; số đã lưu cập nhật sau mỗi lần ghi thành công. Tiến độ xử lý và cài đặt tiếp tục dùng dữ liệu thật sẵn có.

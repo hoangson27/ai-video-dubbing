@@ -34,6 +34,38 @@ for ($index = 0; $index -lt $expectedCandidates.Count; $index++) {
 }
 Write-Output 'PASS: portable runtime discovery preserves explicit and venv precedence'
 
+& {
+    function Invoke-LocalOllamaInventoryRequest {
+        param($HostAddress, $Model)
+        if ($Model -eq 'gemma3:4b') { return [pscustomobject]@{ capabilities = @('completion', 'vision') } }
+        if ($Model -eq 'nomic-embed-text:latest') { return [pscustomobject]@{ capabilities = @('embedding') } }
+        throw "Unexpected Ollama metadata request for $Model."
+    }
+    $models = @(
+        [pscustomobject]@{ name = 'gemma3:4b'; size = 10 },
+        [pscustomobject]@{ model = 'nomic-embed-text:latest'; size = 10 },
+        [pscustomobject]@{ model = 'qwen:cloud'; size = 10 },
+        [pscustomobject]@{ model = 'remote:latest'; size = 10; remote_host = 'example.invalid' },
+        [pscustomobject]@{ model = 'empty:latest'; size = 0 }
+    )
+    $names = @(Get-LocalOllamaCompletionModels '127.0.0.1:11434' $models)
+    Assert-Inventory ($names.Count -eq 1 -and $names[0] -eq 'gemma3:4b') 'Only local completion models may be selected.'
+}
+
+& {
+    # A Windows PowerShell registry provider can fail before honoring -ErrorAction.
+    function Get-ChildItem { throw [System.Management.Automation.PSArgumentNullException]::new('drive') }
+    function Get-CimInstance { throw 'CIM unavailable' }
+    function Get-CommandFile { '' }
+    function Get-LocalOllamaModels { [pscustomobject]@{ available = $false; models = @(); detail = 'Unavailable' } }
+    $report = Invoke-DependencyInventory ([pscustomobject]@{ data_dir = $candidateData; settings = [pscustomobject]@{ dev_mode = $false } })
+    Assert-Inventory (-not $report.ready) 'An incomplete inventory must not mark the installation ready.'
+    Assert-Inventory (($report.checks | Where-Object id -eq 'python').status -eq 'missing') 'Registry failure must leave a usable Python row.'
+    Assert-Inventory (($report.checks | Where-Object id -eq 'whisper_model').status -eq 'missing') 'Model inventory must still run.'
+    Assert-Inventory ($report.hardware.gpu_status -eq 'unchecked') 'Unavailable hardware probes must leave GPU status unchecked.'
+}
+Write-Output 'PASS: release inventory survives Windows PowerShell registry drive failures'
+
 $fixture = Join-Path ([IO.Path]::GetTempPath()) ('dubbing-inventory-' + [guid]::NewGuid().ToString('N'))
 New-Item -ItemType Directory -Path $fixture | Out-Null
 try {

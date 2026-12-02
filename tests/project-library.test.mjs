@@ -17,7 +17,7 @@ function loadComponent(filename) {
   }).outputText
   const module = { exports: {} }
   new Function('require', 'module', 'exports', compiled)(
-    (name) => name === '../workflow' ? workflow : name.endsWith('.vue') ? { render: () => null } : require(name), module, module.exports,
+    (name) => name === '../workflow' ? workflow : name === './ModelSelect.vue' ? loadComponent('ModelSelect') : name.endsWith('.vue') ? { render: () => null } : require(name), module, module.exports,
   )
   return module.exports.default
 }
@@ -102,6 +102,19 @@ test('project summaries use saved transcription receipts when cue bodies are not
   assert.doesNotMatch(html, /0 đoạn thoại/)
 })
 
+test('library uses lightweight summary counts and loaded cues override stale counts', async () => {
+  const summary = job('summary', { segment_count: 2696, review_count: 4 })
+  const html = await render({ jobs: [summary] })
+  assert.match(html, /2696 đoạn thoại/)
+  assert.match(html, /4 đoạn cần kiểm tra/)
+
+  const loaded = await render({ jobs: [{ ...summary, segments: [{ text: 'Source', translation: 'Bản dịch' }] }] })
+  assert.match(loaded, /1 đoạn thoại/)
+  assert.doesNotMatch(loaded, /đoạn cần kiểm tra/)
+  const empty = await render({ jobs: [{ ...summary, segment_count: 0 }] })
+  assert.doesNotMatch(empty, /đoạn cần kiểm tra/)
+})
+
 test('unfinished ASR chunk counts are not presented as finalized dialogue counts', async () => {
   const html = await render({ jobs: [job('paused-asr', { status: 'paused', stages: {
     transcribe: { status: 'paused', completed: 2, total: 5, progress_unit: 'chunks' },
@@ -183,13 +196,24 @@ test('ready setup keeps hardware and inventory collapsed while failures retain v
   assert.match(failure, /D:\\setup.log/)
 })
 
-test('settings keeps model choices accessible and tool paths in advanced settings', async () => {
+test('settings keeps existing custom choices available without exposing them in the main form', async () => {
   const html = await renderToString(vue.createSSRApp(loadComponent('SettingsForm'), {
-    modelValue: { ...workflow.defaultSettings, ollama_model: 'custom:model', python_path: 'D:\\Python\\python.exe' }, busy: false, dirty: true,
+    modelValue: { ...workflow.defaultSettings, ollama_model: 'custom:model', python_path: 'D:\\Python\\python.exe' },
+    modelChoices: { whisper: ['distil-large-v3.5', 'base.en'], ollama: ['gemma3:4b'] }, busy: false, dirty: true,
   }))
-  assert.match(html, /Thiết lập mặc định/)
-  assert.match(html, /<option value="custom:model">custom:model<\/option>/)
-  assert.match(html, /<details[^>]*>\s*<summary[^>]*>[^]*?Cài đặt nâng cao/)
-  assert.match(html, /value="D:\\Python\\python.exe"/)
-  assert.match(html, /Lưu và kiểm tra lại/)
+  const [main, advanced] = html.split(/<details\b[^>]*>/)
+  assert.match(main, /Nơi lưu video và dự án/)
+  assert.match(main, /Đổi thư mục/)
+  assert.match(main, /Chọn mô hình dịch/)
+  assert.match(main, /Cân bằng/)
+  assert.match(main, /Ưu tiên ngữ cảnh/)
+  assert.match(main, /Đang dùng mô hình tùy chỉnh/)
+  assert.doesNotMatch(main, /custom:model|Python|Whisper|Qwen/)
+  assert.match(advanced, /Tùy chọn nâng cao/)
+  assert.match(advanced, /<option[^>]*value="distil-large-v3\.5"/)
+  assert.match(advanced, /<option[^>]*value="gemma3:4b"/)
+  assert.match(advanced, /<option[^>]*disabled[^>]*value="custom:model"|<option[^>]*value="custom:model"[^>]*disabled/)
+  assert.doesNotMatch(advanced, /<option[^>]*value="qwen2\.5:[37]b"/)
+  assert.match(advanced, /value="D:\\Python\\python.exe"/)
+  assert.match(html, /Lưu thay đổi/)
 })

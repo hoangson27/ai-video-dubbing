@@ -42,6 +42,7 @@ export interface Options {
   target_language?: 'vi'
   voice: string
   speed: number
+  fit_speech_to_cues?: boolean
   style: string
   glossary: string
   character_names?: string
@@ -96,6 +97,8 @@ export interface Job {
   error?: string | null
   output?: string | null
   segments: Segment[]
+  segment_count?: number
+  review_count?: number
   warnings: string[]
   options: Options
   presentation?: Presentation
@@ -144,8 +147,14 @@ export interface CheckReport {
     cuda_devices?: number | null
   }
   voices: { id: string; label: string; gender?: VoiceGender }[]
+  model_choices?: ModelChoices
   settings_patch?: Partial<Pick<Settings, 'python_path' | 'ffmpeg_path' | 'ffprobe_path'>>
   setup_log?: SetupLog
+}
+
+export interface ModelChoices {
+  whisper: string[] | null
+  ollama: string[] | null
 }
 
 export interface SetupLog {
@@ -264,6 +273,7 @@ export function projectOptionsChanged(draft: Options, saved: Options) {
   const normalize = (value: Options): Record<string, unknown> => ({
     ...value, target_language: value.target_language ?? 'vi', voice_mode: value.voice_mode ?? 'single', male_voice: value.male_voice ?? '', female_voice: value.female_voice ?? '',
     character_names: value.character_names?.trim() ?? '', addressing: value.addressing?.trim() ?? '', pronunciations: value.pronunciations?.trim() ?? '',
+    fit_speech_to_cues: value.fit_speech_to_cues ?? false,
   })
   const left = normalize(draft), right = normalize(saved)
   return [...new Set([...Object.keys(left), ...Object.keys(right)])].some((key) => left[key] !== right[key])

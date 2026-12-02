@@ -55,6 +55,11 @@ def job_options(options):
               "glossary": str(options.get("glossary", "")).strip()[:2500]}
     result.update(normalize_consistency_options(options))
     validate_pronunciations(result.get('pronunciations', ''))
+    fit_speech = options.get('fit_speech_to_cues', False)
+    if not isinstance(fit_speech, bool):
+        raise ValueError('Tùy chọn tự căn lời đọc không hợp lệ.')
+    if fit_speech:
+        result['fit_speech_to_cues'] = True
     track = options.get("audio_track")
     if track is not None:
         if not isinstance(track, int) or isinstance(track, bool) or track < 0:
@@ -107,7 +112,7 @@ class Engine(StageRunner, ProjectEdits):
         self.send(event)
 
     @contextmanager
-    def working(self, job, *, prepare_source=False, timed=False):
+    def working(self, job, *, prepare_source=False, timed=False, save_started=True):
         self.jobs.recover(job)
         global_settings = self.settings
         self.settings = dict(global_settings, **job.get("settings", {}))
@@ -125,7 +130,7 @@ class Engine(StageRunner, ProjectEdits):
         try:
             if timed:
                 self.save_event(job)
-            else:
+            elif save_started:
                 self.jobs.save(job)
             self.initialize_workflow(job, prepare_source=prepare_source)
             self.checkpoint()
@@ -258,7 +263,7 @@ class Engine(StageRunner, ProjectEdits):
             self.save_event(job)
             if action == "create_project":
                 return self.jobs.view(job)
-        elif action in {"run", "run_stage", "get_job", "export", "edit_segment", "retranslate_segment", "regenerate_segment", "update_project", "edit_source_segment", "import_artifact", "migrate_project", "relink_source", "preview_presentation"}:
+        elif action in {"run", "run_stage", "get_job", "export", "edit_segment", "edit_segments", "retranslate_segment", "regenerate_segment", "update_project", "edit_source_segment", "import_artifact", "migrate_project", "relink_source", "preview_presentation"}:
             job = self.jobs.load(request.get("job_id"))
         else:
             raise ValueError("Thao tác Python Engine không hợp lệ.")
@@ -270,7 +275,8 @@ class Engine(StageRunner, ProjectEdits):
             return self.jobs.view(migrated)
         timed = action in ("run", "run_stage", "export")
         previous_status = job.get('status', 'ready')
-        with self.working(job, prepare_source=timed, timed=timed):
+        edits = self.validate_translation_edits(job, request.get('edits')) if action == 'edit_segments' else None
+        with self.working(job, prepare_source=timed, timed=timed, save_started=action != 'edit_segments'):
             if action in ("run", "run_stage"):
                 self.run(job, bool(request.get("verify_packets")), stage=request.get("stage") if action == "run_stage" else None,
                          force=bool(request.get("force")), stop_after=request.get("stop_after"), mode=request.get("mode"))
@@ -283,6 +289,8 @@ class Engine(StageRunner, ProjectEdits):
                 job['status'] = previous_status if previous_status != 'running' else 'ready'
             elif action == "edit_source_segment":
                 self.edit_source(job, request)
+            elif action == 'edit_segments':
+                self.edit_segments(job, edits)
             elif action == "import_artifact":
                 self.import_artifact(job, request)
             elif action == "relink_source":

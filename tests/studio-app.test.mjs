@@ -68,6 +68,8 @@ function only(values, description) {
 }
 const button = (element, label) => only(byTag(element, 'button').filter((entry) => content(entry).trim() === label), `button ${label}`)
 const column = (element, name) => only(findAll(element, (entry) => entry.props['data-column'] === name), `column ${name}`)
+const stepIds = ['video', 'source', 'translation', 'voice', 'result']
+const stepNavigation = (element) => only(byTag(element, 'nav').filter((entry) => entry.props['aria-label'] === 'Chuyển tới công đoạn'), 'step navigation')
 const rows = (element) => findAll(element, (entry) => hasClass(entry, 'cue-row'))
 const cueIds = (element) => findAll(element, (entry) => entry.props['data-cue-id']).map((entry) => entry.props['data-cue-id'])
 const selectedIds = (element) => findAll(element, (entry) => entry.props['data-cue-id'] && entry.props['aria-pressed'] === true).map((entry) => entry.props['data-cue-id'])
@@ -146,6 +148,8 @@ async function mountStudio(t, fixture = syntheticJob(), control = {}) {
     return {
       tag, tagName: tag.toUpperCase(), text, children: [], props: {}, parent: null, value: '',
       readyState: 1, duration: 6000, currentTime: 0, scrollTop: 0, clientTop: 0, clientHeight: 300, scrollHeight: 10000,
+      showModal() { this.open = true },
+      close() { this.open = false },
       get options() { return byTag(this, 'option') },
       getRootNode() { return globalThis.document },
       get dataset() { return { column: this.props['data-column'] } },
@@ -177,7 +181,7 @@ async function mountStudio(t, fixture = syntheticJob(), control = {}) {
         return null
       },
       scrollTo(options) {
-        assert.ok(hasClass(this, 'column-body'), 'Automatic following must scroll only a column body')
+        assert.ok(hasClass(this, 'cue-list-viewport'), 'Automatic following must scroll only the cue list')
         assert.equal(options.left, undefined, 'Following must not move the horizontal board')
         assert.ok(Number.isFinite(options.top) && options.top > 0, 'Following must reveal the row with a real vertical scroll offset')
         this.scrollTop = options.top
@@ -195,7 +199,7 @@ async function mountStudio(t, fixture = syntheticJob(), control = {}) {
         scrolls.push({ column: this.props['data-column'], cue: cueIds(this)[0], ...options })
       },
       getBoundingClientRect() {
-        if (hasClass(this, 'column-body')) return { left: 0, top: 0, bottom: 300 }
+        if (hasClass(this, 'cue-list-viewport')) return { left: 0, top: 0, bottom: 300 }
         if (hasClass(this, 'cue-follow-controls')) return { left: 0, top: 0, bottom: 52 }
         return { left: 0, top: 400, bottom: 500 }
       },
@@ -275,6 +279,7 @@ async function mountStudio(t, fixture = syntheticJob(), control = {}) {
   await settle()
   return {
     root, calls, mediaRequests, scrolls, mediaQueries,
+    async step(name) { byTag(stepNavigation(root), 'button')[stepIds.indexOf(name)].dispatch('click'); await settle(); return column(root, name) },
     async click(element) { element.dispatch('click'); await settle() },
     async input(element, value) { element.value = value; element.dispatch('input'); await settle() },
     async emit(payload) { listeners.get('engine-event')({ payload: structuredClone(payload) }); await settle() },
@@ -319,55 +324,56 @@ test('startup reveals the setup page for missing dependencies or a failed check'
   }
 })
 
-test('a new workspace exposes the five workflow columns in order and navigates without a side rail', async (t) => {
+test('the horizontal navigation opens exactly one of five available workflow steps', async (t) => {
   const app = await mountStudio(t)
-  assert.deepEqual(findAll(app.root, (entry) => entry.props['data-column']).map((entry) => content(byTag(entry, 'h2')[0])), expectedHeadings)
   assert.equal(byTag(app.root, 'aside').length, 0)
   const navigation = only(byTag(app.root, 'nav').filter((entry) => entry.props['aria-label'] === 'Khu vực làm việc'), 'top navigation')
   assert.deepEqual(byTag(navigation, 'button').map(content), ['Bàn làm việc', 'Video của tôi', 'Thiết lập', 'Cài đặt'])
   assert.equal(disabled(button(app.root, 'Chạy tự động')), true)
   assert.equal(byTag(app.root, 'textarea').length, 0)
-  const columnNavigation = only(byTag(app.root, 'nav').filter((entry) => entry.props['aria-label'] === 'Chuyển tới công đoạn'), 'column navigator')
-  await app.click(byTag(columnNavigation, 'button')[4])
-  assert.equal(byTag(columnNavigation, 'button')[4].props['aria-current'], 'step')
-  assert.deepEqual(app.scrolls, [{ column: 'result', cue: undefined, behavior: 'auto', block: 'nearest', inline: 'start' }])
-  assert.equal(app.mediaQueries.length, 1)
+  assert.equal(content(byTag(column(app.root, 'video'), 'h2')[0]), 'Video gốc')
+  for (const [index, name] of stepIds.entries()) {
+    const active = await app.step(name)
+    assert.equal(content(byTag(active, 'h2')[0]), expectedHeadings[index])
+    assert.deepEqual(findAll(app.root, (entry) => entry.props['data-column']), [active])
+    assert.equal(byTag(stepNavigation(app.root), 'button')[index].props['aria-current'], 'step')
+  }
+  assert.deepEqual(app.scrolls, [], 'Selecting a step must not scroll a horizontal board')
   assert.deepEqual(app.calls.map((call) => call.action), ['check', 'list_jobs'])
 })
 
-test('opening a 2696-cue library project shows partial saved output and one shared selected editor per column', async (t) => {
+test('opening a 2696-cue library project shows partial saved output and keeps the selected cue across steps', async (t) => {
   const app = await mountStudio(t)
   await app.open()
-  assert.deepEqual(findAll(app.root, (entry) => entry.props['data-column']).map((entry) => content(byTag(entry, 'h2')[0])), expectedHeadings)
+  assert.deepEqual(findAll(app.root, (entry) => entry.props['data-column']).map((entry) => content(byTag(entry, 'h2')[0])), ['Bản dịch'])
   assert.equal(byTag(app.root, 'h1')[0].text, 'Synthetic long video')
   for (const name of ['source', 'translation', 'voice']) {
-    assert.equal(rows(column(app.root, name)).length, 30, `${name} must paginate the long transcript`)
-    assert.deepEqual(selectedIds(column(app.root, name)), ['cue-1'])
+    assert.equal(rows(await app.step(name)).length, 30, `${name} must paginate the long transcript`)
+    assert.deepEqual(selectedIds(await app.step(name)), ['cue-1'])
   }
-  assert.equal(cueTextarea(column(app.root, 'source')).value, 'Source sentence 1')
-  assert.equal(cueTextarea(column(app.root, 'translation')).value, '  Bản dịch 1 \n', 'Opening must retain verbatim saved model output')
+  assert.equal(cueTextarea(await app.step('source')).value, 'Source sentence 1')
+  assert.equal(cueTextarea(await app.step('translation')).value, '  Bản dịch 1 \n', 'Opening must retain verbatim saved model output')
   assert.equal(disabled(button(app.root, 'Tiếp tục tự động')), false, 'Raw output whitespace must not invent an unsaved draft')
-  assert.equal(byTag(column(app.root, 'voice'), 'textarea').length, 0)
-  assert.equal(savedCount(column(app.root, 'source')), '2696')
-  assert.equal(savedCount(column(app.root, 'voice')), '7')
-  await app.input(search(column(app.root, 'source')), 'Source sentence 2696')
-  assert.deepEqual(cueIds(column(app.root, 'source')), ['cue-2696'])
-  await app.click(only(findAll(column(app.root, 'source'), (entry) => entry.props['data-cue-id'] === 'cue-2696'), 'last cue'))
-  for (const name of ['source', 'translation', 'voice']) assert.deepEqual(selectedIds(column(app.root, name)), ['cue-2696'])
-  assert.equal(cueTextarea(column(app.root, 'translation')).value, '')
-  assert.match(content(column(app.root, 'voice')), /Chưa tạo giọng/)
-  assert.equal(disabled(button(column(app.root, 'voice'), 'Tạo lại giọng')), true)
-  assert.equal(only(byTag(column(app.root, 'video'), 'video'), 'source player').currentTime, 5390)
-  assert.ok(app.scrolls.some((entry) => entry.cue === 'cue-2696'))
+  assert.equal(byTag(await app.step('voice'), 'textarea').length, 0)
+  assert.equal(savedCount(await app.step('source')), '2696')
+  assert.equal(savedCount(await app.step('voice')), '7')
+  await app.input(search(await app.step('source')), 'Source sentence 2696')
+  assert.deepEqual(cueIds(await app.step('source')), ['cue-2696'])
+  await app.click(only(findAll(await app.step('source'), (entry) => entry.props['data-cue-id'] === 'cue-2696'), 'last cue'))
+  for (const name of ['source', 'translation', 'voice']) assert.deepEqual(selectedIds(await app.step(name)), ['cue-2696'])
+  assert.equal(cueTextarea(await app.step('translation')).value, '')
+  assert.match(content(await app.step('voice')), /Chưa tạo giọng/)
+  assert.equal(disabled(button(await app.step('voice'), 'Tạo lại giọng')), true)
+  assert.equal(only(byTag(await app.step('video'), 'video'), 'source player').currentTime, 5390)
   assert.deepEqual(app.calls.map((call) => call.action), ['check', 'list_jobs', 'get_job'], 'Opening, searching and selecting must never alter partial results')
   assert.deepEqual(app.mediaRequests, ['fixture://source.mp4'])
-  assert.equal(savedCount(column(app.root, 'translation')), '36', 'Saved empty output must remain distinct from a pending result')
+  assert.equal(savedCount(await app.step('translation')), '36', 'Saved empty output must remain distinct from a pending result')
 })
 
 test('translation review opens warning details and filters TTS requirements without triggering inference', async (t) => {
   const app = await mountStudio(t)
   await app.open()
-  await app.click(button(column(app.root, 'translation'), 'Cần kiểm tra (4)'))
+  await app.click(button(await app.step('translation'), 'Cần kiểm tra (4)'))
   const dialog = only(findAll(app.root, (entry) => entry.props.role === 'dialog'), 'translation review dialog')
   const reviewIds = () => findAll(dialog, (entry) => entry.props['data-review-id']).map((entry) => entry.props['data-review-id'])
   assert.deepEqual(reviewIds(), ['cue-2', 'cue-3', 'cue-4', 'cue-5'])
@@ -377,12 +383,12 @@ test('translation review opens warning details and filters TTS requirements with
   await app.click(only(findAll(dialog, (entry) => entry.props['data-review-filter'] === 'all'), 'all reviews filter'))
   await app.click(only(findAll(dialog, (entry) => entry.props['data-review-id'] === 'cue-2'), 'advisory cue'))
   await app.click(button(dialog, 'Đóng'))
-  for (const name of ['source', 'translation', 'voice']) assert.deepEqual(selectedIds(column(app.root, name)), ['cue-2'])
-  assert.equal(disabled(button(column(app.root, 'voice'), 'Tạo lại giọng')), false, 'An advisory alone cannot block speech')
-  assert.equal(disabled(button(column(app.root, 'result'), 'Xuất lại video')), false, 'Review flags cannot block an aligned export')
-  assert.match(content(column(app.root, 'result')), /Cảnh báo không chặn xuất video/)
+  for (const name of ['source', 'translation', 'voice']) assert.deepEqual(selectedIds(await app.step(name)), ['cue-2'])
+  assert.equal(disabled(button(await app.step('voice'), 'Tạo lại giọng')), false, 'An advisory alone cannot block speech')
+  assert.equal(disabled(button(await app.step('result'), 'Xuất lại video')), false, 'Review flags cannot block an aligned export')
+  assert.match(content(await app.step('result')), /Cảnh báo không chặn xuất video/)
   assert.deepEqual(app.calls.map((call) => call.action), ['check', 'list_jobs', 'get_job'], 'Review filtering must not trigger automatic translation retries')
-  await app.click(button(column(app.root, 'result'), 'Xuất lại video'))
+  await app.click(button(await app.step('result'), 'Xuất lại video'))
   assert.deepEqual(app.calls.at(-1), { action: 'export', job_id: 'synthetic-2696', verify_packets: false })
   assert.equal(disabled(button(app.root, 'Tạm dừng để chỉnh sửa')), false)
 })
@@ -390,7 +396,7 @@ test('translation review opens warning details and filters TTS requirements with
 test('editing and saving in the warning detail updates the board and retains the resolved cue detail', async (t) => {
   const app = await mountStudio(t)
   await app.open()
-  await app.click(button(column(app.root, 'translation'), 'Cần kiểm tra (4)'))
+  await app.click(button(await app.step('translation'), 'Cần kiểm tra (4)'))
   const dialog = only(findAll(app.root, (entry) => entry.props.role === 'dialog'), 'translation review')
   await app.click(only(findAll(dialog, (entry) => entry.props['data-review-id'] === 'cue-5'), 'empty translation cue'))
   const field = only(byTag(dialog, 'textarea'), 'review translation textarea')
@@ -401,8 +407,8 @@ test('editing and saving in the warning detail updates the board and retains the
   assert.match(content(dialog), /Không còn cảnh báo cho đoạn này/)
   assert.equal(field.value, 'Xin chào bạn.')
   await app.click(button(dialog, 'Đóng'))
-  assert.equal(cueTextarea(column(app.root, 'translation')).value, 'Xin chào bạn.')
-  assert.ok(button(column(app.root, 'translation'), 'Cần kiểm tra (3)'))
+  assert.equal(cueTextarea(await app.step('translation')).value, 'Xin chào bạn.')
+  assert.ok(button(await app.step('translation'), 'Cần kiểm tra (3)'))
   assert.deepEqual(app.calls.map((call) => call.action), ['check', 'list_jobs', 'get_job', 'edit_segment'])
 })
 
@@ -411,7 +417,7 @@ test('the real review screen shows and clears loading for only the pending save 
   const gate = new Promise((resolve) => { finish = resolve })
   const app = await mountStudio(t, syntheticJob(), { beforeEdit: () => gate })
   await app.open()
-  await app.click(button(column(app.root, 'translation'), 'Cần kiểm tra (4)'))
+  await app.click(button(await app.step('translation'), 'Cần kiểm tra (4)'))
   const dialog = only(findAll(app.root, (entry) => entry.props.role === 'dialog'), 'review')
   await app.click(only(findAll(dialog, (entry) => entry.props['data-review-id'] === 'cue-5'), 'empty cue'))
   await app.input(only(byTag(dialog, 'textarea'), 'translation'), 'Xin chào bạn.')
@@ -436,36 +442,36 @@ test('legacy null translation outputs remain pending on open and subsequent chec
   fixture.segments[36].translation = null
   const app = await mountStudio(t, fixture)
   await app.open()
-  assert.equal(savedCount(column(app.root, 'translation')), '36')
-  await app.input(search(column(app.root, 'source')), 'Source sentence 37')
-  await app.click(only(findAll(column(app.root, 'source'), (entry) => entry.props['data-cue-id'] === 'cue-37'), 'legacy pending cue'))
-  assert.equal(cueTextarea(column(app.root, 'translation')).value, '')
+  assert.equal(savedCount(await app.step('translation')), '36')
+  await app.input(search(await app.step('source')), 'Source sentence 37')
+  await app.click(only(findAll(await app.step('source'), (entry) => entry.props['data-cue-id'] === 'cue-37'), 'legacy pending cue'))
+  assert.equal(cueTextarea(await app.step('translation')).value, '')
   assert.equal(disabled(button(app.root, 'Tiếp tục tự động')), false)
   await app.emit({ type: 'project', data: fixture })
-  assert.deepEqual(selectedIds(column(app.root, 'translation')), ['cue-37'])
-  assert.equal(cueTextarea(column(app.root, 'translation')).value, '')
+  assert.deepEqual(selectedIds(await app.step('translation')), ['cue-37'])
+  assert.equal(cueTextarea(await app.step('translation')).value, '')
   assert.deepEqual(app.calls.map((call) => call.action), ['check', 'list_jobs', 'get_job'])
 })
 
 test('source and translation drafts survive review filtering and selection from all three cue columns', async (t) => {
   const app = await mountStudio(t)
   await app.open()
-  await app.input(cueTextarea(column(app.root, 'source')), 'Unsaved source correction')
-  await app.input(cueTextarea(column(app.root, 'translation')), 'Bản dịch chưa lưu')
+  await app.input(cueTextarea(await app.step('source')), 'Unsaved source correction')
+  await app.input(cueTextarea(await app.step('translation')), 'Bản dịch chưa lưu')
   assert.match(content(app.root), /Có thay đổi chưa lưu/)
-  await app.click(button(column(app.root, 'translation'), 'Cần kiểm tra (4)'))
+  await app.click(button(await app.step('translation'), 'Cần kiểm tra (4)'))
   const dialog = only(findAll(app.root, (entry) => entry.props.role === 'dialog'), 'translation review')
   await app.click(only(findAll(dialog, (entry) => entry.props['data-review-id'] === 'cue-2'), 'review cue'))
   await app.click(button(dialog, 'Đóng'))
-  await app.click(only(findAll(column(app.root, 'voice'), (entry) => entry.props['data-cue-id'] === 'cue-30'), 'voice cue'))
-  for (const name of ['source', 'translation', 'voice']) assert.deepEqual(selectedIds(column(app.root, name)), ['cue-30'])
-  await app.click(only(findAll(column(app.root, 'source'), (entry) => entry.props['data-cue-id'] === 'cue-1'), 'original cue'))
-  for (const name of ['source', 'translation', 'voice']) assert.deepEqual(selectedIds(column(app.root, name)), ['cue-1'])
-  assert.equal(cueTextarea(column(app.root, 'source')).value, 'Unsaved source correction')
-  assert.equal(cueTextarea(column(app.root, 'translation')).value, 'Bản dịch chưa lưu')
-  assert.equal(disabled(button(column(app.root, 'translation'), 'Lưu đoạn')), false)
+  await app.click(only(findAll(await app.step('voice'), (entry) => entry.props['data-cue-id'] === 'cue-30'), 'voice cue'))
+  for (const name of ['source', 'translation', 'voice']) assert.deepEqual(selectedIds(await app.step(name)), ['cue-30'])
+  await app.click(only(findAll(await app.step('source'), (entry) => entry.props['data-cue-id'] === 'cue-1'), 'original cue'))
+  for (const name of ['source', 'translation', 'voice']) assert.deepEqual(selectedIds(await app.step(name)), ['cue-1'])
+  assert.equal(cueTextarea(await app.step('source')).value, 'Unsaved source correction')
+  assert.equal(cueTextarea(await app.step('translation')).value, 'Bản dịch chưa lưu')
+  assert.equal(disabled(button(await app.step('translation'), 'Lưu đoạn')), false)
   assert.equal(disabled(button(app.root, 'Tiếp tục tự động')), true)
-  assert.equal(disabled(button(column(app.root, 'result'), 'Xuất lại video')), true)
+  assert.equal(disabled(button(await app.step('result'), 'Xuất lại video')), true)
   assert.deepEqual(app.calls.map((call) => call.action), ['check', 'list_jobs', 'get_job'])
 })
 
@@ -476,20 +482,20 @@ test('running processing locks editing and project forms while safe pause remain
   await app.emit({ type: 'project', data: { ...syntheticJob(), status: 'running', stage: 'translate' } })
   await app.emit({ type: 'progress', stage: 'translate', progress: 35, message: 'Saving a synthetic translation batch' })
   for (const name of ['source', 'translation']) {
-    for (const field of findAll(column(app.root, name), (entry) => entry.tag === 'textarea' || entry.tag === 'input' && entry.props.type === 'number')) {
+    for (const field of findAll(await app.step(name), (entry) => entry.tag === 'textarea' || entry.tag === 'input' && entry.props.type === 'number')) {
       assert.equal(disabled(field), true, `${name} text and timing edits must lock while processing`)
     }
   }
   for (const name of ['video', 'result']) {
-    for (const field of findAll(column(app.root, name), (entry) => ['input', 'select', 'textarea'].includes(entry.tag))) {
+    for (const field of findAll(await app.step(name), (entry) => ['input', 'select', 'textarea'].includes(entry.tag))) {
       assert.equal(disabled(field), true, `${name} ${field.tag} must lock through itself or its fieldset`)
     }
   }
   const modeControls = only(findAll(app.root, (entry) => hasClass(entry, 'mode-controls')), 'processing mode controls')
   assert.equal(byTag(modeControls, 'select').length, 2)
   assert.ok(byTag(modeControls, 'select').every(disabled), 'Mode and stop-after must lock while processing')
-  assert.equal(disabled(button(column(app.root, 'voice'), 'Tạo lại giọng')), true)
-  assert.equal(disabled(button(column(app.root, 'result'), 'Xuất lại video')), true)
+  assert.equal(disabled(button(await app.step('voice'), 'Tạo lại giọng')), true)
+  assert.equal(disabled(button(await app.step('result'), 'Xuất lại video')), true)
   const pause = button(app.root, 'Tạm dừng để chỉnh sửa')
   assert.equal(disabled(pause), false)
   await app.click(pause)
@@ -498,7 +504,7 @@ test('running processing locks editing and project forms while safe pause remain
   assert.match(content(app.root), /chờ nhóm hoặc đoạn hiện tại hoàn tất và lưu/)
 })
 
-test('source translation and voice columns follow the same live cue and share pause and resume without selecting or seeking', async (t) => {
+test('automatic processing opens one active step and follows its real cue across stages', async (t) => {
   const fixture = syntheticJob()
   const app = await mountStudio(t, fixture)
   await app.open()
@@ -510,84 +516,74 @@ test('source translation and voice columns follow the same live cue and share pa
   checkpoint.segments[63].translation_error = 'Saved empty model result'
   await app.emit({ type: 'project', data: checkpoint })
   await app.emit({ type: 'progress', stage: 'translate', progress: 42, message: 'Live batch', segment_id: 'cue-64' })
-  let translation = column(app.root, 'translation')
+  const translation = column(app.root, 'translation')
+  const followedCue = (step) => findAll(step, (entry) => entry.props['data-followed'] === true)[0]?.props.value
   assert.equal(cueIds(translation)[0], 'cue-61')
-  assert.equal(findAll(translation, (entry) => entry.props['data-followed'] === true)[0]?.props.value, 64)
-  for (const name of ['source', 'translation', 'voice']) {
-    const current = column(app.root, name)
-    assert.equal(cueIds(current)[0], 'cue-61')
-    assert.equal(findAll(current, (entry) => entry.props['data-followed'] === true)[0]?.props.value, 64)
-    assert.equal(button(current, 'Theo dõi mới nhất').props['aria-pressed'], true)
-    assert.deepEqual(selectedIds(current), [], 'The originally selected first cue must remain selected off-page')
-  }
-  assert.equal(only(byTag(column(app.root, 'video'), 'video'), 'source player').currentTime, 0)
-  assert.deepEqual(app.scrolls.filter((entry) => entry.kind === 'vertical-follow').map((entry) => entry.column), ['source', 'translation', 'voice'])
-  await app.emit({ type: 'progress', stage: 'translate', progress: 50, message: 'Translation complete' })
-  assert.equal(cueIds(column(app.root, 'translation'))[0], 'cue-61', 'The final aggregate event must not jump to cached rows')
-  assert.equal(findAll(column(app.root, 'translation'), (entry) => entry.props['data-followed'] === true)[0]?.props.value, 64)
-  assert.equal(app.scrolls.filter((entry) => entry.kind === 'vertical-follow').length, 3)
+  assert.equal(followedCue(translation), 64)
+  assert.deepEqual(selectedIds(translation), [], 'Auto follow must not change the manually selected first cue')
+  assert.deepEqual(app.scrolls.filter((entry) => entry.kind === 'vertical-follow').map((entry) => entry.column), ['translation'])
 
+  await app.emit({ type: 'progress', stage: 'translate', progress: 50, message: 'Translation complete' })
+  assert.equal(followedCue(translation), 64, 'Aggregate updates retain the last actual cue')
   await app.click(button(translation, 'Theo dõi mới nhất'))
-  await app.emit({ type: 'progress', stage: 'translate', progress: 44, message: 'Next batch', segment_id: 'cue-95' })
-  for (const name of ['source', 'translation', 'voice']) {
-    assert.equal(cueIds(column(app.root, name))[0], 'cue-61', 'Turning off follow holds every visible page')
-    assert.equal(button(column(app.root, name), 'Theo dõi mới nhất').props['aria-pressed'], false)
-  }
-  await app.click(button(column(app.root, 'source'), 'Theo dõi mới nhất'))
-  for (const name of ['source', 'translation', 'voice']) assert.equal(cueIds(column(app.root, name))[0], 'cue-91')
+  await app.emit({ type: 'progress', stage: 'translate', progress: 51, message: 'Next batch', segment_id: 'cue-95' })
+  assert.equal(cueIds(translation)[0], 'cue-61')
+  await app.click(button(app.root, 'Theo dõi bước đang chạy'))
+  assert.equal(cueIds(translation)[0], 'cue-91')
+  assert.equal(followedCue(translation), 95)
 
   checkpoint.stage = 'synthesize'
   checkpoint.segments[99].audio_path = 'fixture://cached-cue-100.wav'
   await app.emit({ type: 'project', data: checkpoint })
   await app.emit({ type: 'progress', stage: 'synthesize', progress: 54, message: 'Voice ready', segment_id: 'cue-100' })
-  for (const name of ['source', 'translation', 'voice']) {
-    assert.equal(cueIds(column(app.root, name))[0], 'cue-91')
-    assert.equal(findAll(column(app.root, name), (entry) => entry.props['data-followed'] === true)[0]?.props.value, 100)
-  }
+  const voice = column(app.root, 'voice')
+  assert.equal(voice, translation, 'Switching cue stages keeps the same scroll container')
+  assert.deepEqual(findAll(app.root, (entry) => entry.props['data-column']), [voice])
+  assert.equal(followedCue(voice), 100)
   await app.emit({ type: 'progress', stage: 'synthesize', progress: 81, message: 'Final voice', segment_id: 'cue-2696' })
   await app.emit({ type: 'progress', stage: 'synthesize', progress: 81, message: 'Voice complete' })
-  for (const name of ['source', 'translation', 'voice']) {
-    assert.equal(cueIds(column(app.root, name))[0], 'cue-2671')
-    assert.equal(cueIds(column(app.root, name)).at(-1), 'cue-2696')
-    assert.equal(findAll(column(app.root, name), (entry) => entry.props['data-followed'] === true)[0]?.props.value, 2696)
-  }
-  assert.equal(only(byTag(column(app.root, 'video'), 'video'), 'source player').currentTime, 0)
+  assert.equal(cueIds(voice)[0], 'cue-2671')
+  assert.equal(followedCue(voice), 2696)
+  assert.equal(only(byTag(await app.step('video'), 'video'), 'source player').currentTime, 0)
   assert.deepEqual(app.calls.map((call) => call.action), ['check', 'list_jobs', 'get_job', 'run'])
 })
 
-test('manual inspection pauses all synchronized columns and resuming clears sibling filters without another pause', async (t) => {
-  const fixture = syntheticJob()
-  const app = await mountStudio(t, fixture)
+test('browsing another step during automatic processing holds that step until the user resumes follow', async (t) => {
+  const app = await mountStudio(t)
   await app.open()
   await app.click(button(app.root, 'Tiếp tục tự động'))
   await app.emit({ type: 'progress', stage: 'translate', progress: 44, message: 'Latest batch', segment_id: 'cue-95' })
-  const names = ['source', 'translation', 'voice']
-  await app.input(search(column(app.root, 'source')), 'Source sentence 2')
-  await app.click(button(column(app.root, 'voice'), 'Cần kiểm tra (4)'))
-  for (const name of names) assert.equal(button(column(app.root, name), 'Theo dõi mới nhất').props['aria-pressed'], false)
-  const pages = names.map((name) => cueIds(column(app.root, name)))
-  await app.emit({ type: 'project', data: { ...fixture, status: 'running' } })
-  await app.emit({ type: 'progress', stage: 'translate', progress: 46, message: 'Saved next batch', segment_id: 'cue-100' })
-  assert.deepEqual(names.map((name) => cueIds(column(app.root, name))), pages)
+  const source = await app.step('source')
+  await app.input(search(source), 'Source sentence 62')
+  await app.click(only(findAll(source, (entry) => entry.props['data-cue-id'] === 'cue-62'), 'manually selected cue'))
+  await app.emit({ type: 'progress', stage: 'synthesize', progress: 53, message: 'Voice progress', segment_id: 'cue-150' })
+  assert.equal(column(app.root, 'source'), source)
+  assert.deepEqual(selectedIds(source), ['cue-62'])
+  assert.match(content(app.root), /Voice progress/)
+  await app.click(button(app.root, 'Theo dõi bước đang chạy'))
+  const voice = column(app.root, 'voice')
+  assert.equal(cueIds(voice)[0], 'cue-121')
+  assert.equal(findAll(voice, (entry) => entry.props['data-followed'] === true)[0]?.props.value, 150)
+  assert.equal(only(byTag(await app.step('video'), 'video'), 'source player').currentTime, 122)
+})
 
-  await app.click(button(column(app.root, 'voice'), 'Theo dõi mới nhất'))
-  for (const name of names) {
-    const current = column(app.root, name)
-    assert.equal(button(current, 'Theo dõi mới nhất').props['aria-pressed'], true)
-    assert.equal(cueIds(current)[0], 'cue-91')
-    assert.equal(search(current).value, '')
-    assert.equal(findAll(current, (entry) => entry.props['data-followed'] === true)[0]?.props.value, 100)
-  }
-  assert.equal(button(column(app.root, 'voice'), 'Cần kiểm tra (4)').props['aria-pressed'], false)
-  await app.click(button(column(app.root, 'source'), 'Trước'))
-  for (const name of names) assert.equal(button(column(app.root, name), 'Theo dõi mới nhất').props['aria-pressed'], false)
-  const selected = only(findAll(column(app.root, 'source'), (entry) => entry.props['data-cue-id'] === 'cue-62'), 'manually selected cue')
-  await app.click(selected)
-  for (const name of names) assert.deepEqual(selectedIds(column(app.root, name)), ['cue-62'])
-  assert.equal(only(byTag(column(app.root, 'video'), 'video'), 'source player').currentTime, 122)
-  await app.emit({ type: 'progress', stage: 'translate', progress: 48, message: 'Another batch', segment_id: 'cue-150' })
-  for (const name of names) assert.equal(cueIds(column(app.root, name))[0], 'cue-61')
-  await app.click(button(column(app.root, 'translation'), 'Theo dõi mới nhất'))
-  for (const name of names) assert.equal(cueIds(column(app.root, name))[0], 'cue-121')
-  assert.equal(only(byTag(column(app.root, 'video'), 'video'), 'source player').currentTime, 122, 'Automatic following must keep the manually chosen video position')
+test('cue comparison opens saved text and allows playback or seeking the matching source', async (t) => {
+  const app = await mountStudio(t)
+  await app.open()
+  const step = column(app.root, 'translation')
+  await app.click(only(findAll(step, (entry) => entry.props['data-cue-id'] === 'cue-2'), 'second cue'))
+  await app.input(cueTextarea(step), 'Bản nháp')
+  await app.click(button(step, 'So sánh đoạn'))
+  const dialog = only(byTag(app.root, 'dialog'), 'cue comparison')
+  assert.equal(dialog.open, true)
+  assert.match(content(dialog), /So sánh đoạn 2/)
+  assert.match(content(dialog), /Source sentence 2/)
+  assert.match(content(dialog), /Bản dịch 2/)
+  assert.doesNotMatch(content(dialog), /Bản nháp/)
+  await app.click(button(dialog, 'Nghe giọng đọc'))
+  assert.equal(only(byTag(dialog, 'audio'), 'cue player').props.src, 'media:fixture://cue-2.wav')
+  await app.click(button(dialog, 'Xem video gốc tại mốc này'))
+  assert.equal(dialog.open, false)
+  assert.equal(only(byTag(column(app.root, 'video'), 'video'), 'source player').currentTime, 2)
+  assert.equal(cueTextarea(await app.step('translation')).value, 'Bản nháp')
 })

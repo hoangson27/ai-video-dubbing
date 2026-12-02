@@ -1,6 +1,6 @@
 import { invoke } from '@tauri-apps/api/core'
 import type { CheckReport, Job, Metadata, Options, ProjectMode, Settings, SetupLog, StageId, VoiceGenderOverride } from './workflow'
-import type { PresentationInput } from './presentation'
+import type { AlignmentPreview, PresentationInput } from './presentation'
 
 type EngineActions = {
   check: { args: {}; result: CheckReport }
@@ -14,7 +14,7 @@ type EngineActions = {
   relink_source: { args: { job_id: string; source: string }; result: Job }
   run_stage: { args: { job_id: string; stage: StageId; force?: boolean; verify_packets?: boolean }; result: Job }
   update_project: { args: { job_id: string; options?: Partial<Options>; settings?: Partial<Settings>; mode?: ProjectMode; voice_overrides?: Record<string, VoiceGenderOverride>; presentation?: PresentationInput }; result: Job }
-  preview_presentation: { args: { job_id: string; presentation?: PresentationInput; start?: number; duration?: number }; result: Job }
+  preview_presentation: { args: { job_id: string; presentation?: PresentationInput; start?: number; duration?: number; alignment?: AlignmentPreview }; result: Job }
   edit_source_segment: { args: { job_id: string; segment_id: string; text: string; start: number; end: number }; result: Job }
   import_artifact: { args: { job_id: string; stage: 'extract' | 'transcribe' | 'translate' | 'synthesize'; path: string; segment_id?: string }; result: Job }
   migrate_project: { args: { job_id: string }; result: Job }
@@ -27,6 +27,7 @@ type EngineActions = {
   get_job: { args: { job_id: string }; result: Job }
   preview_voice: { args: { voice: string; speed: number }; result: { path: string } }
   edit_segment: { args: { job_id: string; segment_id: string; text: string }; result: Job }
+  edit_segments: { args: { job_id: string; edits: { id: string; text: string }[] }; result: Job }
   retranslate_segment: { args: { job_id: string; segment_id: string }; result: Job }
   regenerate_segment: { args: { job_id: string; segment_id: string }; result: Job }
   export: { args: { job_id: string; verify_packets: boolean }; result: Job }

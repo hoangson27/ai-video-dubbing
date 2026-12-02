@@ -75,6 +75,25 @@ class PresentationIntegrationTests(unittest.TestCase):
         self.assertNotEqual(self.engine.stage_key(job, 'mux'), before_mux)
         self.assertEqual(self.engine.stage_key(job, 'align'), before_align)
 
+    def test_alignment_preference_persists_and_invalidates_only_alignment_and_export(self):
+        job = self.job()
+        prior = copy.deepcopy(job['stages'])
+        alignment_key = self.engine.stage_key(job, 'align')
+        self.engine.jobs.save(job)
+
+        self.engine.dispatch({'action': 'update_project', 'job_id': job['id'], 'options': {'fit_speech_to_cues': True}})
+        enabled = self.engine.jobs.load(job['id'])
+        self.assertTrue(enabled['options']['fit_speech_to_cues'])
+        self.assertNotEqual(self.engine.stage_key(enabled, 'align'), alignment_key)
+        for stage in ('probe', 'extract', 'transcribe', 'translate', 'synthesize'):
+            self.assertEqual(enabled['stages'][stage], prior[stage])
+        for stage in ('align', 'mux'):
+            self.assertEqual(enabled['stages'][stage]['status'], 'stale')
+
+        disabled = self.engine.dispatch({'action': 'update_project', 'job_id': job['id'], 'options': {'fit_speech_to_cues': False}})
+        self.assertFalse(disabled['options'].get('fit_speech_to_cues', False))
+        self.assertEqual(self.engine.stage_key(self.engine.jobs.load(job['id']), 'align'), alignment_key)
+
     def test_preview_uses_unsaved_levels_without_changing_saved_settings(self):
         job = self.job()
         dubbed = Path(self.project['directory']) / '06-aligned' / 'dubbed.wav'
@@ -95,6 +114,36 @@ class PresentationIntegrationTests(unittest.TestCase):
         self.assertEqual(result['presentation']['audio']['original_volume'], 100)
         self.assertTrue(Path(result['artifacts']['presentation_preview']).is_file())
         self.assertNotIn('timing', result)
+
+    def test_alignment_comparison_uses_previous_and_current_audio_at_the_same_start(self):
+        job = self.job()
+        aligned = Path(self.project['directory']) / '06-aligned'
+        previous = aligned / 'previous.wav'
+        previous.write_bytes(b'before fixture')
+        job['artifacts']['dubbed'] = str(previous)
+        job['stages']['probe']['key'] = self.engine.stage_key(job, 'probe')
+        job['stages']['synthesize']['manual'] = True
+        job['stages']['align']['key'] = self.engine.stage_key(job, 'align')
+        self.engine.jobs.save(job)
+        self.engine.dispatch({'action': 'update_project', 'job_id': job['id'], 'options': {'fit_speech_to_cues': True}})
+
+        calls = []
+        def compose(source, metadata, audio, destination, **kwargs):
+            calls.append((audio, kwargs['start'], kwargs['presentation']['audio']['dubbed_volume']))
+            Path(destination).write_bytes(audio.read_bytes())
+
+        request = {'action': 'preview_presentation', 'job_id': job['id'], 'start': 4,
+                   'presentation': {'audio': {'dubbed_volume': 80}}}
+        with patch.object(self.engine.media, 'mux', side_effect=compose), patch.object(self.engine, 'voices_valid', return_value=True):
+            before = self.engine.dispatch({**request, 'alignment': 'before'})
+            self.assertEqual(before['stages']['align']['status'], 'stale')
+            aligned_job = self.engine.dispatch({'action': 'run_stage', 'stage': 'align', 'job_id': job['id']})
+            after = self.engine.dispatch(request)
+        self.assertEqual(calls, [(previous.resolve(), 4, 80), (Path(aligned_job['artifacts']['dubbed']).resolve(), 4, 80)])
+        self.assertNotEqual(before['artifacts']['presentation_preview'], after['artifacts']['presentation_preview'])
+
+        edited = self.engine.dispatch({'action': 'update_project', 'job_id': job['id'], 'options': {'glossary': 'new text'}})
+        self.assertFalse(edited['artifacts'].get('alignment_before'))
 
     def test_mkv_export_preserves_cancellation_instead_of_reporting_failure(self):
         job = self.job()

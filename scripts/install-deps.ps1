@@ -46,15 +46,13 @@ function Assert-LocalDirectory {
 function Assert-InstallSettings {
     param($Settings)
     $whisper = if ($Settings.whisper_model) { [string]$Settings.whisper_model } else { 'large-v3-turbo' }
-    $qwen = if ($Settings.ollama_model) { [string]$Settings.ollama_model } else { 'qwen2.5:3b' }
+    $ollamaModel = Resolve-LocalOllamaModelName $(if ($Settings.ollama_model) { [string]$Settings.ollama_model } else { 'qwen2.5:3b' })
     $mode = if ($Settings.hardware_mode) { [string]$Settings.hardware_mode } else { 'auto' }
     if ($whisper -notmatch '^[a-z0-9][a-z0-9.-]{0,59}$') { throw 'Tên model Whisper không hợp lệ.' }
-    if ($qwen -notmatch '^qwen[a-zA-Z0-9._:-]{0,100}$' -or $qwen -match '(?i)(?:-cloud|:cloud)(?:$|:)') {
-        throw 'Chỉ hỗ trợ model Qwen local; không dùng model cloud.'
-    }
+    if (-not $ollamaModel) { throw 'Chọn tên mô hình Ollama chạy trên máy hợp lệ.' }
     if ($mode -notin @('auto', 'cpu', 'gpu')) { throw 'Chế độ phần cứng không hợp lệ.' }
     if ($Settings.tts_model_path) { $null = Assert-LocalDirectory ([string]$Settings.tts_model_path) }
-    $selection = @{ whisper = $whisper; qwen = $qwen; mode = $mode }
+    $selection = @{ whisper = $whisper; ollama = $ollamaModel; mode = $mode }
     foreach ($stage in @('asr', 'translation', 'tts')) {
         $key = $stage + '_device'
         $device = if ($Settings.$key) { [string]$Settings.$key } else { $mode }
@@ -276,7 +274,7 @@ function Get-ExistingPython {
     $candidates = @([string]$Settings.python_path, (Join-Path $DataDir 'venv\Scripts\python.exe'), (Join-Path $DataDir 'runtime\python311-nuget\python.exe'), (Join-Path $DataDir 'runtime\python311\python.exe'))
     foreach ($base in @('HKCU:\Software\Python\PythonCore', 'HKLM:\Software\Python\PythonCore')) {
         foreach ($version in @('3.11', '3.11-64')) {
-            $key = Get-Item -LiteralPath "$base\$version\InstallPath" -ErrorAction SilentlyContinue
+            $key = Get-InventoryRegistryItem "$base\$version\InstallPath"
             if ($key) {
                 $registered = [string]$key.GetValue('ExecutablePath')
                 $directory = [string]$key.GetValue('')
@@ -285,11 +283,11 @@ function Get-ExistingPython {
             }
         }
     }
-    $onPath = Get-Command python.exe -ErrorAction SilentlyContinue
-    if ($onPath) { $candidates += $onPath.Source }
-    $launcher = Get-Command py.exe -ErrorAction SilentlyContinue
+    $onPath = Get-CommandFile 'python.exe'
+    if ($onPath) { $candidates += $onPath }
+    $launcher = Get-CommandFile 'py.exe'
     if ($launcher) {
-        $listed = Invoke-InventoryProcess $launcher.Source @('-3.11', '-E', '-s', '-c', 'import sys;print(sys.executable)') -TimeoutMs 10000
+        $listed = Invoke-InventoryProcess $launcher @('-3.11', '-E', '-s', '-c', 'import sys;print(sys.executable)') -TimeoutMs 10000
         if ($listed.exit_code -eq 0) { $candidates += ($listed.stdout.Trim() -split '\r?\n' | Select-Object -Last 1) }
     }
     Get-CompatiblePython $candidates
@@ -431,30 +429,8 @@ function Copy-ToolArchive {
 
 function Get-LocalOllamaResponse {
     param([string]$HostAddress = $(if ($env:AIVD_DEV_MODE -eq '1') { '127.0.0.1:11435' } else { '127.0.0.1:11434' }))
-    if ($HostAddress -notin @('127.0.0.1:11434', '127.0.0.1:11435')) { throw 'Only the managed IPv4 loopback Ollama endpoint is allowed.' }
-    $web = [Net.HttpWebRequest]::Create("http://$HostAddress/api/tags")
-    $web.Proxy = $null; $web.AllowAutoRedirect = $false; $web.Timeout = 2500; $web.ReadWriteTimeout = 2500
-    $response = $null; $reader = $null
-    try {
-        $response = $web.GetResponse()
-        if ([int]$response.StatusCode -ne 200) { return $null }
-        $reader = [IO.StreamReader]::new($response.GetResponseStream())
-        $buffer = New-Object char[] (2MB + 1)
-        $read = 0
-        while ($read -lt $buffer.Length) {
-            $count = $reader.Read($buffer, $read, $buffer.Length - $read)
-            if (-not $count) { break }
-            $read += $count
-        }
-        if ($read -gt 2MB) { return $null }
-        $body = ([string]::new($buffer, 0, $read)) | ConvertFrom-Json
-        if (-not ($body.PSObject.Properties.Name -contains 'models')) { return $null }
-        return $body
-    } catch { return $null }
-    finally {
-        if ($reader) { $reader.Dispose() }
-        if ($response) { $response.Dispose() }
-    }
+    $result = Get-LocalOllamaModels $HostAddress
+    if ($result.available) { $result }
 }
 
 function Install-PortableOllama {
@@ -623,7 +599,8 @@ try {
     try { Invoke-InstallCommand $venvPython $modelArgs } finally { Pop-Location }
 
     Write-InstallProgress 84 'Đang kiểm tra Ollama local...'
-    if (($devProfile -and -not $devProfile.OllamaOwned) -or -not (Get-LocalOllamaResponse)) {
+    $ollamaInventory = if (-not $devProfile -or $devProfile.OllamaOwned) { Get-LocalOllamaResponse }
+    if (-not $ollamaInventory) {
         $logDir = Join-Path $dataDir 'logs'
         New-Item -ItemType Directory -Path $logDir -Force | Out-Null
         $session = [Guid]::NewGuid().ToString('N')
@@ -633,13 +610,23 @@ try {
         for ($attempt = 0; $attempt -lt 45; $attempt++) {
             Test-InstallCancellation
             if ($ownedServer.HasExited) { break }
-            if ((-not $devProfile -or (Test-AivdOwnedOllamaEndpoint $ownedServer.Id)) -and (Get-LocalOllamaResponse)) { $connected = $true; break }
+            if (-not $devProfile -or (Test-AivdOwnedOllamaEndpoint $ownedServer.Id)) {
+                $ollamaInventory = Get-LocalOllamaResponse
+                if ($ollamaInventory) { $connected = $true; break }
+            }
             Start-Sleep -Milliseconds 1000
         }
         if (-not $connected) { throw "Could not start owned Ollama at $env:OLLAMA_HOST. Review the Ollama logs in $dataDir\logs." }
     }
-    Write-InstallProgress 88 ("Đang kiểm tra và tải {0}..." -f $selection.qwen)
-    Invoke-InstallCommand $ollama @('pull', $selection.qwen)
+    if (@($ollamaInventory.models | ForEach-Object { Get-LocalOllamaWeightName $_ }) -ccontains $selection.ollama) {
+        Write-InstallProgress 88 ("Đã có mô hình {0} trên máy." -f $selection.ollama)
+    } else {
+        if ($selection.ollama -notmatch '^qwen[a-zA-Z0-9._:-]{0,100}\z') {
+            throw "Chưa có mô hình $($selection.ollama) trên máy. Hãy tải trong Ollama hoặc chọn một mô hình đã có."
+        }
+        Write-InstallProgress 88 ("Đang tải {0}..." -f $selection.ollama)
+        Invoke-InstallCommand $ollama @('pull', $selection.ollama)
+    }
     Write-InstallProgress 98 'Đã chuẩn bị xong các thành phần; đang kiểm tra lại...'
     if ($ownedServer -and -not $ownedServer.HasExited) { Stop-Process -Id $ownedServer.Id -ErrorAction SilentlyContinue; $ownedServer.WaitForExit(3000) | Out-Null }
     $ownedServer = $null

@@ -18,9 +18,9 @@ Khi đang dịch hoặc tạo giọng, **ba cột Lời gốc, Bản dịch và 
 
 Bấm **Chạy tự động** để xử lý một mạch, hoặc chọn **Từng bước** và dùng nút ở từng cột. **Dừng sau** cho phép kiểm tra một đầu ra trước khi tiếp tục. **Tạm dừng để chỉnh sửa** chờ lưu nhóm/đoạn hiện tại; đang chạy vẫn xem được đầu ra đã lưu. **Chi tiết xử lý** giữ đủ bảy bước, kết quả, nhập tệp, nhật ký và công cụ quản lý thư mục. Các bản nháp lời gốc, bản dịch, tùy chọn và âm lượng được giữ khi chuyển qua lại giữa các dự án trong cùng phiên.
 
-Các thao tác cần chờ hiện vòng quay và nhãn ngay tại nút hoặc vùng đang làm việc: mở dự án/video, kiểm tra và thiết lập máy, lưu, nhập tệp, nghe thử, tạo bản xem thử và xuất video. **Lưu tất cả bản sửa** hiển thị số đoạn đã lưu trong lúc chạy. Loading tự tắt khi xong, gặp lỗi hoặc hủy chọn tệp; các thao tác khác vẫn có thể xem/cuộn theo trạng thái cho phép. Video nguồn cũng báo khi đang tải hoặc chờ phát, giữ các nút điều khiển video sử dụng được.
+Các thao tác cần chờ hiện vòng quay và nhãn ngay tại nút hoặc vùng đang làm việc: mở dự án/video, kiểm tra và thiết lập máy, lưu, nhập tệp, nghe thử, tạo bản xem thử và xuất video. **Lưu tất cả bản sửa** lưu các đoạn trong một nhóm, hiển thị số đoạn cần lưu và xác nhận khi nhóm hoàn tất. Loading tự tắt khi xong, gặp lỗi hoặc hủy chọn tệp; các thao tác khác vẫn có thể xem/cuộn theo trạng thái cho phép. Video nguồn cũng báo khi đang tải hoặc chờ phát, giữ các nút điều khiển video sử dụng được.
 
-Bấm **Cần kiểm tra** ở cột **Bản dịch** để mở **Rà soát bản dịch**. Màn hình có danh sách đoạn bên trái, lời gốc và ô sửa bản dịch bên phải, kèm lý do cảnh báo và **Ảnh hưởng đến tạo giọng**. Lọc theo **Cần sửa để tạo giọng**, **Nội dung dịch**, **Lời gốc**, **Thời gian và đồng bộ**, hoặc **Chưa lưu**; có tìm kiếm và phân trang cho video dài. Dùng **Lưu đoạn**, **Xác nhận bản dịch** khi nội dung được giữ nguyên và có thể xác nhận, hoặc **Lưu tất cả bản sửa**. Bản nháp dùng chung với bàn làm việc và được giữ khi đóng/đổi bộ lọc. Nếu lưu nhiều đoạn gặp lỗi, màn hình báo số đoạn đã lưu và giữ các bản sửa còn lại. Khi video đang xử lý, có thể xem cảnh báo và bấm tạm dừng để chỉnh sửa.
+Bấm **Cần kiểm tra** ở cột **Bản dịch** để mở **Rà soát bản dịch**. Màn hình có danh sách đoạn bên trái, lời gốc và ô sửa bản dịch bên phải, kèm lý do cảnh báo và **Ảnh hưởng đến tạo giọng**. Lọc theo **Cần sửa để tạo giọng**, **Nội dung dịch**, **Lời gốc**, **Thời gian và đồng bộ**, hoặc **Chưa lưu**; có tìm kiếm và phân trang cho video dài. Dùng **Lưu đoạn**, **Xác nhận bản dịch** khi nội dung được giữ nguyên và có thể xác nhận, hoặc **Lưu tất cả bản sửa**. Bản nháp dùng chung với bàn làm việc và được giữ khi đóng/đổi bộ lọc. Khi lưu tất cả, ứng dụng kiểm tra toàn bộ nhóm trước khi sửa; nếu chưa xác nhận lưu thành công, màn hình báo lỗi và giữ các bản nháp để thử lại. Khi video đang xử lý, có thể xem cảnh báo và bấm tạm dừng để chỉnh sửa.
 
 Nhãn **Cần sửa để tạo giọng** chỉ ra những điều kiện văn bản cần xử lý trước khi tạo giọng mới, như bản dịch trống/chỉ có ký hiệu sau khi áp dụng cách đọc, bản dịch cần cập nhật hoặc cách đọc riêng sai cấu hình. Cảnh báo ngôn ngữ, nội dung model, nhận dạng và đồng bộ chỉ để xem/sửa, không tự chặn tạo giọng. Thông tin này không bảo đảm model sẽ tạo âm thanh thành công; cần nghe lại kết quả. Xác nhận bản dịch không đổi giữ WAV đã có để dùng lại khi tệp còn hợp lệ; sửa nội dung yêu cầu cập nhật giọng tương ứng. Kết quả dịch rỗng đã lưu vẫn được đếm là kết quả đã nhận, khác với đoạn chưa nhận kết quả. **Video của tôi** có tìm kiếm, mở lại và xóa dự án có xác nhận đưa vào Thùng rác.
 
@@ -63,7 +63,7 @@ Nếu muốn mở giao diện trước khi tải model:
 .\dev.cmd
 ```
 
-Vào **Thiết lập → Thiết lập tự động** để cài thư viện AI/model còn thiếu. Trong **Cài đặt**, có thể chọn Qwen 3B hoặc 7B trước khi bấm Setup; cấu hình mới mặc định 3B. Với Whisper ở chế độ AUTO hoặc GPU, Setup tự tải runtime GPU riêng khi máy có NVIDIA tương thích. Driver NVIDIA vẫn cần có sẵn trên máy; AUTO dùng CPU khi GPU chưa dùng được.
+Vào **Thiết lập → Thiết lập tự động** để cài thư viện AI và mô hình còn thiếu. Cấu hình mới mặc định dùng Qwen 3B. Trong **Cài đặt → Tùy chọn nâng cao**, danh sách nhận dạng lấy từ faster-whisper đang cài, còn danh sách dịch lấy từ các mô hình sinh văn bản đã tải vào Ollama đang chạy. Sau khi thêm mô hình vào Ollama, bấm **Cập nhật danh sách** để chọn nó. Với Whisper ở chế độ AUTO hoặc GPU, Setup tự tải runtime GPU riêng khi máy có NVIDIA tương thích. Driver NVIDIA vẫn cần có sẵn trên máy, và AUTO dùng CPU khi GPU chưa dùng được.
 
 Nhận dạng dùng `faster-whisper` với model mặc định `large-v3-turbo`. Sau cập nhật, mở lại app để áp dụng mặc định mới; cấu hình cũ đang dùng `small` được chuyển sang Turbo một lần. Các dự án đã lưu có cấu hình riêng: chọn **Bàn dựng → Mô hình và thiết bị của dự án → Mô hình nhận dạng**, chọn Turbo rồi **Lưu tùy chọn** nếu muốn nhận dạng lại. Thao tác này đánh dấu nhận dạng và các bước sau cần cập nhật. Turbo dùng CPU INT8 hoặc CUDA INT8/FP16 khi GPU hỗ trợ; model cũ vẫn có thể chọn để so sánh.
 
@@ -209,7 +209,13 @@ MVP giữ luồng hình chính, dùng track audio người dùng chọn (hoặc 
 
 Luồng chuẩn là `setup.cmd` rồi `dev.cmd` như phần đầu README. Bootstrap trong `scripts/toolchain/` dựng Rust/MSVC/SDK từ metadata nguồn chính thức có phiên bản/hash cố định vào `.verification/toolchain`. Launcher dùng Node 22.22.3 tại `.dev/tools/node` và nạp môi trường từ `scripts/toolchain/env.ps1`. Native debug ghim hồ sơ `.dev` ở backend.
 
-Tauri tự quản lý frontend khi chạy dev. Chỉ chạy Vite riêng khi sửa phần web và không cần các thao tác native. Build bộ cài và nghiệm thu trên máy khác được hoãn đến sau giai đoạn test dev; script `scripts/build-windows.ps1` hiện có nhưng chưa được nghiệm thu cho cấu hình mới.
+Tauri tự quản lý frontend khi chạy dev. Chỉ chạy Vite riêng khi sửa phần web và không cần các thao tác native. Để tạo bộ cài Windows x64, chạy lệnh sau trong terminal PowerShell tại thư mục project.
+
+```powershell
+.\build.cmd
+```
+
+Lệnh dùng bộ công cụ và package đã chuẩn bị bởi `setup.cmd`. Máy build mới có thể dùng `setup.cmd -SkipAi` để chuẩn bị phần này. Khi cần, Tauri tải NSIS và bộ cài WebView2 offline. Kết quả nằm ở `release/AI-Video-Dubbing-Setup.exe`.
 
 Lượt nâng cấp dự án theo thư mục ngày 11/11/2026 đã build được native debug và chạy 14 bài Rust đạt. UI được kiểm tra bằng bridge giả lập; lượt mở cửa sổ Tauri thật với báo cáo hệ thống thuộc lần nghiệm thu trước đó. Các lượt build cũ từng bị Windows Application Control chặn với `os error 4551`; bước build debug hiện đã chạy được. Chưa xác minh bộ cài NSIS trên máy Windows khác. `src-tauri/Cargo.lock` cố định các phiên bản Rust dependency. Xem [kết quả kiểm thử và giới hạn](docs/testing.md).
 

@@ -7,8 +7,19 @@ from .presentation import normalize_presentation, presentation_key, write_subtit
 
 
 def prepare_presentation_preview(engine, job, request):
-    if not job.get('metadata') or not engine.valid_stage(job, 'align'):
+    alignment = request.get('alignment', 'current')
+    if alignment not in ('before', 'current'):
+        raise ValueError('Bản đồng bộ để xem thử không hợp lệ.')
+    if not job.get('metadata'):
         raise ValueError('Chạy bước đồng bộ âm thanh trước khi xem thử bản phối.')
+    if alignment == 'before':
+        dubbed = Path(job['artifacts'].get('alignment_before', ''))
+        if not dubbed.is_file():
+            raise ValueError('Bản đồng bộ trước điều chỉnh không còn khả dụng.')
+    else:
+        if not engine.valid_stage(job, 'align'):
+            raise ValueError('Chạy bước đồng bộ âm thanh trước khi xem thử bản phối.')
+        dubbed = Path(job['artifacts']['dubbed'])
     presentation = normalize_presentation(request.get('presentation', job.get('presentation')))
     total = job['metadata']['duration']
     start = request.get('start', 0.0)
@@ -20,7 +31,6 @@ def prepare_presentation_preview(engine, job, request):
         raise ValueError('Chọn mốc trong video và thời lượng xem thử tối đa 15 giây.')
     duration = min(duration, total - start)
     source = engine.source_for(job)
-    dubbed = Path(job['artifacts']['dubbed'])
     key = digest('presentation-preview-v1', job.get('source_sha256', fingerprint(source)), fingerprint(dubbed),
                  job['options'].get('audio_track'), presentation_key(presentation), start, duration,
                  [(item['id'], item['start'], item['end'], item.get('translation')) for item in job['segments']])

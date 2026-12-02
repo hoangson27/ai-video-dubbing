@@ -3,6 +3,25 @@ use serde_json::json;
 use std::{collections::HashSet, path::PathBuf};
 
 #[test]
+fn development_window_has_separate_single_instance_identity() {
+    let mut config: tauri::Config = serde_json::from_str(include_str!("../tauri.conf.json")).unwrap();
+    let installed_id = config.identifier.clone();
+    let installed_title = config.app.windows[0].title.clone();
+
+    super::profile::configure_window_identity(&mut config);
+
+    if cfg!(debug_assertions) {
+        assert_eq!(config.identifier, format!("{installed_id}.dev"));
+        assert_eq!(config.app.windows[0].title, format!("{installed_title} (Dev)"));
+        assert!(!config.app.windows[0].create);
+    } else {
+        assert_eq!(config.identifier, installed_id);
+        assert_eq!(config.app.windows[0].title, installed_title);
+        assert!(config.app.windows[0].create);
+    }
+}
+
+#[test]
 fn ranges_support_browser_open_ended_and_suffix_requests() {
     assert_eq!(byte_range("bytes=3-", 10), Some((3, 9)));
     assert_eq!(byte_range("bytes=-3", 10), Some((7, 9)));

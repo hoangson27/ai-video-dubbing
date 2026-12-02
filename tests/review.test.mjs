@@ -1,9 +1,17 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
+import { readFileSync } from 'node:fs'
 import { segmentReviewWarnings, speechReviewState } from '../src/review.ts'
 
 const row = (overrides = {}) => ({ id: 'one', start: 0, end: 1, text: 'Original speech.', translation: 'Xin chào bạn.', ...overrides })
 const required = (segment, options) => segmentReviewWarnings(segment, options).filter((warning) => warning.impact === 'required')
+
+test('library summary fixtures follow the same warning semantics as loaded cues', () => {
+  const cases = JSON.parse(readFileSync(new URL('./fixtures/review-summary-cases.json', import.meta.url), 'utf8'))
+  for (const item of cases) {
+    assert.equal(segmentReviewWarnings(item.segment, item.options).length > 0, item.review, item.name)
+  }
+})
 
 test('healthy saved dialogue has no warnings and enough text to attempt speech', () => {
   assert.deepEqual(segmentReviewWarnings(row()), [])

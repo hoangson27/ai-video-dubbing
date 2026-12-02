@@ -229,27 +229,42 @@ test('review saves offline using the existing manual edit API and updates shared
   assert.match(app.reviewNotice.value, /Đã lưu/)
 })
 
-test('bulk review saving keeps remaining drafts when a later cue fails', async () => {
-  let backend
-  const { app, first, calls } = appState(undefined, async (_action, args) => {
-    if (args.segment_id === 'review-2') throw new Error('disk full')
-    const row = backend.segments.find((item) => item.id === args.segment_id)
-    row.translation = args.text
-    row.translation_error = null
-    return structuredClone(backend)
-  })
+test('bulk review saving uses one request and keeps every draft if the batch fails', async () => {
+  const { app, first, calls } = appState('disk full')
   first.segments = [1, 2, 3].map((index) => ({ id: `review-${index}`, text: 'Source', translation: '', start: index, end: index + 1, translation_error: 'Empty output' }))
-  backend = structuredClone(first)
   app.showJob(first)
   for (const row of first.segments) app.drafts.value[row.id] = `Bản sửa ${row.id}`
-  await app.saveReviewSegments(first.segments)
-  assert.deepEqual(calls.map((call) => call.segment_id), ['review-1', 'review-2'])
-  assert.equal(app.currentJob.value.segments[0].translation, 'Bản sửa review-1')
+  await app.saveReviewSegments(first.segments, true)
+  assert.equal(calls.length, 1)
+  assert.equal(calls[0].action, 'edit_segments')
+  assert.deepEqual(calls[0].edits, first.segments.map((row) => ({ id: row.id, text: `Bản sửa ${row.id}` })))
+  assert.equal(app.currentJob.value.segments[0].translation, '')
+  assert.equal(app.drafts.value['review-1'], 'Bản sửa review-1')
   assert.equal(app.drafts.value['review-2'], 'Bản sửa review-2')
   assert.equal(app.drafts.value['review-3'], 'Bản sửa review-3')
-  assert.match(app.reviewError.value, /1\/3/)
-  assert.match(app.reviewError.value, /review-2/)
   assert.match(app.reviewError.value, /disk full/)
+  assert.equal(app.busy.value, false)
+})
+
+test('save all commits many translations once and keeps unrelated drafts and source edits', async () => {
+  const { app, first, calls } = appState(undefined, (_action, args) => ({
+    ...first,
+    segments: first.segments.map((row) => ({ ...row, translation: args.edits.find((edit) => edit.id === row.id)?.text ?? row.translation })),
+  }))
+  first.segments = [1, 2, 3].map((index) => ({ id: `review-${index}`, text: 'Source', translation: 'Old', start: index, end: index + 1 }))
+  app.showJob(first)
+  app.drafts.value['review-1'] = '  Bản sửa một.  '
+  app.drafts.value['review-2'] = 'Bản sửa hai.'
+  app.drafts.value['review-3'] = 'Bản nháp chưa chọn.'
+  app.sourceDrafts.value['review-1'].text = 'Unsaved source'
+  await app.saveReviewSegments(first.segments.slice(0, 2), true)
+  assert.equal(calls.length, 1)
+  assert.equal(calls[0].action, 'edit_segments')
+  assert.deepEqual(calls[0].edits, [{ id: 'review-1', text: 'Bản sửa một.' }, { id: 'review-2', text: 'Bản sửa hai.' }])
+  assert.equal(app.currentJob.value.segments[0].translation, 'Bản sửa một.')
+  assert.equal(app.drafts.value['review-3'], 'Bản nháp chưa chọn.')
+  assert.equal(app.sourceDrafts.value['review-1'].text, 'Unsaved source')
+  assert.match(app.reviewNotice.value, /2\/2/)
   assert.equal(app.busy.value, false)
 })
 
@@ -476,20 +491,42 @@ test('export remains available with aligned audio when optional AI dependencies 
   assert.equal(calls[0]?.action, 'export')
 })
 
-test('changing preview settings clears the previous rendition and invalid starts never render', async () => {
+test('changing preview settings marks the existing rendition stale and invalid starts never render', async () => {
   const { app, calls, first } = appState()
   first.metadata = { duration: 30 }
   first.stages = { align: { status: 'ready' } }
   first.artifacts = { dubbed: 'aligned.wav' }
   app.showJob(first)
-  app.presentationMedia.value = { url: 'media:old-preview.mp4' }
+  app.presentationMedia.value = {
+    url: 'media:old-preview.mp4', alignment: 'current', start: 0, audioPath: 'aligned.wav',
+    presentation: presentation.presentationDefaults(app.presentationDraft.value),
+  }
+  assert.equal(app.presentationMediaStale.value, false)
   app.presentationDraft.value.audio.original_volume = 20
   await vue.nextTick()
-  assert.equal(app.presentationMedia.value, null)
+  assert.equal(app.presentationMedia.value.url, 'media:old-preview.mp4')
+  assert.equal(app.presentationMediaStale.value, true)
   app.presentationStart.value = 30
   app.previewPresentation()
   await settled()
   assert.deepEqual(calls, [])
+})
+
+test('preview can play the earlier alignment while the new alignment is waiting to run', async () => {
+  const updated = {}
+  const { app, calls, first } = appState(undefined, updated)
+  first.metadata = { duration: 30 }
+  first.stages = { align: { status: 'stale' }, probe: { status: 'ready' } }
+  first.artifacts = { dubbed: 'old.wav', alignment_before: 'old.wav' }
+  app.showJob(first)
+  app.presentationStart.value = 7
+  Object.assign(updated, first, { artifacts: { ...first.artifacts, presentation_preview: 'before.mp4' } })
+  app.previewPresentation('before')
+  await settled()
+  assert.equal(calls[0].alignment, 'before')
+  assert.equal(calls[0].start, 7)
+  assert.equal(app.presentationMedia.value.url, 'media:before.mp4')
+  assert.equal(app.presentationMedia.value.alignment, 'before')
 })
 
 test('starting a new processing request freezes a stale old running timer until a fresh event arrives', async () => {
@@ -577,6 +614,24 @@ test('changing a saved project ASR model becomes dirty and persists the explicit
   assert.equal(calls[0].settings.whisper_model, 'large-v3-turbo')
   assert.equal(app.projectSettings.value.whisper_model, 'large-v3-turbo')
   assert.equal(app.projectDirty.value, false)
+})
+
+test('saving automatic speech alignment persists just that choice and keeps pending project edits', async () => {
+  const waiting = deferred()
+  const { app, calls, first } = appState(undefined, () => waiting.promise)
+  first.options = { ...app.options.value, style: 'Saved style' }
+  app.showJob(first)
+  app.options.value.style = 'Unsaved style'
+  const checkbox = { checked: true }
+  const saving = app.saveAlignmentPreference({ target: checkbox })
+  assert.equal(checkbox.checked, false)
+  assert.deepEqual(calls, [{ action: 'update_project', job_id: first.id, options: { fit_speech_to_cues: true } }])
+  waiting.resolve({ ...first, options: { ...first.options, fit_speech_to_cues: true }, stages: { align: { status: 'stale' } } })
+  await saving
+  assert.equal(app.currentJob.value.options.fit_speech_to_cues, true)
+  assert.equal(app.options.value.fit_speech_to_cues, true)
+  assert.equal(app.options.value.style, 'Unsaved style')
+  assert.equal(app.projectDirty.value, true)
 })
 
 test('deleting a list row targets the confirmed project and preserves the other open editor', async () => {
