@@ -385,7 +385,7 @@ function Invoke-DependencyInventory {
     }
     $rows.Add((New-DependencyRow 'ollama' 'Ứng dụng Ollama' $(if ($ollamaPath -or $ollama.available) { 'installed' } else { 'missing' }) $(if ($ollamaPath) { $ollamaPath } elseif ($ollama.available) { 'Dịch vụ Ollama đang có sẵn trên máy.' } else { 'Chưa tìm thấy Ollama. Nút cài đặt sẽ cài cho tài khoản hiện tại.' })))
     $rows.Add((New-DependencyRow 'ollama_service' 'Dịch vụ Ollama local' $(if ($ollama.available) { 'installed' } else { 'missing' }) $ollama.detail))
-    $selectedOllamaModel = Get-InventorySetting $settings 'ollama_model' 'qwen2.5:3b'
+    $selectedOllamaModel = Get-InventorySetting $settings 'ollama_model' 'hy-mt3:1.8b-q8_0'
     $selectedName = Resolve-LocalOllamaModelName $selectedOllamaModel
     $modelChoices = @{ whisper = $null; ollama = $null }
     if ($ollama.available) { $modelChoices.ollama = @(Get-LocalOllamaCompletionModels $ollamaHost $ollama.models) }

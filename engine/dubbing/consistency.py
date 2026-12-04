@@ -27,8 +27,16 @@ def normalize_consistency_options(options):
 
 def translation_profile(options):
     # Pronunciation changes belong to speech and never alter translation reuse.
-    return {field: value for field, value in normalize_consistency_options(options).items()
-            if field in TRANSLATION_PROFILE_FIELDS}
+    result = {field: value for field, value in normalize_consistency_options(options).items()
+              if field in TRANSLATION_PROFILE_FIELDS}
+    from .text_profile import normalize_text_profile
+    profile = normalize_text_profile(options.get('text_profile'))
+    if profile:
+        terms = [{'source': term['source'], 'translation': term['translation']}
+                 for term in profile['terms'] if term['status'] == 'confirmed' and term['translation']]
+        if terms or profile['topic']:
+            result['text_profile'] = {'topic': profile['topic'], 'terms': terms}
+    return result
 
 
 def sentence_context(segments, requested_ids):

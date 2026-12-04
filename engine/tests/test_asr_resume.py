@@ -28,23 +28,25 @@ class ASRResumeTests(unittest.TestCase):
         self.path = self.root / '03-transcript' / 'asr.checkpoint.json'
         self.calls = []
         self.models = []
+        self.languages = []
         fixture = self
 
         class Whisper:
             def __init__(self, *_, **__):
                 fixture.models.append(self)
 
-            def transcribe(self, wav, **_):
+            def transcribe(self, wav, *, language, vad_filter):
                 with wave.open(str(wav)) as audio:
                     length = audio.getnframes() / audio.getframerate()
                 fixture.calls.append(length)
-                index = len(fixture.calls) - 1
+                fixture.languages.append(language)
                 # Both windows recognize the boundary phrase. It belongs once.
-                values = [
-                    [(1, 2, 'First'), (119, 121, 'Boundary')],
-                    [(1, 3, 'Boundary'), (5, 6, 'Second')],
-                    [],
-                ][index]
+                values = {
+                    122: [(1, 2, 'First'), (119, 121, 'Boundary')],
+                    124: [(1, 3, 'Boundary'), (5, 6, 'Second')],
+                    12: [],
+                    250: [(1, 2, 'First')],
+                }[length]
                 return iter(SimpleNamespace(start=start, end=end, text=text,
                     avg_logprob=-1.2, no_speech_prob=.1, compression_ratio=1.0)
                     for start, end, text in values), SimpleNamespace(language='en', language_probability=.99)
@@ -52,9 +54,10 @@ class ASRResumeTests(unittest.TestCase):
         patch.dict(sys.modules, {'faster_whisper': SimpleNamespace(WhisperModel=Whisper)}).start()
         self.addCleanup(patch.stopall)
 
-    def transcribe(self, **kwargs):
-        return providers.transcribe(self.wav, {'asr_device': 'cpu', 'whisper_model': 'small'}, 'auto', self.root,
-                                    lambda *_: None, checkpoint_path=self.path, **kwargs)
+    def transcribe(self, source_language='auto', **kwargs):
+        kwargs.setdefault('checkpoint_path', self.path)
+        return providers.transcribe(self.wav, {'asr_device': 'cpu', 'whisper_model': 'small'}, source_language,
+                                    self.root, lambda *_: None, **kwargs)
 
     def test_interrupted_chunks_resume_with_absolute_times_and_final_ids(self):
         def pause(completed, total):
@@ -93,6 +96,64 @@ class ASRResumeTests(unittest.TestCase):
             self.transcribe(checkpoint=cancel)
         self.assertFalse(self.path.exists())
         self.assertEqual(self.calls, [])
+
+    def test_cancellation_mid_generator_preserves_only_committed_windows(self):
+        whisper = sys.modules['faster_whisper'].WhisperModel
+        original_transcribe = whisper.transcribe
+        cancelled = False
+
+        def transcribe(model, *args, **kwargs):
+            decoded, info = original_transcribe(model, *args, **kwargs)
+            if self.calls[-1] != 124:
+                return decoded, info
+
+            def cancel_second_window():
+                nonlocal cancelled
+                yield next(decoded)
+                cancelled = True
+                yield next(decoded)
+                self.fail('Decoding continued after the cancellation checkpoint')
+
+            return cancel_second_window(), info
+
+        def checkpoint():
+            if cancelled:
+                raise InterruptedError('cancel mid-generator')
+
+        with patch.object(whisper, 'transcribe', transcribe), self.assertRaises(InterruptedError):
+            self.transcribe(checkpoint=checkpoint)
+        self.assertEqual(len(json.loads(self.path.read_text(encoding='utf-8'))['chunks']), 1)
+        self.assertEqual(list(self.path.parent.glob('.asr-*.part.wav')), [])
+        rows = self.transcribe()
+        self.assertEqual(self.calls, [122, 124, 124, 12])
+        self.assertEqual([(row['start'], row['text']) for row in rows], [(1, 'First'), (119, 'Boundary'), (123, 'Second')])
+
+    def test_cancellation_after_last_chunk_commits_a_complete_checkpoint(self):
+        def pause(completed, total):
+            if completed == total:
+                raise InterruptedError('pause at completion')
+
+        with self.assertRaises(InterruptedError):
+            self.transcribe(on_partial=pause)
+        self.assertEqual(len(json.loads(self.path.read_text(encoding='utf-8'))['chunks']), 3)
+        self.assertEqual([row['text'] for row in self.transcribe()], ['First', 'Boundary', 'Second'])
+        self.assertEqual(self.calls, [122, 124, 12])
+        self.assertEqual(len(self.models), 1)
+
+    def test_language_unsupported_by_the_local_model_fails_before_decoding(self):
+        whisper = sys.modules['faster_whisper'].WhisperModel
+        with patch.object(whisper, 'supported_languages', ['en'], create=True):
+            for checkpoint_path in (self.path, None):
+                with self.subTest(checkpoint_path=checkpoint_path), self.assertRaisesRegex(ValueError, r'Whisper.*th'):
+                    self.transcribe('th', checkpoint_path=checkpoint_path)
+        self.assertEqual(self.calls, [])
+        self.assertFalse(self.path.exists())
+
+    def test_supported_explicit_language_is_forwarded_to_every_window(self):
+        whisper = sys.modules['faster_whisper'].WhisperModel
+        with patch.object(whisper, 'supported_languages', ['en', 'th'], create=True):
+            self.transcribe('th')
+        self.assertEqual(self.languages, ['th', 'th', 'th'])
 
     def test_boundary_jitter_cannot_drop_dialogue_from_both_windows(self):
         chunks = ASRChunks(self.wav, self.weights, providers.WHISPER_FILES, [], self.path)

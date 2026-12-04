@@ -108,10 +108,10 @@ fn handle_request(app: &AppHandle, mut request: Value) -> Result<Value, String> 
     let action = request.get("action").and_then(Value::as_str)
         .ok_or("Thiếu thao tác cho Python Engine.")?.to_owned();
     let timeout = match action.as_str() {
-        "probe" | "list_jobs" | "get_job" | "edit_segment" | "edit_segments" | "get_setup_log" | "open_project" | "update_project" | "edit_source_segment" |
+        "probe" | "list_jobs" | "get_job" | "edit_segment" | "edit_segments" | "get_setup_log" | "open_project" | "update_project" | "edit_source_segment" | "confirm_manual_take" | "apply_spoken_text" | "clear_spoken_text" | "restore_warning_resolution" |
         "open_project_folder" | "open_project_output" | "forget_project" | "delete_project" | "clean_project" => Duration::from_secs(90),
         "check" | "prepare_preview" | "preview_voice" | "preview_presentation" => Duration::from_secs(300),
-        "run" | "run_stage" | "create_project" | "export" | "regenerate_segment" | "retranslate_segment" | "import_artifact" | "migrate_project" | "relink_source" | "install_dependencies" => Duration::from_secs(12 * 3600),
+        "run" | "run_stage" | "create_project" | "export" | "regenerate_segment" | "retranslate_segment" | "repair_translations" | "propose_text_profile" | "propose_spoken_text" | "resolve_warnings" | "import_artifact" | "migrate_project" | "relink_source" | "install_dependencies" => Duration::from_secs(12 * 3600),
         _ => return Err("Thao tác Python Engine không hợp lệ.".to_owned()),
     };
     let files = app.state::<LocalFiles>();
@@ -147,7 +147,7 @@ fn handle_request(app: &AppHandle, mut request: Value) -> Result<Value, String> 
     let marker = marker_dir.join(format!("{clock}-{}-{sequence}", std::process::id()));
     let state = app.state::<EngineState>();
     let mut lease = state.reserve(marker)?;
-    lease.control.pausable.store(matches!(action.as_str(), "run" | "run_stage" | "export"), Ordering::Release);
+    lease.control.pausable.store(matches!(action.as_str(), "run" | "run_stage" | "export" | "repair_translations" | "propose_text_profile" | "propose_spoken_text" | "resolve_warnings"), Ordering::Release);
     if crate::projects::is_native_action(&action) {
         return crate::projects::handle(&data_dir, &action, request["job_id"].as_str().unwrap_or_default());
     }
@@ -184,7 +184,7 @@ fn handle_request(app: &AppHandle, mut request: Value) -> Result<Value, String> 
     // Leave the marker after a failed cancellation so job recovery can identify it.
     lease.keep_cancel_marker = result.is_err() && matches!(
         action.as_str(),
-        "run" | "run_stage" | "export" | "edit_segment" | "edit_segments" | "regenerate_segment" | "retranslate_segment"
+        "run" | "run_stage" | "export" | "edit_segment" | "edit_segments" | "regenerate_segment" | "retranslate_segment" | "repair_translations" | "propose_text_profile" | "propose_spoken_text" | "apply_spoken_text" | "clear_spoken_text" | "resolve_warnings" | "restore_warning_resolution"
     );
     match result {
         Ok(value) => {
@@ -447,6 +447,9 @@ fn register_result_media(files: &LocalFiles, data_dir: &Path, action: &str, resu
         }
         for segment in job["segments"].as_array().into_iter().flatten() {
             register(&segment["audio_path"], false, project_root);
+        }
+        for group in job["speech_groups"].as_array().into_iter().flatten() {
+            register(&group["audio_path"], false, project_root);
         }
     }
     drop(register);

@@ -13,6 +13,8 @@ import SystemCheck from './components/SystemCheck.vue'
 import TranscriptEditor from './components/TranscriptEditor.vue'
 import CueComparison from './components/CueComparison.vue'
 import TranslationReview from './components/TranslationReview.vue'
+import TimingReview from './components/TimingReview.vue'
+import WarningResolution from './components/WarningResolution.vue'
 import PresentationEditor from './components/PresentationEditor.vue'
 import ProjectOptions from './components/ProjectOptions.vue'
 import ProjectLibrary from './components/ProjectLibrary.vue'
@@ -20,12 +22,12 @@ import WorkflowColumn from './components/WorkflowColumn.vue'
 import ProcessingTime from './components/ProcessingTime.vue'
 import { columnForStage, columnStatus, stageActionBlock, studioColumns } from './studio'
 import type { StudioColumnId } from './studio'
-import { jobStatusLabels, segmentReviewWarnings, stages, timestamp } from './workflow'
+import { canRepairTranslation, jobStatusLabels, segmentReviewWarnings, segmentTimingFindings, speechQualityReceipt, stages, textQualitySummary, timingQualitySummary, timingStageBlock, timestamp } from './workflow'
 import { presentationChanged, presentationDefaults, presentationPreviewBlock, presentationValidation } from './presentation'
 import type { AlignmentPreview, Presentation } from './presentation'
 import { cancelEngine, engine, mediaUrl, pauseEngine, pickArtifact, pickDirectory, pickVideo } from './native'
-import { applyDependencySettings, defaultSettings, hasDraftChange, mergeProjectUpdate, mergeSetupLog, migrateSettings, processingBlock, projectOptionsChanged, reconcileDrafts, recordSetupError, sourceEditBlock, stageBlock, voiceModeBlock } from './workflow'
-import type { CheckReport, DependencyInstallation, EngineEvent, Job, Metadata, Options, ProjectMode, Segment, Settings, SourceDraft, StageId, VoiceGenderOverride } from './workflow'
+import { applyDependencySettings, automaticWarningsEnabled, defaultSettings, hasDraftChange, mergeProjectUpdate, mergeSetupLog, migrateSettings, processingBlock, projectOptionsChanged, reconcileDrafts, recordSetupError, sourceDraftChanged, sourceEditBlock, textOptionsChanged, voiceModeBlock } from './workflow'
+import type { CheckReport, DependencyInstallation, EngineEvent, Job, Metadata, Options, ProjectMode, Segment, Settings, SourceDraft, SpeechGroup, StageId, VoiceGenderOverride } from './workflow'
 
 const emit = defineEmits<{ startupStatus: [status: 'checking' | 'complete'] }>()
 defineProps<{ devPathsLocked?: boolean }>()
@@ -45,7 +47,7 @@ function loadSettings(): Settings {
     const saved = JSON.parse(localStorage.getItem(storageKey) || '{}') as Partial<Settings>
     const migrated = migrateSettings(saved, Number(localStorage.getItem('dubbing.settings.version') || 1))
     localStorage.setItem(storageKey, JSON.stringify(migrated))
-    localStorage.setItem('dubbing.settings.version', '3')
+    localStorage.setItem('dubbing.settings.version', '4')
     return migrated
   } catch {
     return { ...defaultSettings }
@@ -55,7 +57,8 @@ function loadSettings(): Settings {
 const settings = ref(loadSettings())
 const settingsDraft = ref({ ...settings.value })
 const settingsDirty = computed(() => JSON.stringify(settings.value) !== JSON.stringify(settingsDraft.value))
-const options = ref<Options>({ source_language: 'auto', target_language: 'vi', voice: '', voice_mode: 'single', speed: 1, style: '', glossary: '' })
+const options = ref<Options>({ source_language: 'auto', target_language: 'vi', voice: '', voice_mode: 'single', speed: 1, style: '', glossary: '', fit_speech_to_cues: true, auto_resolve_warnings: true })
+const profileOpen = ref(false)
 const copySource = ref(false)
 const mode = ref<ProjectMode>('auto')
 const stopAfter = ref<StageId | ''>('')
@@ -70,6 +73,12 @@ const detailsOpen = ref(false)
 const reviewOpen = ref(false)
 const reviewError = ref('')
 const reviewNotice = ref('')
+const timingReviewOpen = ref(false)
+const timingFilter = ref<'all' | 'info' | 'warning' | 'error'>('error')
+const timingError = ref('')
+const timingNotice = ref('')
+const speechDrafts = ref<Record<string, string>>({})
+const pendingSpeechByJob = new Map<string, Record<string, string>>()
 const activeColumn = ref<StudioColumnId>('video')
 const comparisonId = ref('')
 const comparisonError = ref('')
@@ -89,6 +98,8 @@ const usingProxy = ref(false)
 const videoError = ref(false)
 const voiceUrl = ref('')
 const segmentAudio = ref<{ id: string; url: string } | null>(null)
+const groupAudio = ref<{ key: string; url: string } | null>(null)
+const groupLoadingKey = ref('')
 const currentJob = ref<Job | null>(null)
 let displayedJobId = ''
 const jobs = ref<Job[]>([])
@@ -115,19 +126,31 @@ const previewPresentationBlock = computed(() => presentationPreviewBlock(current
 const beforeAlignmentPreviewBlock = computed(() => currentJob.value?.artifacts?.alignment_before
   ? presentationPreviewBlock(currentJob.value, presentationStart.value, 'before') : undefined)
 const alignmentWarningStart = computed(() => {
-  const cue = currentJob.value?.segments.find((item) => item.warning)
+  const cue = currentJob.value?.segments.find((item) => segmentTimingFindings(item).some((finding) => finding.severity !== 'info'))
   return cue ? Math.max(0, Math.floor((cue.start - 1) * 10) / 10) : undefined
 })
 const exportReady = computed(() => ready.value || !!(currentJob.value?.artifacts?.dubbed && currentJob.value.stages?.align?.status === 'ready' && currentJob.value.stages?.probe?.status === 'ready'))
 const editorDirty = computed(() => currentJob.value?.segments.some((segment) => hasDraftChange(drafts.value[segment.id], segment.translation)) ?? false)
-const sourceDirty = computed(() => currentJob.value?.segments.some((segment) => {
-  const draft = sourceDrafts.value[segment.id]
-  return draft && (draft.text !== segment.text || draft.start !== segment.start || draft.end !== segment.end)
-}) ?? false)
+const sourceDirty = computed(() => currentJob.value?.segments.some((segment) => sourceDraftChanged(sourceDrafts.value[segment.id], segment)) ?? false)
 const projectDirty = computed(() => !!currentJob.value && (
   projectOptionsChanged(options.value, currentJob.value.options)
   || ['ollama_model', 'whisper_model', 'asr_device', 'translation_device', 'tts_device'].some((key) => projectSettings.value[key as keyof Settings] !== (currentJob.value?.settings?.[key as keyof Settings] ?? settings.value[key as keyof Settings]))
 ))
+const profileContextDirty = computed(() => !!currentJob.value && (textOptionsChanged(options.value, currentJob.value.options, false)
+  || (['whisper_model', 'ollama_model'] as const).some((key) => projectSettings.value[key] !== (currentJob.value?.settings?.[key] ?? settings.value[key]))))
+const textOptionsDirty = computed(() => profileContextDirty.value || (!!currentJob.value && textOptionsChanged(options.value, currentJob.value.options)))
+const profileEvidenceBlock = computed(() => {
+  const job = currentJob.value, draft = options.value.text_profile, saved = job?.options.text_profile
+  if (!job || !sourceDirty.value || !draft || draft === saved) return ''
+  if (draft.topic !== (saved?.topic ?? '') && draft.topic === job.text_profile_proposal?.profile.topic) {
+    return 'Lưu lời gốc trước khi áp dụng chủ đề gợi ý.'
+  }
+  const savedTerms = new Map(saved?.terms.map((term) => [term.source, term]))
+  const evidence = new Set(draft.terms.filter((term) => term.status === 'confirmed' && JSON.stringify(term) !== JSON.stringify(savedTerms.get(term.source)))
+    .flatMap((term) => term.source_ids))
+  return job.segments.some((segment) => evidence.has(segment.id) && sourceDraftChanged(sourceDrafts.value[segment.id], segment))
+    ? 'Lưu các đoạn nguồn đã sửa trước khi áp dụng thuật ngữ gợi ý.' : ''
+})
 const progress = ref(0)
 const stage = ref('')
 const progressCue = ref<{ stage: string; id: string } | null>(null)
@@ -149,6 +172,7 @@ const unlisten: UnlistenFn[] = []
 let disposed = false
 let artifactPreviewRequest = 0
 let segmentPreviewRequest = 0
+let groupPreviewRequest = 0
 let sourceMediaRequest = 0
 
 const activityLabels: Record<Activity, string> = {
@@ -163,8 +187,9 @@ function isLoading(action: string, target?: string) {
   return busy.value && operation.value?.action === action && (target === undefined || operation.value.target === target)
 }
 function isStageLoading(id: StageId) {
-  return processing.value && ((operation.value?.action === 'run-stage' || operation.value?.action === 'rerun-stage')
-    ? operation.value.target === id : stage.value === id)
+  const action = operation.value?.action
+  if (!processing.value || action === 'repair-translations' || action === 'propose-text-profile') return false
+  return action === 'run-stage' || action === 'rerun-stage' ? operation.value?.target === id : stage.value === id
 }
 
 const basename = (path: string) => path.split(/[\\/]/).at(-1) || path
@@ -207,6 +232,15 @@ function rememberSourcePosition(url: string, time: number) {
 }
 const processing = computed(() => activity.value === 'run' || activity.value === 'export')
 const allDirty = computed(() => editorDirty.value || sourceDirty.value || projectDirty.value || presentationDirty.value)
+const warningActionBlock = computed(() => {
+  const job = currentJob.value
+  if (!job || job.legacy) return 'Mở dự án để xử lý cảnh báo.'
+  if (!ready.value) return 'Kiểm tra thiết lập hệ thống trước khi xử lý.'
+  if (allDirty.value) return 'Lưu các thay đổi trước khi xử lý cảnh báo.'
+  if (!automaticWarningsEnabled(job.options)) return 'Bật Xử lý tự động cảnh báo để tiếp tục.'
+  return job.segments.length ? '' : 'Nhận dạng hoặc nhập lời gốc trước khi xử lý cảnh báo.'
+})
+const warningRestoreBlock = computed(() => allDirty.value ? 'Lưu các thay đổi trước khi hoàn tác đợt xử lý.' : '')
 const runDisabledReason = computed(() => {
   if (!currentJob.value) return 'Chọn video để bắt đầu.'
   if (busy.value) return 'Chờ tác vụ hiện tại hoàn tất.'
@@ -219,23 +253,89 @@ const selectedCue = computed(() => currentJob.value?.segments.find((item) => ite
 const comparisonCue = computed(() => comparisonId.value
   ? currentJob.value?.segments.find((item) => item.id === comparisonId.value) : undefined)
 const comparisonNumber = computed(() => (currentJob.value?.segments.findIndex((item) => item.id === comparisonId.value) ?? -1) + 1)
-const translatedCount = computed(() => currentJob.value?.segments.filter((item) => typeof item.translation === 'string').length ?? 0)
+const qualityCounts = computed(() => textQualitySummary(currentJob.value))
+const timingCounts = computed(() => timingQualitySummary(currentJob.value))
+const hasTimingData = computed(() => !!currentJob.value?.timing_quality_summary || currentJob.value?.segments.some((segment) => !!segment.timing_quality || segmentTimingFindings(segment).length))
+const timingNeedsReview = computed(() => !!currentJob.value && isTimingPause(currentJob.value))
 const speechCount = computed(() => currentJob.value?.segments.filter((item) => !!item.audio_path).length ?? 0)
 const reviewCount = computed(() => currentJob.value?.segments.filter((segment) => segmentReviewWarnings(segment, currentJob.value?.options).length > 0).length ?? 0)
+const cueHasTextDraft = (segment: Segment) => hasDraftChange(drafts.value[segment.id], segment.translation) || sourceDraftChanged(sourceDrafts.value[segment.id], segment)
+const repairIds = computed(() => currentJob.value?.segments.filter((segment) => canRepairTranslation(segment, segmentReviewWarnings(segment, currentJob.value?.options))
+  && !cueHasTextDraft(segment)).map((segment) => segment.id) ?? [])
+const pendingRepair = computed(() => {
+  const job = currentJob.value
+  const saved = job?.translation_repair
+  if (!job || !saved?.ids.length || saved.done) return
+  const automatic = new Set(job.segments.filter((segment) => !segment.translation_manual).map((segment) => segment.id))
+  if (saved.ids.every((id) => automatic.has(id))) return saved
+})
+const textActionBlock = computed(() => {
+  if (!currentJob.value || currentJob.value.legacy) return 'Mở dự án để tiếp tục.'
+  if (!ready.value) return 'Kiểm tra thiết lập hệ thống trước khi tiếp tục.'
+  if (textOptionsDirty.value) return 'Lưu tùy chọn dịch trước khi tiếp tục.'
+  return ''
+})
+const profileBlock = computed(() => {
+  if (!currentJob.value || currentJob.value.legacy) return 'Mở dự án để tiếp tục.'
+  if (!ready.value) return 'Kiểm tra thiết lập hệ thống trước khi tiếp tục.'
+  if (profileContextDirty.value) return 'Lưu tùy chọn dịch trước khi tạo gợi ý.'
+  if (sourceDirty.value) return 'Lưu lời gốc trước khi tạo gợi ý.'
+  if (currentJob.value.text_profile_request_count === 0) return 'Lời gốc cần có chữ hoặc số để tạo gợi ý.'
+  return currentJob.value.segments.length ? '' : 'Nhận dạng hoặc nhập lời gốc để tạo gợi ý.'
+})
+const repairBlock = computed(() => {
+  if (textActionBlock.value || !pendingRepair.value) return textActionBlock.value
+  const remaining = new Set(pendingRepair.value.ids.filter((id) => !pendingRepair.value?.completed_ids.includes(id)))
+  return currentJob.value?.segments.some((segment) => remaining.has(segment.id) && cueHasTextDraft(segment))
+    ? 'Lưu bản sửa của các đoạn đang chờ trước khi tiếp tục.' : ''
+})
+const resumeRepairLabel = computed(() => pendingRepair.value ? `Tiếp tục sửa các đoạn lỗi (${pendingRepair.value.completed_ids.length}/${pendingRepair.value.ids.length})` : '')
 function rerun(id: StageId) { return currentJob.value?.stages?.[id]?.status === 'ready' }
-function runBlock(id: StageId) { return stageActionBlock(currentJob.value, id, ready.value, exportReady.value, busy.value, allDirty.value, rerun(id)) }
-function openDetails(id?: StageId) { if (id) selectStage(id); reviewOpen.value = false; detailsOpen.value = true }
+function runBlock(id: StageId, force = rerun(id)) {
+  const job = currentJob.value
+  const block = stageActionBlock(job, id, ready.value, exportReady.value, busy.value, allDirty.value, force)
+  if (block || id !== 'synthesize' || !job || automaticWarningsEnabled(job.options)) return block
+  return job.segments.some((segment) => speechQualityReceipt(segment, job.options)?.status === 'blocked')
+    ? 'Sửa các đoạn đang chặn tạo giọng trong bước Bản dịch.' : ''
+}
+function openDetails(id?: StageId) { if (id) selectStage(id); reviewOpen.value = false; timingReviewOpen.value = false; detailsOpen.value = true }
 function closeDetails() { detailsOpen.value = false }
 function openReview() {
   if (!currentJob.value) return
   reviewError.value = ''
   reviewNotice.value = ''
+  timingReviewOpen.value = false
   detailsOpen.value = false
   followColumns.value = false
   reviewOpen.value = true
 }
 function closeReview() { reviewOpen.value = false }
 function reviewSource(segment: Segment) { selectCue(segment); closeReview(); chooseWorkspaceStep('source') }
+function openTimingReview(filter: 'all' | 'info' | 'warning' | 'error' = 'error') {
+  if (!currentJob.value) return
+  timingFilter.value = filter
+  timingError.value = ''
+  timingNotice.value = ''
+  detailsOpen.value = false
+  reviewOpen.value = false
+  followColumns.value = false
+  timingReviewOpen.value = true
+}
+function timingSource(segment: Segment) {
+  timingReviewOpen.value = false
+  selectCue(segment)
+  seekCue(segment)
+  chooseWorkspaceStep('source')
+}
+function isTimingPause(job: Job) {
+  return job.status === 'paused' && (job.pause_reason === 'timing_review_required' || job.stages?.align?.reason === 'timing_review_required')
+}
+function stageResultMessage(job: Job) {
+  if (job.status === 'paused' && job.warning_resolution?.state === 'needs_review') return warningResultMessage(job)
+  return isTimingPause(job) ? 'Cần xử lý thời gian. Mở Căn lời đọc để rà soát các đoạn cần xử lý.'
+    : job.status === 'paused' ? 'Đã lưu và tạm dừng.' : 'Đã lưu kết quả bước này.'
+}
+function openTextProfile() { profileOpen.value = true; chooseWorkspaceStep('video') }
 function showEditor() { closeDetails(); chooseWorkspaceStep('translation') }
 function openBoard() { closeDetails(); chooseWorkspaceStep('video') }
 function openComparison(segment: Segment) {
@@ -254,9 +354,10 @@ function openCueInVideo(segment: Segment) {
   seekCue(segment)
   chooseWorkspaceStep('video')
 }
-watch(() => currentJob.value?.id, () => { selectedCueId.value = currentJob.value?.segments[0]?.id || ''; seekRequest.value = null; progressCue.value = null; followColumns.value = true; comparisonId.value = ''; reviewOpen.value = false; reviewError.value = ''; reviewNotice.value = '' })
+watch(() => currentJob.value?.id, () => { selectedCueId.value = currentJob.value?.segments[0]?.id || ''; seekRequest.value = null; progressCue.value = null; followColumns.value = true; comparisonId.value = ''; reviewOpen.value = false; reviewError.value = ''; reviewNotice.value = ''; timingReviewOpen.value = false; timingError.value = ''; timingNotice.value = '' })
 watch(() => currentJob.value?.id, () => {
-  artifactPreviewRequest++; segmentPreviewRequest++; sourceMediaRequest++
+  artifactPreviewRequest++; segmentPreviewRequest++; sourceMediaRequest++; groupPreviewRequest++
+  groupAudio.value = null; groupLoadingKey.value = ''
   sourceMediaLoading.value = false; segmentLoadingId.value = ''; artifactLoadingPath.value = ''
 }, { flush: 'sync' })
 watch(() => currentJob.value?.segments, (segments) => {
@@ -379,7 +480,7 @@ async function inspectSource(path: string) {
   videoError.value = false
   activity.value = 'probe'
   operation.value = { action: 'inspect-video', label: activityLabels.probe }
-  const job = await engine(settings.value, 'create_project', { source: path, options: { ...options.value, fit_speech_to_cues: false }, copy_source: copySource.value, prepare_subtitles: true })
+  const job = await engine(settings.value, 'create_project', { source: path, options: { ...options.value, auto_resolve_warnings: true, fit_speech_to_cues: true, text_profile: undefined }, copy_source: copySource.value, prepare_subtitles: true })
   showJob(job)
   focusColumn('video')
   await loadSourceMedia(job)
@@ -426,6 +527,7 @@ function previewVoice(voice = options.value.voice) {
 }
 
 function rememberDrafts(job: Job) {
+  pendingSpeechByJob.set(job.id, { ...speechDrafts.value })
   if (projectDirty.value) pendingProjectByJob.set(job.id, { options: { ...options.value }, settings: { ...projectSettings.value } })
   else pendingProjectByJob.delete(job.id)
   if (presentationChanged(presentationDraft.value, job.presentation)) pendingPresentationByJob.set(job.id, presentationDefaults(presentationDraft.value))
@@ -448,6 +550,7 @@ function storeJob(job: Job) {
   if (old && old.id !== job.id) rememberDrafts(old)
   if (old?.id === job.id) job = mergeProjectUpdate(old, job)
   if (old?.id !== job.id) {
+    speechDrafts.value = { ...pendingSpeechByJob.get(job.id) }
     presentationDraft.value = presentationDefaults(pendingPresentationByJob.get(job.id) ?? job.presentation)
     presentationStart.value = 0
     presentationMedia.value = null
@@ -473,6 +576,7 @@ function showJob(job: Job) {
   if (!changedProject && currentJob.value && displayedJobId === job.id) rememberDrafts(currentJob.value)
   storeJob(job)
   if (changedProject) {
+    profileOpen.value = false
     activeColumn.value = job.status === 'completed' ? 'result' : columnForStage(job.stage)
     usingProxy.value = false
     videoError.value = false
@@ -555,6 +659,7 @@ function processVideo(_retry = false) {
       const job = await engine(settings.value, 'run', { job_id: saved.id, verify_packets, mode: mode.value, ...(stopAfter.value ? { stop_after: stopAfter.value } : {}) })
       canCancel.value = false
       showJob(job)
+      processMessage.value = stageResultMessage(job)
       if (job.status === 'completed' && followColumns.value) activeColumn.value = 'result'
     } catch (cause) {
       canCancel.value = false
@@ -603,7 +708,7 @@ function runStage(id: StageId, force = false) {
   if (!job || !(id === 'mux' ? exportReady.value : ready.value) || editorDirty.value || sourceDirty.value || projectDirty.value || presentationDirty.value) return
   const voiceBlock = id === 'synthesize' ? voiceModeBlock(report.value, job.options) : ''
   if (voiceBlock) { hint.value = voiceBlock; return }
-  const blocked = stageBlock(job, id, force)
+  const blocked = runBlock(id, force)
   if (blocked) { hint.value = blocked; return }
   void perform('run', async () => {
     freezePreviousTiming(job)
@@ -621,7 +726,7 @@ function runStage(id: StageId, force = false) {
     try {
       const updated = await engine(settings.value, 'run_stage', { job_id: job.id, stage: id, force, verify_packets: settings.value.verify_packets })
       storeJob(updated)
-      processMessage.value = updated.status === 'paused' ? 'Đã lưu và tạm dừng.' : 'Đã lưu kết quả bước này.'
+      processMessage.value = stageResultMessage(updated)
     } catch (cause) {
       try { storeJob(await engine(settings.value, 'get_job', { job_id: job.id })) } catch { /* Preserve the original stage error. */ }
       if (currentJob.value?.status !== 'cancelled') throw cause
@@ -633,12 +738,56 @@ function runStage(id: StageId, force = false) {
   }, { action: force ? 'rerun-stage' : 'run-stage', target: id, label: `Đang ${stages.find((item) => item.id === id)?.label.toLocaleLowerCase('vi') || 'xử lý bước'}…` })
 }
 
+function runTextAction(action: 'repair_translations' | 'propose_text_profile', selectedIds?: string[]) {
+  const job = currentJob.value
+  const repairing = action === 'repair_translations'
+  const blocked = repairing ? repairBlock.value : profileBlock.value
+  if (!job || busy.value || blocked) return
+  const eligible = new Set(repairIds.value)
+  const segmentIds = pendingRepair.value?.ids.slice() ?? (selectedIds ?? repairIds.value).filter((id) => eligible.has(id))
+  if (repairing && !segmentIds.length) return
+  reviewError.value = ''
+  reviewNotice.value = ''
+  const label = repairing ? 'Đang sửa các đoạn lỗi…' : 'Đang tìm gợi ý từ lời gốc…'
+  void perform('run', async () => {
+    progress.value = 0
+    if (repairing) stage.value = 'translate'
+    progressCue.value = null
+    canCancel.value = true
+    cancelling.value = false
+    pausing.value = false
+    processMessage.value = label
+    try {
+      const updated = repairing
+        ? await engine(settings.value, action, { job_id: job.id, segment_ids: segmentIds })
+        : await engine(settings.value, action, { job_id: job.id })
+      storeJob(updated)
+      if (repairing && segmentIds.includes(segmentAudio.value?.id ?? '')) segmentAudio.value = null
+      hint.value = pausing.value ? 'Đã lưu và tạm dừng.' : cancelling.value ? 'Đã dừng. Kết quả đã lưu có thể mở lại.'
+        : repairing ? 'Đã lưu kết quả sửa. Xem các lý do còn lại ở bước Bản dịch.' : 'Xem và xác nhận các gợi ý trong hồ sơ thuật ngữ.'
+      if (repairing) reviewNotice.value = hint.value
+    } catch (cause) {
+      try { storeJob(await engine(settings.value, 'get_job', { job_id: job.id })) } catch { /* Keep the initial engine error. */ }
+      if (repairing) reviewError.value = errorMessage(cause)
+      throw cause
+    } finally {
+      canCancel.value = false
+      cancelling.value = false
+      pausing.value = false
+    }
+  }, { action: repairing ? 'repair-translations' : 'propose-text-profile', target: job.id, label })
+}
+
 function updateProject(nextMode?: ProjectMode) {
   const job = currentJob.value
   if (!job) return
+  if (!nextMode && profileEvidenceBlock.value) { hint.value = profileEvidenceBlock.value; return }
   void perform('project', async () => {
+    const profile = options.value.text_profile
     const patch = nextMode ? { mode: nextMode } : {
-      options: { ...options.value },
+      options: { ...options.value, text_profile: profile ? {
+        ...profile, terms: profile.terms.map((term) => ({ ...term, source_ids: [...term.source_ids] })),
+      } : profile },
       settings: {
         ollama_model: projectSettings.value.ollama_model,
         whisper_model: projectSettings.value.whisper_model,
@@ -663,19 +812,130 @@ function saveAlignmentPreference(event: Event) {
   const input = event.target as HTMLInputElement
   const enabled = input.checked
   const job = currentJob.value
-  input.checked = job?.options.fit_speech_to_cues === true
+  input.checked = automaticWarningsEnabled(job?.options)
   if (!job || job.legacy || enabled === input.checked) return
-  return perform('project', async () => {
+  return perform('run', async () => {
     const updated = await engine(settings.value, 'update_project', {
-      job_id: job.id, options: { fit_speech_to_cues: enabled },
+      job_id: job.id, options: { auto_resolve_warnings: enabled, fit_speech_to_cues: enabled },
     })
     storeJob(updated)
     options.value.fit_speech_to_cues = updated.options.fit_speech_to_cues ?? false
-    if (updated.stages?.align?.status === 'stale') {
-      resultMedia.value = null
-      hint.value = 'Đã lưu. Đồng bộ lại trong cột Kết quả để xem bản sau điều chỉnh.'
+    options.value.auto_resolve_warnings = automaticWarningsEnabled(updated.options)
+    resultMedia.value = null
+    if (!enabled) { hint.value = 'Đã tắt xử lý tự động cảnh báo.'; return }
+    if (!updated.segments.length) {
+      hint.value = 'Đã lưu. Đang chờ lời gốc; tự xử lý cảnh báo trước khi tạo giọng và đồng bộ tiếp theo.'
+      return
     }
-  }, { action: 'save-alignment', target: job.id, label: 'Đang lưu tùy chọn đồng bộ…' })
+    if (allDirty.value || !ready.value) { hint.value = 'Đã lưu. Lưu các thay đổi và kiểm tra thiết lập trước khi xử lý cảnh báo.'; return }
+    await resolveWarningJob(updated)
+  }, { action: 'save-alignment', target: job.id, label: 'Đang lưu tùy chọn xử lý cảnh báo…' })
+}
+
+function warningResultMessage(job: Job) {
+  const report = job.warning_resolution
+  if (!report) return isTimingPause(job) ? 'Còn lỗi thời gian cần xử lý; kết quả đã được lưu.' : 'Đã lưu kết quả xử lý cảnh báo.'
+  if (job.status === 'cancelled') return 'Đã dừng xử lý cảnh báo; kết quả đã lưu được giữ lại.'
+  if (report.state === 'paused' || (job.status === 'paused' && report.state !== 'needs_review')) return 'Đã lưu và tạm dừng xử lý cảnh báo.'
+  return `Đã sửa ${report.summary.fixed} mục; còn ${report.summary.remaining} mục. Xem kết quả xử lý cảnh báo để biết lý do.`
+}
+
+async function resolveWarningJob(job: Job) {
+  operation.value = { action: 'resolve-warnings', target: job.id, label: 'Đang xử lý cảnh báo…' }
+  freezePreviousTiming(job)
+  progress.value = 0
+  progressCue.value = null
+  logs.value = []
+  processMessage.value = 'Đang kiểm tra và xử lý các nhóm cảnh báo…'
+  canCancel.value = true
+  cancelling.value = false
+  pausing.value = false
+  resultMedia.value = null
+  segmentAudio.value = null
+  groupAudio.value = null
+  try {
+    const updated = await engine(settings.value, 'resolve_warnings', { job_id: job.id })
+    storeJob(updated)
+    options.value = { ...updated.options }
+    projectSettings.value = { ...settings.value, ...updated.settings }
+    pendingProjectByJob.delete(job.id)
+    processMessage.value = warningResultMessage(updated)
+    hint.value = processMessage.value
+  } catch (cause) {
+    try { storeJob(await engine(settings.value, 'get_job', { job_id: job.id })) } catch { /* Preserve the original failure. */ }
+    if (currentJob.value?.status !== 'cancelled') throw cause
+    hint.value = 'Đã dừng xử lý cảnh báo; kết quả đã lưu được giữ lại.'
+  } finally {
+    canCancel.value = false
+    cancelling.value = false
+    pausing.value = false
+  }
+}
+
+function resolveWarnings() {
+  const job = currentJob.value
+  if (!job || busy.value || warningActionBlock.value) return
+  return perform('run', () => resolveWarningJob(job), { action: 'resolve-warnings', target: job.id, label: 'Đang xử lý cảnh báo…' })
+}
+
+function restoreWarningResolution(id: string) {
+  const job = currentJob.value
+  if (!job || job.legacy || busy.value || warningRestoreBlock.value || !job.warning_resolution_history?.some((entry) => entry.id === id && !entry.restored && entry.state !== 'restored')) return
+  return perform('project', async () => {
+    const restored = await engine(settings.value, 'restore_warning_resolution', { job_id: job.id, resolution_id: id })
+    storeJob(restored)
+    options.value = { ...restored.options }
+    projectSettings.value = { ...settings.value, ...restored.settings }
+    pendingProjectByJob.delete(job.id)
+    segmentAudio.value = null
+    groupAudio.value = null
+    resultMedia.value = null
+    hint.value = 'Đã khôi phục dữ liệu trước đợt xử lý. Các tệp âm thanh và bản xuất vẫn được giữ.'
+  }, { action: 'restore-warning-resolution', target: job.id, label: 'Đang hoàn tác đợt xử lý…' })
+}
+
+async function runSpeechAction(action: 'propose_spoken_text' | 'apply_spoken_text' | 'clear_spoken_text', segment: Segment, reapprove = false) {
+  const job = currentJob.value
+  if (!job || job.legacy || busy.value || !job.segments.some((row) => row.id === segment.id)) return
+  timingError.value = ''
+  timingNotice.value = ''
+  const proposal = segment.speech_proposal
+  const draft = speechDrafts.value[segment.id]
+  if (reapprove && (action !== 'apply_spoken_text' || segment.speech_override?.status !== 'stale')) return
+  const text = (reapprove ? segment.speech_override?.text ?? '' : draft ?? proposal?.text ?? '').trim()
+  const usingProposal = !reapprove && !!proposal && text === proposal.text.trim()
+  if (action === 'apply_spoken_text' && ((!text || text.length > 2000) || (usingProposal && proposal?.status !== 'proposed'))) {
+    timingError.value = usingProposal ? 'Gợi ý đã hết hạn hoặc chưa có phương án hữu ích. Hãy tạo gợi ý mới hoặc nhập lời đọc mới.' : 'Lời đọc phải có từ 1 đến 2.000 ký tự.'
+    return
+  }
+  if (action === 'propose_spoken_text' && (cueHasTextDraft(segment) || projectDirty.value)) {
+    timingError.value = 'Lưu lời gốc, bản dịch và tùy chọn trước khi tạo gợi ý.'
+    return
+  }
+  const label = action === 'propose_spoken_text' ? 'Đang gợi ý lời đọc ngắn hơn…' : action === 'apply_spoken_text' ? 'Đang áp dụng lời đọc…' : 'Đang khôi phục lời đọc từ bản dịch…'
+  await perform(action === 'propose_spoken_text' ? 'run' : 'edit', async () => {
+    if (action === 'propose_spoken_text') { canCancel.value = true; cancelling.value = false; pausing.value = false; processMessage.value = label }
+    try {
+      const args = { job_id: job.id, segment_id: segment.id }
+      const updated = action === 'apply_spoken_text'
+        ? await engine(settings.value, action, { ...args, text, ...(usingProposal ? { proposal_key: proposal!.base_key } : {}) })
+        : await engine(settings.value, action, args)
+      storeJob(updated)
+      if (action !== 'propose_spoken_text') {
+        delete speechDrafts.value[segment.id]
+        if (segmentAudio.value?.id === segment.id) segmentAudio.value = null
+      }
+      const result = updated.segments.find((row) => row.id === segment.id)?.speech_proposal
+      timingNotice.value = action === 'propose_spoken_text'
+        ? result?.status === 'proposed' ? 'Gợi ý đang chờ bạn đối chiếu và áp dụng. Bản dịch và giọng đọc chưa thay đổi.' : result?.reason || 'Chưa có gợi ý hữu ích. Bạn có thể nhập lời đọc trực tiếp.'
+        : action === 'apply_spoken_text' ? 'Đã duyệt lời đọc. Tạo lại giọng cho đoạn bị ảnh hưởng rồi kiểm tra thời gian.' : 'Đã khôi phục lời đọc từ bản dịch. Tạo lại giọng rồi kiểm tra thời gian.'
+    } catch (cause) {
+      timingError.value = `Chưa lưu lời đọc: ${errorMessage(cause)}. Bản sửa vẫn được giữ để thử lại.`
+      throw new Error(timingError.value)
+    } finally {
+      if (action === 'propose_spoken_text') { canCancel.value = false; cancelling.value = false; pausing.value = false }
+    }
+  }, { action: action.replaceAll('_', '-'), target: segment.id, label })
 }
 
 function savePresentation() {
@@ -815,7 +1075,7 @@ function duplicateProject() {
   void perform('select', async () => {
     const path = await pickVideo()
     if (!path) return
-    showJob(await engine(settings.value, 'create_project', { source: path, options: { ...options.value, fit_speech_to_cues: false }, copy_source: copySource.value, new_project: true, prepare_subtitles: true }))
+    showJob(await engine(settings.value, 'create_project', { source: path, options: { ...options.value, auto_resolve_warnings: true, fit_speech_to_cues: true, text_profile: undefined }, copy_source: copySource.value, new_project: true, prepare_subtitles: true }))
     if (currentJob.value) await loadSourceMedia(currentJob.value)
     navigate('processing')
   }, { action: 'duplicate-project', target: jobId, label: 'Đang tạo dự án riêng…' })
@@ -852,6 +1112,17 @@ function setSegmentVoice(segment: Segment, gender: VoiceGenderOverride) {
     storeJob(updated)
     hint.value = 'Đã lưu giọng của đoạn. Tạo lại giọng để cập nhật âm thanh.'
   }, { action: 'set-segment-voice', target: segment.id, label: 'Đang lưu giọng của đoạn…' })
+}
+
+function confirmManualTake(segment: Segment, audioPath: string) {
+  const job = currentJob.value
+  if (!job || job.legacy || busy.value || textOptionsDirty.value || cueHasTextDraft(segment)) return
+  const knownAudio = (segment.audio_manual && segment.audio_path === audioPath) || segment.manual_takes?.some((take) => take.audio_path === audioPath)
+  if (!knownAudio) return
+  void perform('edit', async () => {
+    storeJob(await engine(settings.value, 'confirm_manual_take', { job_id: job.id, segment_id: segment.id, audio_path: audioPath }))
+    hint.value = 'Đã xác nhận bản thu cho lời thoại hiện tại.'
+  }, { action: 'confirm-manual-take', target: segment.id, label: 'Đang xác nhận bản thu…' })
 }
 
 function editSegment(action: 'save' | 'translate' | 'regenerate', segment: Segment) {
@@ -924,6 +1195,9 @@ async function saveReviewSegments(segments: Segment[], all = false) {
 async function previewSegment(segment: Segment) {
   const path = segment.audio_path
   if (!path || segmentLoadingId.value === segment.id) return
+  groupPreviewRequest++
+  groupLoadingKey.value = ''
+  groupAudio.value = null
   const jobId = currentJob.value?.id
   const request = ++segmentPreviewRequest
   comparisonError.value = ''
@@ -935,14 +1209,37 @@ async function previewSegment(segment: Segment) {
   } catch (cause) {
     if (currentJob.value?.id === jobId && request === segmentPreviewRequest) {
       if (comparisonId.value === segment.id) comparisonError.value = errorMessage(cause)
+      else if (timingReviewOpen.value) timingError.value = errorMessage(cause)
       else error.value = errorMessage(cause)
     }
   } finally { if (currentJob.value?.id === jobId && request === segmentPreviewRequest) segmentLoadingId.value = '' }
 }
 
+async function previewSpeechGroup(group: SpeechGroup) {
+  const job = currentJob.value
+  if (!job?.speech_groups?.some((item) => item.key === group.key && item.selected && item.audio_path === group.audio_path) || groupLoadingKey.value === group.key) return
+  const request = ++groupPreviewRequest
+  segmentPreviewRequest++
+  segmentLoadingId.value = ''
+  segmentAudio.value = null
+  groupLoadingKey.value = group.key
+  groupAudio.value = null
+  timingError.value = ''
+  try {
+    const url = await mediaUrl(group.audio_path)
+    if (currentJob.value?.id === job.id && request === groupPreviewRequest && currentJob.value.speech_groups?.some((item) => item.key === group.key && item.selected && item.audio_path === group.audio_path)) {
+      groupAudio.value = { key: group.key, url }
+    }
+  } catch (cause) {
+    if (currentJob.value?.id === job.id && request === groupPreviewRequest) timingError.value = errorMessage(cause)
+  } finally { if (request === groupPreviewRequest) groupLoadingKey.value = '' }
+}
+
 function exportJob() {
   const job = currentJob.value
   if (!job || !exportReady.value || editorDirty.value || sourceDirty.value || projectDirty.value || presentationDirty.value) return
+  const timingBlock = timingStageBlock(job, 'mux')
+  if (timingBlock) { hint.value = timingBlock; return }
   void perform('export', async () => {
     freezePreviousTiming(job)
     progress.value = 0
@@ -989,6 +1286,18 @@ function saveSettings() {
     key !== 'projects_dir' && key !== 'verify_packets' && next[key] !== settings.value[key],
   )
   localStorage.setItem(storageKey, JSON.stringify(next))
+  const inheritModels = (draft: Settings, saved?: Partial<Settings>) => {
+    const result = { ...draft }
+    for (const key of ['ollama_model', 'whisper_model'] as const) {
+      if (saved?.[key] === undefined && draft[key] === settings.value[key]) result[key] = next[key]
+    }
+    return result
+  }
+  projectSettings.value = inheritModels(projectSettings.value, currentJob.value?.settings)
+  for (const [id, draft] of pendingProjectByJob) {
+    const job = jobs.value.find((item) => item.id === id)
+    if (job) draft.settings = inheritModels(draft.settings, job.settings)
+  }
   settings.value = next
   if (environmentChanged) {
     navigate('system')
@@ -1111,7 +1420,7 @@ onBeforeUnmount(() => {
           <span class="project-eyebrow">{{ currentJob ? 'Dự án đang mở' : 'Lồng tiếng tiếng Việt' }}</span>
           <h1 :title="currentJob?.title || filename">{{ currentJob?.title || filename || 'Bắt đầu với một video' }}</h1>
           <div class="project-state">
-            <span v-if="currentJob" class="chip" :class="processing ? 'active' : currentJob.status === 'failed' ? 'error' : currentJob.output ? 'good' : 'neutral'">{{ processing ? 'Đang xử lý' : jobStatusLabels[currentJob.status] }}</span>
+            <span v-if="currentJob" class="chip" :class="processing ? 'active' : currentJob.status === 'failed' ? 'error' : timingNeedsReview ? 'warn' : currentJob.output ? 'good' : 'neutral'">{{ processing ? 'Đang xử lý' : timingNeedsReview ? 'Cần xử lý thời gian' : jobStatusLabels[currentJob.status] }}</span>
             <span v-if="allDirty" class="micro warn-text" :title="runDisabledReason">Có thay đổi chưa lưu</span>
             <span v-else-if="currentJob && !busy && runDisabledReason" class="micro" :title="runDisabledReason">{{ runDisabledReason }}</span>
             <span v-else-if="currentJob" class="micro"><StudioIcon name="check" :size="13" /> Kết quả đã lưu trong dự án</span>
@@ -1164,8 +1473,8 @@ onBeforeUnmount(() => {
         <WorkflowColumn :key="cueStep ? 'cues' : activeColumn" :class="{ 'column-split': cueStep }" :id="activeColumn" :title="activeStep.title" :description="activeStep.description" :status="columnStatus(currentJob, activeColumn, stage, processing)">
           <template #summary>
             <div v-if="currentJob?.segments.length && (activeColumn === 'source' || activeColumn === 'translation' || activeColumn === 'voice')" class="column-count">
-              <strong>{{ activeColumn === 'source' ? currentJob.segments.length : activeColumn === 'translation' ? translatedCount : speechCount }}</strong>
-              <span>{{ activeColumn === 'source' ? 'đoạn lời gốc' : '/ ' + currentJob.segments.length + (activeColumn === 'translation' ? ' đoạn đã dịch' : ' đoạn có giọng') }}</span>
+              <strong>{{ activeColumn === 'source' ? currentJob.segments.length : activeColumn === 'translation' ? qualityCounts.processed : speechCount }}</strong>
+              <span>{{ activeColumn === 'source' ? 'đoạn lời gốc' : '/ ' + currentJob.segments.length + (activeColumn === 'translation' ? ' đoạn có kết quả' : ' đoạn có giọng') }}</span>
             </div>
           </template>
           <template v-if="activeColumn === 'video'">
@@ -1174,8 +1483,9 @@ onBeforeUnmount(() => {
               <div class="video-options">
                 <div v-if="currentJob">
                   <h3>Tùy chọn lồng tiếng</h3>
-                  <ProjectOptions :operation="operation" v-model="options" v-model:project-settings="projectSettings" :busy="busy" :ready="ready" :report="report" :metadata="metadata" :voice-url="voiceUrl" :activity="activity" @clear-voice="voiceUrl = ''" @preview-voice="previewVoice" @voice-mode="setVoiceMode" @system="navigate('system')" @audio-error="error = 'Không phát được mẫu giọng đọc.'" />
-                  <button v-if="projectDirty" class="btn primary column-save" :disabled="busy" :aria-busy="isLoading('save-options', currentJob?.id)" @click="updateProject()"><LoadingSpinner v-if="isLoading('save-options', currentJob?.id)" /><StudioIcon v-else name="check" :size="16" /> {{ isLoading('save-options', currentJob?.id) ? 'Đang lưu tùy chọn…' : 'Lưu tùy chọn' }}</button>
+                  <ProjectOptions :operation="operation" v-model="options" v-model:project-settings="projectSettings" :busy="busy" :ready="ready" :report="report" :metadata="metadata" :voice-url="voiceUrl" :activity="activity" :project-id="currentJob?.legacy ? undefined : currentJob?.id" :segments="currentJob?.segments" :source-drafts="sourceDrafts" :source-dirty="sourceDirty" :proposal-context-dirty="profileContextDirty" :saved-profile="currentJob?.options.text_profile" :request-count="currentJob?.text_profile_request_count" :profile-open="profileOpen" :proposal="currentJob?.text_profile_proposal" :proposal-block="profileBlock" @propose-profile="runTextAction('propose_text_profile')" @clear-voice="voiceUrl = ''" @preview-voice="previewVoice" @voice-mode="setVoiceMode" @system="navigate('system')" @audio-error="error = 'Không phát được mẫu giọng đọc.'" />
+                  <p v-if="profileEvidenceBlock" class="micro warn-text">{{ profileEvidenceBlock }}</p>
+                  <button v-if="projectDirty" class="btn primary column-save" :disabled="busy || !!profileEvidenceBlock" :aria-busy="isLoading('save-options', currentJob?.id)" @click="updateProject()"><LoadingSpinner v-if="isLoading('save-options', currentJob?.id)" /><StudioIcon v-else name="check" :size="16" /> {{ isLoading('save-options', currentJob?.id) ? 'Đang lưu tùy chọn…' : 'Lưu tùy chọn' }}</button>
                 </div>
                 <details class="column-details"><summary>Lưu video và thư mục</summary><label class="checkbox-field"><input v-model="copySource" type="checkbox" :disabled="busy" /><span>Sao chép video gốc khi thêm dự án mới<span class="micro">Giữ một bản riêng trong thư mục dự án.</span></span></label><button v-if="currentJob" class="btn small" :disabled="busy" :aria-busy="isLoading('open_project_folder', currentJob.id)" @click="manageProject('open_project_folder')"><LoadingSpinner v-if="isLoading('open_project_folder', currentJob.id)" /><StudioIcon v-else name="folder" :size="15" /> {{ isLoading('open_project_folder', currentJob.id) ? 'Đang mở thư mục…' : 'Mở thư mục dự án' }}</button></details>
                 <div v-if="currentJob?.artifacts?.source_audio" class="column-section"><h3>Âm thanh đã tách</h3><button class="btn small" :disabled="artifactLoadingPath === currentJob.artifacts.source_audio" :aria-busy="artifactLoadingPath === currentJob.artifacts.source_audio" @click="previewArtifact(currentJob.artifacts.source_audio)"><LoadingSpinner v-if="artifactLoadingPath === currentJob.artifacts.source_audio" /><StudioIcon v-else name="volume" :size="15" /> {{ artifactLoadingPath === currentJob.artifacts.source_audio ? 'Đang mở âm thanh…' : 'Nghe âm thanh gốc' }}</button><audio v-if="resultMedia && !resultMedia.video && resultMedia.path === currentJob.artifacts.source_audio" :src="resultMedia.url" controls aria-label="Âm thanh gốc đã tách" /></div>
@@ -1184,8 +1494,9 @@ onBeforeUnmount(() => {
           </template>
 
           <template v-else-if="activeColumn === 'source' || activeColumn === 'translation' || activeColumn === 'voice'">
-            <TranscriptEditor :operation="operation" :preview-loading-id="segmentLoadingId" v-model:drafts="drafts" v-model:source-drafts="sourceDrafts" v-model:follow-enabled="followColumns" synchronized-follow :view="activeColumn" :selected-id="selectedCueId" :review-details="activeColumn === 'translation'" embedded :job="currentJob" :busy="busy" :ready="ready" :export-ready="exportReady" :dirty="allDirty" :processing="processing" :active-stage="stage" :progress-id="progressCue?.id" :audio="comparisonCue ? null : segmentAudio" :pausing="pausing"
-              @select="selectCue" @seek="seekCue" @compare="openComparison" @open-source="openCueInVideo" @save="editSegment('save', $event)" @translate="editSegment('translate', $event)" @regenerate="editSegment('regenerate', $event)" @preview="previewSegment" @export="exportJob" @save-source="editSource" @import-audio="importArtifact('synthesize', $event.id)" @pause="pause" @voice-gender="setSegmentVoice" @review="openReview" @home="focusColumn('video')" @history="navigate('projects')" @audio-error="error = 'Không phát được âm thanh của đoạn này.'">
+            <WarningResolution v-if="activeColumn === 'voice' && currentJob && (currentJob.warning_resolution || currentJob.warning_resolution_history?.length)" :job="currentJob" :busy="busy" :restore-block="warningRestoreBlock" :restoring="isLoading('restore-warning-resolution', currentJob.id)" @restore="restoreWarningResolution" />
+            <TranscriptEditor :operation="operation" :preview-loading-id="segmentLoadingId" v-model:drafts="drafts" v-model:source-drafts="sourceDrafts" v-model:follow-enabled="followColumns" synchronized-follow :view="activeColumn" :selected-id="selectedCueId" :review-details="activeColumn === 'translation'" embedded :job="currentJob" :busy="busy" :ready="ready" :export-ready="exportReady" :dirty="allDirty" :text-options-dirty="textOptionsDirty" :processing="processing" :active-stage="stage" :progress-id="progressCue?.id" :audio="comparisonCue ? null : segmentAudio" :pausing="pausing"
+              @select="selectCue" @seek="seekCue" @compare="openComparison" @open-source="openCueInVideo" @save="editSegment('save', $event)" @translate="editSegment('translate', $event)" @regenerate="editSegment('regenerate', $event)" @preview="previewSegment" @export="exportJob" @save-source="editSource" @import-audio="importArtifact('synthesize', $event.id)" @confirm-manual-take="confirmManualTake" @pause="pause" @voice-gender="setSegmentVoice" @review="openReview" @home="focusColumn('video')" @history="navigate('projects')" @audio-error="error = 'Không phát được âm thanh của đoạn này.'">
               <template v-if="activeColumn === 'voice' && currentJob?.artifacts?.dubbed" #extras>
                 <div class="column-section"><h3>Giọng đọc đã đồng bộ</h3><button class="btn small" :disabled="artifactLoadingPath === currentJob.artifacts.dubbed" :aria-busy="artifactLoadingPath === currentJob.artifacts.dubbed" @click="previewArtifact(currentJob.artifacts.dubbed)"><LoadingSpinner v-if="artifactLoadingPath === currentJob.artifacts.dubbed" /><StudioIcon v-else name="volume" :size="15" /> {{ artifactLoadingPath === currentJob.artifacts.dubbed ? 'Đang mở âm thanh…' : 'Nghe toàn bộ' }}</button><audio v-if="resultMedia && !resultMedia.video && resultMedia.path === currentJob.artifacts.dubbed" :src="resultMedia.url" controls aria-label="Giọng đọc đã đồng bộ" /></div>
               </template>
@@ -1202,9 +1513,10 @@ onBeforeUnmount(() => {
                 <PresentationEditor :operation="operation" :project-id="currentJob.id" v-model="presentationDraft" v-model:start="presentationStart" :busy="busy" :dirty="presentationDirty" :preview-block="previewPresentationBlock" :before-preview-block="beforeAlignmentPreviewBlock" :warning-start="alignmentWarningStart" :duration="currentJob.metadata?.duration || 0" :media="presentationMedia" :media-stale="presentationMediaStale" :rendering="activity === 'presentation'" :cancelling="cancelling" compact @save="savePresentation" @preview="previewPresentation" @cancel="cancel" @media-error="error = 'Không phát được bản xem thử.'" />
               </div>
               <div class="result-notes">
-                <p v-if="reviewCount" class="notice warn"><StudioIcon name="alert" :size="17" /><span>{{ reviewCount }} đoạn cần xem lại. Cảnh báo không chặn xuất video.</span></p>
+                <section v-if="hasTimingData" class="timing-result-summary"><h3>Căn lời đọc</h3><p>{{ currentJob.stages?.align?.status === 'ready' ? 'Đã tự điều chỉnh' : 'Có phương án tự căn' }}: {{ timingCounts.adjusted }} đoạn · Cần xử lý: {{ timingCounts.blocked }} · Cần rà soát: {{ timingCounts.review }}</p><p v-if="timingCounts.pending" class="micro">{{ timingCounts.pending }} đoạn chờ kiểm tra thời gian.</p><div><button v-if="timingCounts.blocked" class="btn small" aria-haspopup="dialog" @click="openTimingReview('error')">Xem đoạn cần xử lý</button><button v-if="timingCounts.review" class="btn small" aria-haspopup="dialog" @click="openTimingReview('warning')">Rà soát thời gian</button><button class="text-button" aria-haspopup="dialog" @click="openTimingReview('info')">Chi tiết điều chỉnh</button><button class="text-button" aria-haspopup="dialog" @click="openTimingReview('all')">Sửa lời đọc</button></div></section>
+                <p v-if="reviewCount" class="notice warn"><StudioIcon name="alert" :size="17" /><span>{{ reviewCount }} đoạn cần xem lại. {{ timingCounts.blocked ? 'Xử lý thời gian trước khi đồng bộ hoặc xuất mới.' : currentJob.text_quality_summary?.blocked ? 'Xem các lỗi lời đọc trước khi xuất mới.' : 'Cảnh báo không chặn xuất video.' }}</span></p>
                 <button v-if="reviewCount" type="button" class="btn small" aria-haspopup="dialog" @click="openReview">Rà soát lời thoại</button>
-                <details v-if="currentJob.warnings?.length" class="column-details"><summary>{{ currentJob.warnings.length }} lưu ý đồng bộ</summary><ul class="plain-list"><li v-for="(warning, warningIndex) in currentJob.warnings" :key="warningIndex">{{ warning }}</li></ul></details>
+                <details v-if="!hasTimingData && currentJob.warnings?.length" class="column-details"><summary>{{ currentJob.warnings.length }} lưu ý đồng bộ</summary><ul class="plain-list"><li v-for="(warning, warningIndex) in currentJob.warnings" :key="warningIndex">{{ warning }}</li></ul></details>
                 <details v-if="currentJob.exports?.length" class="column-details"><summary>Các bản đã xuất ({{ currentJob.exports.length }})</summary><ol class="export-history"><li v-for="(item, outputIndex) in [...currentJob.exports].reverse()" :key="item.path"><div><strong>Bản {{ currentJob.exports.length - outputIndex }}</strong><p :title="item.path">{{ basename(item.path) }}</p></div><button class="btn small" :disabled="artifactLoadingPath === item.path" :aria-busy="artifactLoadingPath === item.path" @click="previewArtifact(item.path)"><LoadingSpinner v-if="artifactLoadingPath === item.path" />{{ artifactLoadingPath === item.path ? 'Đang mở…' : 'Xem' }}</button></li></ol></details>
                 <button class="btn small" :disabled="busy || !currentJob.output" :aria-busy="isLoading('open_project_output', currentJob.id)" @click="manageProject('open_project_output')"><LoadingSpinner v-if="isLoading('open_project_output', currentJob.id)" /><StudioIcon v-else name="folder" :size="15" /> {{ isLoading('open_project_output', currentJob.id) ? 'Đang mở thư mục…' : 'Mở video trong thư mục' }}</button>
               </div>
@@ -1220,21 +1532,26 @@ onBeforeUnmount(() => {
               <p v-if="runBlock(activeColumn === 'source' ? 'transcribe' : 'translate')" class="micro action-reason">{{ runBlock(activeColumn === 'source' ? 'transcribe' : 'translate') }}</p>
               <button class="btn primary" :disabled="!!runBlock(activeColumn === 'source' ? 'transcribe' : 'translate')" :aria-busy="isStageLoading(activeColumn === 'source' ? 'transcribe' : 'translate')" @click="runStage(activeColumn === 'source' ? 'transcribe' : 'translate', rerun(activeColumn === 'source' ? 'transcribe' : 'translate'))"><LoadingSpinner v-if="isStageLoading(activeColumn === 'source' ? 'transcribe' : 'translate')" />{{ isStageLoading(activeColumn === 'source' ? 'transcribe' : 'translate') ? (activeColumn === 'source' ? 'Đang nhận dạng…' : 'Đang dịch…') : activeColumn === 'source' ? (rerun('transcribe') ? 'Nhận dạng lại lời gốc' : 'Nhận dạng lời gốc') : (rerun('translate') ? 'Dịch lại toàn bộ' : 'Dịch sang tiếng Việt') }}</button>
               <button class="text-button" :disabled="busy || allDirty || !currentJob || currentJob.legacy" :aria-busy="isLoading('import-' + (activeColumn === 'source' ? 'transcribe' : 'translate'))" @click="importArtifact(activeColumn === 'source' ? 'transcribe' : 'translate')"><LoadingSpinner v-if="isLoading('import-' + (activeColumn === 'source' ? 'transcribe' : 'translate'))" :size="13" />{{ isLoading('import-' + (activeColumn === 'source' ? 'transcribe' : 'translate')) ? 'Đang nhập tệp…' : 'Nhập ' + (activeColumn === 'source' ? 'lời gốc' : 'bản dịch') + ' từ SRT / JSON' }}</button>
+              <template v-if="activeColumn === 'translation' && currentJob && !currentJob.legacy">
+                <button v-if="pendingRepair || repairIds.length || isLoading('repair-translations', currentJob.id)" class="btn" :disabled="busy || !!repairBlock" :title="repairBlock" :aria-busy="isLoading('repair-translations', currentJob.id)" @click="runTextAction('repair_translations')"><LoadingSpinner v-if="isLoading('repair-translations', currentJob.id)" />{{ isLoading('repair-translations', currentJob.id) ? loadingMessage : resumeRepairLabel || `Sửa các đoạn lỗi (${repairIds.length})` }}</button>
+                <button class="text-button" @click="openTextProfile">Hồ sơ thuật ngữ và cách đọc</button>
+              </template>
             </template>
             <template v-else-if="activeColumn === 'voice'">
+              <div v-if="currentJob && !currentJob.legacy">
+                <label class="checkbox-field">
+                  <input type="checkbox" :checked="automaticWarningsEnabled(currentJob.options)" :disabled="busy"
+                    aria-describedby="warning-processing-note" @change="saveAlignmentPreference" />
+                  <strong>Xử lý tự động cảnh báo</strong>
+                </label>
+                <p id="warning-processing-note" class="micro">Tự kiểm tra, sửa lời gốc/bản dịch/lời đọc, tạo lại giọng và căn thời gian. Lưu lịch sử để hoàn tác; mục chưa sửa được vẫn có lý do. Bật khi đã có lời gốc sẽ bắt đầu xử lý.</p>
+                <button class="btn small" :disabled="busy || !!warningActionBlock" :title="warningActionBlock" :aria-busy="isLoading('resolve-warnings', currentJob.id)" @click="resolveWarnings"><LoadingSpinner v-if="isLoading('resolve-warnings', currentJob.id)" />{{ isLoading('resolve-warnings', currentJob.id) ? 'Đang xử lý cảnh báo…' : 'Xử lý cảnh báo ngay' }}</button>
+              </div>
               <p v-if="runBlock('synthesize') && runBlock('align')" class="micro action-reason">{{ runBlock('synthesize') }}</p>
               <button class="btn primary" :disabled="!!runBlock('synthesize')" :aria-busy="isStageLoading('synthesize')" @click="runStage('synthesize', rerun('synthesize'))"><LoadingSpinner v-if="isStageLoading('synthesize')" />{{ isStageLoading('synthesize') ? 'Đang tạo giọng…' : rerun('synthesize') ? 'Tạo lại toàn bộ giọng' : 'Tạo giọng đọc' }}</button>
               <button class="btn" :disabled="!!runBlock('align')" :aria-busy="isStageLoading('align')" :title="runBlock('align')" @click="runStage('align', rerun('align'))"><LoadingSpinner v-if="isStageLoading('align')" />{{ isStageLoading('align') ? 'Đang đồng bộ…' : (rerun('align') || currentJob?.artifacts?.dubbed) ? 'Đồng bộ lại với video' : 'Đồng bộ với video' }}</button>
             </template>
             <template v-else-if="activeColumn === 'result'">
-              <div v-if="currentJob && !currentJob.legacy">
-                <label class="checkbox-field">
-                  <input type="checkbox" :checked="currentJob.options.fit_speech_to_cues === true" :disabled="busy"
-                    aria-describedby="fit-speech-note" @change="saveAlignmentPreference" />
-                  <strong>Tự căn lời đọc theo mốc gốc</strong>
-                </label>
-                <p id="fit-speech-note" class="micro">Tăng tốc từng câu khi cần để lời đọc vừa thời gian câu gốc.</p>
-              </div>
               <button v-if="currentJob?.stages?.synthesize?.status === 'ready' && currentJob.stages.align?.status !== 'ready'" class="btn" :disabled="!!runBlock('align')" :aria-busy="isStageLoading('align')" :title="runBlock('align')" @click="runStage('align')"><LoadingSpinner v-if="isStageLoading('align')" />{{ isStageLoading('align') ? 'Đang đồng bộ…' : currentJob.artifacts?.dubbed ? 'Đồng bộ lại với video' : 'Đồng bộ với video' }}</button>
               <p v-if="runBlock('mux')" class="micro action-reason">{{ runBlock('mux') }}</p><button class="btn primary" :disabled="!!runBlock('mux')" :aria-busy="activity === 'export' || isStageLoading('mux')" @click="exportJob"><LoadingSpinner v-if="activity === 'export' || isStageLoading('mux')" /><StudioIcon v-else name="download" :size="17" /> {{ activity === 'export' || isStageLoading('mux') ? 'Đang xuất video…' : currentJob?.output ? 'Xuất lại video' : 'Xuất video' }}</button>
             </template>
@@ -1254,8 +1571,10 @@ onBeforeUnmount(() => {
       <SystemCheck v-else :operation="operation" :report="report" :busy="busy" :checking="activity === 'check'" :installation="installation" :whisper-model="settings.whisper_model" :ollama-model="settings.ollama_model" :asr-device="settings.asr_device || settings.hardware_mode" @check="checkSystem()" @install="installDependencies" @cancel="cancelInstallation" @settings="navigate('settings')" @home="navigate('home')" />
     </main>
 
-    <TranslationReview v-if="reviewOpen && currentJob" :operation="operation" v-model:drafts="drafts" :job="currentJob" :busy="busy" :processing="processing" :pausing="pausing" :error="reviewError" :notice="reviewNotice" :selected-id="selectedCueId"
-      @close="closeReview" @select="selectCue" @save="saveReviewSegments([$event])" @save-all="saveReviewSegments($event, true)" @pause="pause" @source="reviewSource" />
+    <TranslationReview v-if="reviewOpen && currentJob" :operation="operation" v-model:drafts="drafts" :job="currentJob" :busy="busy" :processing="processing" :pausing="pausing" :error="reviewError" :notice="reviewNotice" :selected-id="selectedCueId" :source-drafts="sourceDrafts" :text-options-dirty="textOptionsDirty" :repair-block="repairBlock" :resume-repair-label="resumeRepairLabel"
+      @close="closeReview" @select="selectCue" @save="saveReviewSegments([$event])" @save-all="saveReviewSegments($event, true)" @pause="pause" @source="reviewSource" @repair="runTextAction('repair_translations', $event)" @resume-repair="runTextAction('repair_translations')" />
+    <TimingReview v-if="timingReviewOpen && currentJob" :job="currentJob" :drafts="speechDrafts" :busy="busy" :processing="processing" :pausing="pausing" :initial-filter="timingFilter" :selected-id="selectedCueId" :audio-id="segmentAudio?.id" :audio-url="segmentAudio?.url" :audio-loading-id="segmentLoadingId" :group-audio-key="groupAudio?.key" :group-audio-url="groupAudio?.url" :group-loading-key="groupLoadingKey" :error="timingError" :notice="timingNotice" :operation="operation"
+      @close="timingReviewOpen = false" @select="selectCue" @source="timingSource" @preview="previewSegment" @group-preview="previewSpeechGroup" @pause="pause" @propose="runSpeechAction('propose_spoken_text', $event)" @apply="runSpeechAction('apply_spoken_text', $event)" @reapprove="runSpeechAction('apply_spoken_text', $event, true)" @clear="runSpeechAction('clear_spoken_text', $event)" />
     <div v-if="detailsOpen" class="dialog-backdrop" @click.self="closeDetails" @keydown.esc="closeDetails">
       <section class="detail-dialog" role="dialog" aria-modal="true" aria-labelledby="details-heading" tabindex="-1">
         <header class="dialog-heading"><div><h2 id="details-heading">Chi tiết xử lý và dữ liệu</h2><p class="micro">Kết quả từng bước, nhập tệp, thư mục và nhật ký.</p></div><button class="btn icon-btn" aria-label="Đóng chi tiết xử lý" autofocus @click="closeDetails"><StudioIcon name="close" :size="19" /></button></header>

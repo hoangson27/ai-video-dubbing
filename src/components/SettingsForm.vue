@@ -13,7 +13,7 @@ defineEmits<{ save: []; chooseDirectory: [target: 'projects_dir']; refreshModels
 const advanced = useTemplateRef<HTMLDetailsElement>('advanced')
 
 const translationPresets = [
-  { model: defaultSettings.ollama_model, label: 'Cân bằng', description: 'Mô hình nhẹ hơn, phù hợp với hầu hết video.' },
+  { model: defaultSettings.ollama_model, label: 'Cân bằng', description: 'Hy-MT3 1.8B Q8_0, mô hình dịch mặc định.' },
   { model: 'qwen2.5:7b', label: 'Ưu tiên ngữ cảnh', description: 'Dành cho hội thoại phức tạp. Có thể dịch lâu hơn.' },
 ] as const
 

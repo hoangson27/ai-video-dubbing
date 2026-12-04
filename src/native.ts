@@ -29,6 +29,14 @@ type EngineActions = {
   edit_segment: { args: { job_id: string; segment_id: string; text: string }; result: Job }
   edit_segments: { args: { job_id: string; edits: { id: string; text: string }[] }; result: Job }
   retranslate_segment: { args: { job_id: string; segment_id: string }; result: Job }
+  repair_translations: { args: { job_id: string; segment_ids?: string[] }; result: Job }
+  propose_text_profile: { args: { job_id: string }; result: Job }
+  propose_spoken_text: { args: { job_id: string; segment_id: string }; result: Job }
+  apply_spoken_text: { args: { job_id: string; segment_id: string; text: string; proposal_key?: string }; result: Job }
+  clear_spoken_text: { args: { job_id: string; segment_id: string }; result: Job }
+  resolve_warnings: { args: { job_id: string }; result: Job }
+  restore_warning_resolution: { args: { job_id: string; resolution_id: string }; result: Job }
+  confirm_manual_take: { args: { job_id: string; segment_id: string; audio_path?: string }; result: Job }
   regenerate_segment: { args: { job_id: string; segment_id: string }; result: Job }
   export: { args: { job_id: string; verify_packets: boolean }; result: Job }
 }

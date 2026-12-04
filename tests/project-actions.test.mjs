@@ -17,10 +17,12 @@ const compiled = ts.transpileModule(compileScript(descriptor, { id: 'project-act
   compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
 }).outputText
 
-function appState(failure, response = {}, nativeOverrides = {}) {
+function appState(failure, response = {}, nativeOverrides = {}, { saved = new Map(), tauri = false } = {}) {
   const calls = []
+  const settingsCalls = []
   const native = { engine: async (_settings, action, args) => {
     calls.push({ action, ...args })
+    settingsCalls.push({ action, settings: { ..._settings } })
     if (failure) throw new Error(failure)
     if (typeof response === 'function') return response(action, args)
     return response
@@ -32,13 +34,13 @@ function appState(failure, response = {}, nativeOverrides = {}) {
     if (name === './presentation') return presentation
     if (name === './studio') return studio
     if (name === './native') return native
-    if (name === '@tauri-apps/api/core') return { isTauri: () => false }
+    if (name === '@tauri-apps/api/core') return { isTauri: () => tauri }
     if (name === '@tauri-apps/api/event') return { listen: async () => () => {} }
     if (name.endsWith('.vue')) return {}
     return require(name)
   }
   new Function('require', 'module', 'exports', 'localStorage', compiled)(
-    imports, module, module.exports, { getItem: () => null, setItem() {} },
+    imports, module, module.exports, { getItem: (key) => saved.get(key) ?? null, setItem: (key, value) => saved.set(key, value) },
   )
   const app = module.exports.default.setup({}, { expose() {} })
   const first = { id: 'a', source: 'D:\\first.mp4', title: 'First', status: 'ready', segments: [], options: {} }
@@ -52,10 +54,104 @@ function appState(failure, response = {}, nativeOverrides = {}) {
   app.sourceDrafts.value = { cue: { text: 'Unsaved source', start: 0, end: 1 } }
   app.segmentAudio.value = { id: 'cue', url: 'blob:first-audio' }
   app.pendingByJob.set(second.id, { cue: 'Saved draft for Second' })
-  return { app, calls, first, second }
+  return { app, calls, settingsCalls, saved, first, second }
 }
 
 const settled = () => new Promise(setImmediate)
+
+test('both new-project paths enable fitting even after the current project disabled it', async () => {
+  for (const duplicate of [false, true]) {
+    const path = 'D:\\new-video.mp4'
+    const { app, calls, first } = appState(undefined, (_action, args) => ({
+      ...first, id: 'new-project', source: path, options: { ...args.options },
+      metadata: { duration: 2, audio_tracks: [] },
+    }), { pickVideo: async () => path })
+    first.options = { ...app.options.value, auto_resolve_warnings: false, fit_speech_to_cues: false }
+    app.showJob(first)
+    if (duplicate) { app.duplicateProject(); await settled() }
+    else await app.inspectSource(path)
+    const created = calls.find((call) => call.action === 'create_project')
+    assert.equal(created.options.fit_speech_to_cues, true)
+    assert.equal(created.options.auto_resolve_warnings, true)
+    assert.equal(app.currentJob.value.options.fit_speech_to_cues, true)
+    assert.equal(first.options.fit_speech_to_cues, false)
+    assert.deepEqual(calls.map((call) => call.action), ['create_project'])
+  }
+})
+
+test('loading old global defaults persists Hy-MT once and keeps project-specific models', () => {
+  const saved = new Map([
+    ['dubbing.settings.v1', JSON.stringify({ ollama_model: 'qwen2.5:3b', projects_dir: 'fixture://projects' })],
+    ['dubbing.settings.version', '3'],
+  ])
+  const { app, first, calls } = appState(undefined, {}, {}, { saved })
+  assert.equal(app.settings.value.ollama_model, 'hy-mt3:1.8b-q8_0')
+  assert.equal(app.settingsDraft.value.ollama_model, 'hy-mt3:1.8b-q8_0')
+  assert.equal(app.settingsDirty.value, false)
+  assert.equal(JSON.parse(saved.get('dubbing.settings.v1')).ollama_model, 'hy-mt3:1.8b-q8_0')
+  assert.equal(JSON.parse(saved.get('dubbing.settings.v1')).projects_dir, 'fixture://projects')
+  assert.equal(saved.get('dubbing.settings.version'), '4')
+  first.settings = { ollama_model: 'qwen2.5:3b' }
+  app.showJob(first)
+  assert.equal(app.projectSettings.value.ollama_model, 'qwen2.5:3b')
+  assert.equal(app.projectDirty.value, false)
+  assert.deepEqual(calls, [])
+
+  saved.set('dubbing.settings.v1', JSON.stringify({ ollama_model: 'qwen2.5:3b' }))
+  assert.equal(appState(undefined, {}, {}, { saved }).app.settings.value.ollama_model, 'qwen2.5:3b')
+})
+
+test('saving a selected translation model rechecks that model without overwriting project selections', async () => {
+  const response = (action) => action === 'check'
+    ? { ready: true, checks: [], voices: [], hardware: { gpus: [] }, model_choices: { whisper: [], ollama: ['hy-mt3:1.8b-q8_0', 'custom:model'] } }
+    : []
+  const { app, first, saved, calls, settingsCalls } = appState(undefined, response, {}, { tauri: true })
+  first.options = { ...app.options.value }
+  first.settings = { ollama_model: 'project:model' }
+  app.showJob(first)
+  app.settingsDraft.value.ollama_model = 'custom:model'
+  app.saveSettings()
+  await settled()
+  assert.equal(app.settings.value.ollama_model, 'custom:model')
+  assert.equal(app.settingsDirty.value, false)
+  assert.equal(JSON.parse(saved.get('dubbing.settings.v1')).ollama_model, 'custom:model')
+  assert.equal(settingsCalls.find((call) => call.action === 'check').settings.ollama_model, 'custom:model')
+  assert.equal(app.ready.value, true)
+  assert.deepEqual(app.report.value.model_choices.ollama, ['hy-mt3:1.8b-q8_0', 'custom:model'])
+  assert.equal(app.projectSettings.value.ollama_model, 'project:model')
+  assert.equal(app.projectDirty.value, false)
+  assert.equal(calls.some((call) => call.action === 'update_project'), false)
+})
+
+test('saving new globals refreshes inherited models without turning untouched projects into model overrides', async () => {
+  const { app, first, second, calls } = appState()
+  app.showJob(first)
+  app.options.value.style = 'An unsaved style'
+  app.showJob(second)
+  app.settingsDraft.value.ollama_model = 'custom:model'
+  app.saveSettings()
+  await settled()
+  assert.equal(app.projectSettings.value.ollama_model, 'custom:model')
+  assert.equal(app.projectDirty.value, false)
+  app.showJob(first)
+  assert.equal(app.projectSettings.value.ollama_model, 'custom:model')
+  assert.equal(app.options.value.style, 'An unsaved style')
+  assert.equal(first.settings, undefined)
+  assert.equal(second.settings, undefined)
+  assert.deepEqual(calls, [])
+})
+
+test('saving new globals preserves unsaved project model choices', () => {
+  const { app, first, second } = appState()
+  app.showJob(first)
+  app.projectSettings.value.ollama_model = 'draft:model'
+  app.showJob(second)
+  app.settingsDraft.value.ollama_model = 'custom:model'
+  app.saveSettings()
+  app.showJob(first)
+  assert.equal(app.projectSettings.value.ollama_model, 'draft:model')
+  assert.equal(app.projectDirty.value, true)
+})
 
 function deferred() {
   let resolve, reject
@@ -616,22 +712,157 @@ test('changing a saved project ASR model becomes dirty and persists the explicit
   assert.equal(app.projectDirty.value, false)
 })
 
-test('saving automatic speech alignment persists just that choice and keeps pending project edits', async () => {
+test('saving automatic warning processing persists both flags and keeps pending project edits', async () => {
   const waiting = deferred()
   const { app, calls, first } = appState(undefined, () => waiting.promise)
-  first.options = { ...app.options.value, style: 'Saved style' }
+  first.options = { ...app.options.value, style: 'Saved style', fit_speech_to_cues: false, auto_resolve_warnings: false }
   app.showJob(first)
   app.options.value.style = 'Unsaved style'
   const checkbox = { checked: true }
   const saving = app.saveAlignmentPreference({ target: checkbox })
   assert.equal(checkbox.checked, false)
-  assert.deepEqual(calls, [{ action: 'update_project', job_id: first.id, options: { fit_speech_to_cues: true } }])
-  waiting.resolve({ ...first, options: { ...first.options, fit_speech_to_cues: true }, stages: { align: { status: 'stale' } } })
+  assert.deepEqual(calls, [{ action: 'update_project', job_id: first.id, options: { auto_resolve_warnings: true, fit_speech_to_cues: true } }])
+  waiting.resolve({ ...first, options: { ...first.options, auto_resolve_warnings: true, fit_speech_to_cues: true }, stages: { align: { status: 'stale' } } })
   await saving
   assert.equal(app.currentJob.value.options.fit_speech_to_cues, true)
   assert.equal(app.options.value.fit_speech_to_cues, true)
   assert.equal(app.options.value.style, 'Unsaved style')
   assert.equal(app.projectDirty.value, true)
+})
+
+test('enabling warning processing saves then resolves once within the same cancellable operation', async () => {
+  const saving = deferred(), aligning = deferred()
+  const { app, calls, first } = appState(undefined, (action) => action === 'update_project' ? saving.promise : aligning.promise)
+  first.options = { ...app.options.value, fit_speech_to_cues: false, auto_resolve_warnings: false }
+  first.segments = [{ id: 'cue', text: 'Source', translation: 'Bản dịch', start: 0, end: 1, audio_path: 'cue.wav' }]
+  first.stages = { probe: { status: 'ready' }, synthesize: { status: 'ready' }, align: { status: 'ready' } }
+  app.report.value = { ready: true, checks: [], voices: [], hardware: { gpus: [] } }
+  app.drafts.value = {}; app.sourceDrafts.value = {}
+  app.showJob(first)
+  const pending = app.saveAlignmentPreference({ target: { checked: true } })
+  await app.saveAlignmentPreference({ target: { checked: true } })
+  assert.equal(calls.length, 1)
+  saving.resolve({ ...first, options: { ...first.options, auto_resolve_warnings: true, fit_speech_to_cues: true }, stages: { ...first.stages, align: { status: 'stale' } } })
+  await settled()
+  assert.deepEqual(calls.map((call) => call.action), ['update_project', 'resolve_warnings'])
+  assert.deepEqual(calls[1], { action: 'resolve_warnings', job_id: first.id })
+  assert.equal(app.busy.value, true)
+  assert.equal(app.canCancel.value, true)
+  aligning.resolve({ ...first, options: { ...first.options, fit_speech_to_cues: true }, status: 'paused', pause_reason: 'timing_review_required', error: null })
+  await pending
+  assert.equal(app.busy.value, false)
+  assert.equal(app.error.value, '')
+  assert.match(app.processMessage.value, /thời gian/)
+  assert.equal(app.currentJob.value.options.fit_speech_to_cues, true)
+})
+
+test('manual warning resolution and undo preserve unsaved drafts and reject unlisted history IDs', async () => {
+  const { app, first, calls } = appState()
+  first.options = { ...app.options.value, auto_resolve_warnings: true }
+  first.warning_resolution_history = [{ id: 'owned-run', state: 'completed', created: 1 }]
+  app.showJob(first)
+  app.options.value.style = 'Unsaved style'
+  await app.resolveWarnings()
+  await app.restoreWarningResolution('owned-run')
+  assert.deepEqual(calls, [])
+  assert.equal(app.options.value.style, 'Unsaved style')
+  app.options.value.style = first.options.style
+  await app.restoreWarningResolution('unknown-run')
+  assert.deepEqual(calls, [])
+})
+
+test('warning processing preserves pause and cancel control and finishes with saved outcome state', async () => {
+  for (const control of ['pause', 'cancel']) {
+    const waiting = deferred(), nativeControls = []
+    const { app, first, calls } = appState(undefined, () => waiting.promise, {
+      pauseEngine: async () => nativeControls.push('pause'), cancelEngine: async () => nativeControls.push('cancel'),
+    })
+    first.options = { ...app.options.value, auto_resolve_warnings: true }
+    first.segments = [{ id: 'cue', start: 0, end: 1, text: 'Source', translation: 'Bản dịch' }]
+    app.drafts.value = {}; app.sourceDrafts.value = {}
+    app.report.value = { ready: true, checks: [], voices: [], hardware: { gpus: [] } }
+    app.showJob(first)
+    const processing = app.resolveWarnings()
+    assert.deepEqual(calls, [{ action: 'resolve_warnings', job_id: first.id }])
+    assert.equal(app.canCancel.value, true)
+    await app[control]()
+    assert.deepEqual(nativeControls, [control])
+    waiting.resolve({ ...first, status: control === 'pause' ? 'paused' : 'cancelled', warning_resolution: {
+      version: 1, id: 'run', state: 'paused', phase: 'translation', created: 1,
+      summary: { total: 1, fixed: 0, remaining: 1, attempted: 1, blocked: 0 }, items: [],
+    } })
+    await processing
+    assert.equal(app.canCancel.value, false)
+    assert.equal(app.busy.value, false)
+    assert.equal(app.currentJob.value.warning_resolution.state, 'paused')
+    assert.match(app.hint.value, /tạm dừng|Đã dừng/)
+  }
+})
+
+test('enabling fitting before audio is ready saves the preference and explains the next synthesis', async () => {
+  const { app, calls, first } = appState(undefined, (action) => ({ ...first, options: { ...first.options, fit_speech_to_cues: true } }))
+  app.showJob(first)
+  await app.saveAlignmentPreference({ target: { checked: true } })
+  assert.deepEqual(calls.map((call) => call.action), ['update_project'])
+  assert.match(app.hint.value, /chờ.*giọng|giọng.*tiếp theo/i)
+  app.showJob(app.currentJob.value)
+  await settled()
+  assert.equal(calls.length, 1, 'Opening the saved preference must never schedule another alignment')
+})
+
+test('speech proposal stays unapplied and failed approval keeps the manual draft for retry', async () => {
+  const { app, calls, first } = appState(undefined, (action) => {
+    if (action === 'propose_spoken_text') return { ...first, segments: [{ ...first.segments[0], speech_proposal: { text: 'Lời ngắn.', base_key: 'base', status: 'proposed' } }] }
+    throw new Error('Cannot save speech')
+  })
+  first.segments = [{ id: 'cue', text: 'Source', translation: 'Bản dịch đầy đủ.', start: 0, end: 1, audio_path: 'cue.wav' }]
+  app.showJob(first)
+  app.drafts.value.cue = first.segments[0].translation
+  app.sourceDrafts.value.cue = { text: 'Source', start: 0, end: 1 }
+  await app.runSpeechAction('propose_spoken_text', first.segments[0])
+  assert.deepEqual(calls.map((call) => call.action), ['propose_spoken_text'])
+  assert.equal(app.currentJob.value.segments[0].translation, 'Bản dịch đầy đủ.')
+  app.speechDrafts.value.cue = 'Bản sửa thủ công.'
+  await app.runSpeechAction('apply_spoken_text', app.currentJob.value.segments[0])
+  assert.equal(calls[1].text, 'Bản sửa thủ công.')
+  assert.equal('proposal_key' in calls[1], false)
+  assert.equal(app.speechDrafts.value.cue, 'Bản sửa thủ công.')
+  assert.match(app.timingError.value, /Cannot save speech/)
+})
+
+test('unchanged current proposal approval sends its identity and stale proposal cannot be applied', async () => {
+  const { app, calls, first } = appState(undefined, () => first)
+  const cue = { id: 'cue', text: 'Source', translation: 'Bản dịch đầy đủ.', start: 0, end: 1, speech_proposal: { text: 'Lời ngắn.', base_key: 'base', status: 'proposed' } }
+  first.segments = [cue]
+  app.showJob(first)
+  await app.runSpeechAction('apply_spoken_text', cue)
+  assert.equal(calls[0].proposal_key, 'base')
+  assert.equal(calls[0].text, 'Lời ngắn.')
+  const stale = { ...cue, speech_proposal: { ...cue.speech_proposal, status: 'stale' } }
+  app.storeJob({ ...first, segments: [stale] })
+  await app.runSpeechAction('apply_spoken_text', stale)
+  assert.equal(calls.length, 1)
+  app.speechDrafts.value.cue = 'Lời sửa mới.'
+  await app.runSpeechAction('apply_spoken_text', stale)
+  assert.equal(calls.length, 2)
+  assert.equal('proposal_key' in calls[1], false)
+})
+
+test('group playback resolves the full selected group and rejects invalidated metadata', async () => {
+  const paths = []
+  const { app, first } = appState(undefined, {}, { mediaUrl: async (path) => { paths.push(path); return `media:${path}` } })
+  const group = { key: 'group', segment_ids: ['one', 'two'], text: 'Lời nhóm.', voice: 'preset', speed: 1, start: 0, end: 3, audio_path: 'full-group.wav', selected: true }
+  first.speech_groups = [group]
+  app.showJob(first)
+  app.segmentAudio.value = { id: 'one', url: 'media:individual.wav' }
+  await app.previewSpeechGroup(group)
+  assert.deepEqual(paths, ['full-group.wav'])
+  assert.deepEqual(app.groupAudio.value, { key: 'group', url: 'media:full-group.wav' })
+  assert.equal(app.segmentAudio.value, null, 'Starting group playback stops the individual cue player')
+  first.speech_groups = [{ ...group, selected: false }]
+  app.storeJob(first)
+  await app.previewSpeechGroup(group)
+  assert.equal(paths.length, 1)
 })
 
 test('deleting a list row targets the confirmed project and preserves the other open editor', async () => {
@@ -700,4 +931,16 @@ test('project deletion cannot be requested while a pipeline is running', async (
   app.manageProject('delete_project', false, second)
   assert.equal(app.deleteConfirm.value, null)
   assert.deepEqual(calls, [])
+})
+
+test('explicit reapproval sends unchanged stale approved words as a fresh manual approval', async () => {
+  const { app, calls, first } = appState()
+  const cue = { id: 'cue', start: 0, end: 1, text: 'Source', translation: 'Bản dịch.',
+    speech_proposal: { text: 'Lời đã duyệt.', status: 'applied', base_key: 'old-proposal' },
+    speech_override: { text: 'Lời đã duyệt.', status: 'stale' } }
+  app.currentJob.value = { ...first, segments: [cue] }
+  await app.runSpeechAction('apply_spoken_text', cue, true)
+  assert.deepEqual(calls.map(({ action, ...args }) => ({ action, ...args })), [
+    { action: 'apply_spoken_text', job_id: first.id, segment_id: 'cue', text: 'Lời đã duyệt.' },
+  ])
 })

@@ -30,7 +30,8 @@ class BatchEditTests(unittest.TestCase):
         self.assertEqual(persist.call_count, 1)
         self.assertEqual(snapshot.call_count, 1)
         self.assertEqual(sum(event['type'] == 'project' for event in self.fixture.events), 1)
-        self.assertEqual(self.engine.jobs.load(saved['id'])['segments'], saved['segments'])
+        persisted = self.engine.jobs.load(saved['id'])
+        self.assertEqual(self.engine.jobs.view(persisted)['segments'], saved['segments'])
         self.assertEqual(saved['revision'], self.job['revision'] + 1)
 
     def test_invalid_selection_cannot_partially_edit_or_write_the_project(self):

@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import { readFileSync } from 'node:fs'
-import { segmentReviewWarnings, speechReviewState } from '../src/review.ts'
+import { segmentReviewWarnings, speechReviewState, canRepairTranslation, textQualitySummary, timingQualitySummary } from '../src/review.ts'
 
 const row = (overrides = {}) => ({ id: 'one', start: 0, end: 1, text: 'Original speech.', translation: 'Xin chào bạn.', ...overrides })
 const required = (segment, options) => segmentReviewWarnings(segment, options).filter((warning) => warning.impact === 'required')
@@ -149,4 +149,43 @@ test('numbers in any supported Unicode script count as speech input and helper d
 
 test('manual edit length is not mistaken for a bulk TTS text guard', () => {
   assert.equal(speechReviewState(row({ translation: 'Xin chào '.repeat(300) })).needsFix, false)
+})
+
+const timing = (status, findings) => ({ version: 1, key: 'timing', dependency_key: 'current', status, findings, metrics: {} })
+const finding = (severity, overrides = {}) => ({ code: 'overflow', severity, phase: 'measured', blocks: severity === 'error' ? ['align', 'mux'] : [], segment_ids: ['one'], message: 'Measured timing finding.', action: 'Review speech.', metrics: {}, key: severity, ...overrides })
+
+test('current informational timing replaces legacy warnings and does not enter review or translation repair', () => {
+  const segment = row({ duration_warning: 'Old estimate', warning: 'Old alignment', timing_quality: timing('adjusted', [finding('info')]) })
+  assert.deepEqual(segmentReviewWarnings(segment), [])
+  assert.equal(canRepairTranslation(segment, segmentReviewWarnings(segment)), false)
+  assert.deepEqual(textQualitySummary({ segments: [segment] }), { processed: 1, ready: 0, blocked: 0, review: 0 })
+})
+
+test('timing errors stay separate from speech prerequisites and translation repair', () => {
+  const segment = row({ timing_quality: timing('blocked', [finding('error')]) })
+  const warnings = segmentReviewWarnings(segment)
+  assert.equal(warnings.length, 1)
+  assert.equal(warnings[0].title, 'Cần xử lý thời gian')
+  assert.equal(warnings[0].category, 'timing')
+  assert.equal(speechReviewState(segment).needsFix, false)
+  assert.equal(canRepairTranslation(segment, warnings), false)
+  assert.equal(textQualitySummary({ segments: [segment] }).blocked, 0)
+})
+
+test('stale or pending timing receipts stop counting old findings without reviving legacy estimates', () => {
+  for (const status of ['stale', 'pending']) {
+    assert.deepEqual(segmentReviewWarnings(row({ duration_warning: 'Old estimate', warning: 'Old alignment', timing_quality: timing(status, [finding('error')]) })), [])
+  }
+})
+
+test('fallback timing summary counts adjusted cues as ready and warning review independently', () => {
+  const adjusted = row({ audio_measurement: { frames: 48000, rate: 48000 }, timing_quality: timing('adjusted', [finding('info'), finding('warning')]) })
+  const blocked = row({ id: 'two', audio_measurement: { frames: 96000, rate: 48000 }, timing_quality: timing('blocked', [finding('error')]) })
+  const stale = row({ id: 'three', timing_quality: timing('stale', [finding('error')]) })
+  assert.deepEqual(timingQualitySummary({ segments: [adjusted, blocked, stale] }), { total: 3, measured: 2, ready: 1, adjusted: 1, blocked: 1, review: 1, pending: 1 })
+})
+
+test('legacy timing messages count their cue once for review while waiting for a measured receipt', () => {
+  const segment = row({ duration_warning: 'Estimate', warning: 'Old alignment' })
+  assert.deepEqual(timingQualitySummary({ segments: [segment] }), { total: 1, measured: 0, ready: 0, adjusted: 0, blocked: 0, review: 1, pending: 1 })
 })

@@ -217,3 +217,15 @@ test('settings keeps existing custom choices available without exposing them in 
   assert.match(advanced, /value="D:\\Python\\python.exe"/)
   assert.match(html, /Lưu thay đổi/)
 })
+
+test('settings offers Hy-MT as the default and selects its installed model', async () => {
+  const html = await renderToString(vue.createSSRApp(loadComponent('SettingsForm'), {
+    modelValue: { ...workflow.defaultSettings }, busy: false, dirty: false,
+    modelChoices: { whisper: ['large-v3-turbo'], ollama: ['hy-mt3:1.8b-q8_0', 'qwen2.5:3b'] },
+  }))
+  assert.match(html, /<input[^>]*type="radio"[^>]*value="hy-mt3:1\.8b-q8_0"[^>]*checked|<input[^>]*type="radio"[^>]*checked[^>]*value="hy-mt3:1\.8b-q8_0"/)
+  assert.match(html, /<option[^>]*value="hy-mt3:1\.8b-q8_0">hy-mt3:1\.8b-q8_0<\/option>/)
+  assert.doesNotMatch(html, /hy-mt3:1\.8b-q8_0 \(đang chọn\)/)
+  assert.doesNotMatch(html, /Nếu máy thiếu mô hình đã chọn/)
+  assert.doesNotMatch(html, /Đang dùng mô hình tùy chỉnh/)
+})

@@ -17,7 +17,8 @@ from .review_summary import review_count
 STAGES = ("probe", "extract", "transcribe", "translate", "synthesize", "align", "mux")
 FOLDERS = ("01-source", "02-audio", "03-transcript", "04-translation", "05-voice", "06-aligned", "07-output", "logs")
 VOICE_FIELDS = frozenset(('audio_path', 'audio_key', 'audio_manual', 'voice_used', 'spoken_text', 'spoken_text_version',
-                          'warning', 'voice_gender', 'voice_gender_confidence', 'voice_gender_key', 'voice_gender_override'))
+                          'warning', 'voice_gender', 'voice_gender_confidence', 'voice_gender_key', 'voice_gender_override', 'speech_quality',
+                          'manual_take_revision', 'manual_take_pending', 'manual_takes', 'audio_measurement', 'audio_duration_frames', 'audio_measurement_error'))
 
 
 def read_json(path):
@@ -259,6 +260,23 @@ class Jobs:
         for item in job.get("segments", []):
             if item.get("audio_path"):
                 item["audio_path"] = convert(item["audio_path"])
+            for take in item.get('manual_takes', []):
+                if take.get('audio_path'):
+                    take['audio_path'] = convert(take['audio_path'])
+            for edit in [item.get('speech_proposal'), item.get('speech_override'), *item.get('speech_edit_history', [])]:
+                if isinstance(edit, dict) and edit.get('receipt'):
+                    edit['receipt'] = convert(edit['receipt'])
+        for group in [*job.get('speech_groups', []), *job.get('speech_group_history', [])]:
+            if group.get('audio_path'):
+                group['audio_path'] = convert(group['audio_path'])
+        receipt = job.get('alignment_receipt')
+        if isinstance(receipt, dict):
+            for unit in receipt.get('units', []):
+                if unit.get('audio_path'):
+                    unit['audio_path'] = convert(unit['audio_path'])
+        for resolution in job.get('warning_resolution_history', []):
+            if resolution.get('snapshot_path'):
+                resolution['snapshot_path'] = convert(resolution['snapshot_path'])
         job["artifacts"] = {key: convert(value) for key, value in job.get("artifacts", {}).items()}
         for item in job.get("exports", []):
             item["path"] = convert(item["path"])
@@ -359,10 +377,39 @@ class Jobs:
         return job
 
     @staticmethod
-    def _summary(job):
+    def _summary(job, directory=None):
         segments = job.get('segments', [])
+        from .text_workflow import assess_rows, quality_summary
+        inputs = segments
+        if directory is not None:
+            inputs = []
+            for row in segments:
+                if row.get('audio_manual') and row.get('audio_path'):
+                    row = dict(row)
+                    candidate = Path(row['audio_path'])
+                    candidate = candidate if candidate.is_absolute() else directory / candidate
+                    if candidate.resolve().is_relative_to(directory.resolve()):
+                        safe_tree(candidate)
+                        row['audio_path'] = str(candidate.resolve())
+                    else:
+                        row['audio_path'] = None
+                inputs.append(row)
+        from .timing_workflow import project_timing_view
+        timing_inputs = []
+        for row in inputs:
+            projected = dict(row)
+            for field in ('speech_override', 'speech_proposal'):
+                if isinstance(row.get(field), dict):
+                    projected[field] = dict(row[field])
+            timing_inputs.append(projected)
+        timed_job = project_timing_view(dict(job, segments=timing_inputs,
+            speech_groups=[dict(group) for group in job.get('speech_groups', [])]))
+        assessments = assess_rows(timed_job)
+        reviewed = [dict(row, speech_quality=assessment) for row, assessment in zip(timed_job['segments'], assessments)]
         return {**job, 'segments': [], 'segment_count': len(segments),
-                'review_count': review_count(segments, job.get('options', {}))}
+                'review_count': review_count(reviewed, job.get('options', {})),
+                'text_quality_summary': quality_summary(assessments),
+                'timing_quality_summary': timed_job['timing_quality_summary']}
 
     def load(self, job_id, *, include_segments=True):
         directory = self.directory(job_id)
@@ -375,7 +422,7 @@ class Jobs:
         if self.is_project(job):
             self._replay_voice(job, directory)
             if not include_segments:
-                job = self._summary(job)
+                job = self._summary(job, directory)
             return self._paths(job, directory, False)
         return job if include_segments else self._summary(job)
 
@@ -400,7 +447,7 @@ class Jobs:
             "02-audio": r"source-[0-9a-f]{12}\.part\.wav",
             "03-transcript": r"(?:(?:transcript(?:-edit)?|import)-[0-9a-f]{12}\.(?:json\.part\.json|part\.srt)|\.asr-[a-z0-9_]{8}\.part\.wav)",
             "04-translation": r"translation-[0-9a-f]{12}\.(?:json\.part\.json|part\.srt)",
-            "05-voice": r"take-[0-9a-f]{32}\.(?:raw\.part|part)\.wav",
+            "05-voice": r"(?:take-[0-9a-f]{32}|group-[0-9a-f]{24}(?:-[0-9a-f]{12})?)\.(?:raw\.part|part)\.wav",
             "06-aligned": r"(?:dubbed-[0-9a-f]{12}\.(?:part\.wav|fit\.wav|json\.part\.json)|\.presentation-preview-[0-9a-f]{32}\.(?:ass|part\.mp4))",
             "07-output": rf"\.dub-{job['id']}-[0-9a-f]{{32}}\.(?:mp4|mkv|ass|srt)",
         }
@@ -460,11 +507,28 @@ class Jobs:
         if not include_segments:
             public["segments"] = []
         else:
+            from .text_workflow import assess_rows, quality_summary
+            from .timing_workflow import project_timing_view
+            project_timing_view(public)
+            assessments = assess_rows(public)
+            for row, assessment in zip(public.get('segments', []), assessments):
+                row['speech_quality'] = assessment
+                from .manual_audio import manual_take_status
+                status = manual_take_status(row, public.get('options', {}))
+                row['manual_take_status'] = status
+                row['manual_take_needs_confirmation'] = status in ('unconfirmed', 'invalid')
+            public['text_quality_summary'] = quality_summary(assessments)
+            public['review_count'] = review_count(public.get('segments', []), public.get('options', {}))
+            from .text_profile import profile_windows
+            public['text_profile_request_count'] = len(profile_windows(public.get('segments', [])))
             path = Path(public["directory"]) / ("logs/job.log" if self.is_project(job) else "job.log")
             if path.is_file():
                 with path.open("rb") as log:
                     log.seek(max(0, path.stat().st_size - 24_000))
                     public["logs"] = log.read().decode("utf-8", errors="replace").splitlines()[-150:]
+        proposal = public.get('text_profile_proposal')
+        if isinstance(proposal, dict):
+            proposal.pop('results', None)
         return public
 
     def list(self):

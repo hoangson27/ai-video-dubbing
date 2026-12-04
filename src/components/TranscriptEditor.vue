@@ -3,7 +3,7 @@ import StudioIcon from './StudioIcon.vue'
 import LoadingSpinner from './LoadingSpinner.vue'
 import ProcessingTime from './ProcessingTime.vue'
 import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue'
-import { hasDraftChange, segmentReviewWarnings, sourceEditBlock, timestamp } from '../workflow'
+import { hasConfirmedManualTake, hasDraftChange, segmentReviewWarnings, sourceDraftChanged, sourceEditBlock, speechQualityReceipt, speechReviewState, textQualitySummary, timestamp } from '../workflow'
 import type { Job, Segment, SourceDraft, VoiceGenderOverride } from '../workflow'
 import type { OperationFeedback } from '../loading'
 
@@ -13,6 +13,7 @@ const props = defineProps<{
   ready: boolean
   exportReady?: boolean
   dirty: boolean
+  textOptionsDirty?: boolean
   audio: { id: string; url: string } | null
   pausing: boolean
   processing?: boolean
@@ -72,6 +73,29 @@ const inspectedSegment = computed(() => {
   const id = following.value && followedCueId.value ? followedCueId.value : selectedCueId.value
   return visibleSegments.value.find((segment) => segment.id === id)
 })
+const qualityCounts = computed(() => textQualitySummary(props.job))
+const inspectedDraft = computed(() => inspectedSegment.value ? drafts.value[inspectedSegment.value.id] : undefined)
+const inspectedDirty = computed(() => !!props.textOptionsDirty || !!(inspectedSegment.value && sourceChanged(inspectedSegment.value)))
+const inspectedSpeech = computed(() => inspectedSegment.value
+  ? speechReviewState(inspectedSegment.value, props.job?.options, inspectedDraft.value, inspectedDirty.value) : null)
+const inspectedReasons = computed(() => inspectedSegment.value && speechQualityReceipt(inspectedSegment.value, props.job?.options)
+  && !inspectedDirty.value && !hasDraftChange(inspectedDraft.value, inspectedSegment.value.translation)
+  ? segmentReviewWarnings(inspectedSegment.value, props.job?.options) : [])
+const blockedSpeech = computed(() => !!inspectedSegment.value?.speech_quality && inspectedSpeech.value?.needsFix)
+const manualPath = ref('')
+watch(() => inspectedSegment.value?.id, () => { manualPath.value = '' })
+const manualChoices = computed(() => {
+  const segment = inspectedSegment.value
+  if (!segment) return []
+  const choices = [...(segment.manual_takes ?? [])].reverse().map((take) => ({ path: take.audio_path, text: take.spoken_text || take.translation, current: false }))
+  if (!segment.audio_manual || !segment.audio_path) return choices
+  const current = choices.find((take) => take.path === segment.audio_path)
+  return [{ path: segment.audio_path, text: current?.text, current: true }, ...choices.filter((take) => take.path !== segment.audio_path)]
+})
+const selectedManualTake = computed(() => manualChoices.value.find((take) => take.path === manualPath.value) ?? manualChoices.value[0])
+const confirmedManualTake = computed(() => !!inspectedSegment.value && selectedManualTake.value?.current && hasConfirmedManualTake(inspectedSegment.value))
+const invalidManualTake = computed(() => !!selectedManualTake.value?.current && inspectedSegment.value?.manual_take_status === 'invalid')
+const manualConfirmationBlocked = computed(() => !!inspectedSegment.value && (inspectedDirty.value || hasDraftChange(inspectedDraft.value, inspectedSegment.value.translation)))
 function revealSelection(id?: string) {
   if (!id || !props.job?.segments.some((segment) => segment.id === id)) return
   selectedCueId.value = id
@@ -164,10 +188,7 @@ watch([following, () => props.progressId, () => props.job?.id, () => props.activ
   else body.scrollTop = top
 }, { immediate: true, flush: 'post' })
 onBeforeUnmount(() => { followRequest++ })
-const sourceChanged = (segment: Segment) => {
-  const draft = sourceDrafts.value[segment.id]
-  return !!draft && (draft.text !== segment.text || draft.start !== segment.start || draft.end !== segment.end)
-}
+const sourceChanged = (segment: Segment) => sourceDraftChanged(sourceDrafts.value[segment.id], segment)
 const emit = defineEmits<{
   save: [segment: Segment]
   translate: [segment: Segment]
@@ -179,6 +200,7 @@ const emit = defineEmits<{
   audioError: []
   saveSource: [segment: Segment]
   importAudio: [segment: Segment]
+  confirmManualTake: [segment: Segment, audioPath: string]
   pause: []
   voiceGender: [segment: Segment, gender: VoiceGenderOverride]
   select: [segment: Segment]
@@ -224,7 +246,8 @@ function selectSegment(segment: Segment) {
             <button class="btn small" :class="{ primary: showOnlyErrors }" :aria-pressed="reviewDetails ? undefined : showOnlyErrors" :aria-haspopup="reviewDetails ? 'dialog' : undefined" @click="openReview"><StudioIcon name="alert" :size="16" /> Cần kiểm tra ({{ errorSegments.length }})</button>
             <button v-if="showOnlyErrors" class="btn small" @click="showOnlyErrors = false">Xem tất cả</button>
           </div>
-          <p v-if="errorSegments.length" class="micro cue-review-hint">Cảnh báo không chặn xử lý. Chọn đoạn để xem và chỉnh sửa.</p>
+          <p v-if="showTranslation && job.text_quality_summary" class="micro">Kết quả đã lưu · {{ qualityCounts.ready }} đủ điều kiện tạo giọng · {{ qualityCounts.blocked }} cần sửa · {{ qualityCounts.review }} cần rà soát</p>
+          <p v-else-if="errorSegments.length" class="micro cue-review-hint">{{ qualityCounts.blocked ? 'Một số đoạn cần sửa trước khi tạo giọng.' : 'Cảnh báo không chặn xử lý.' }} Chọn đoạn để xem và chỉnh sửa.</p>
         </div>
         <button v-if="!embedded" class="btn primary" :aria-busy="pending('export')" :disabled="busy || !(exportReady ?? ready) || dirty" @click="$emit('export')">
           <LoadingSpinner v-if="pending('export')" :size="18" /><StudioIcon v-else name="download" :size="18" /> {{ pending('export') ? operation?.label : job.output ? 'Xuất lại video' : 'Xuất video' }}
@@ -286,10 +309,40 @@ function selectSegment(segment: Segment) {
             <p v-if="sourceChanged(inspectedSegment) && sourceEditBlock(sourceDrafts[inspectedSegment.id]!, job.metadata?.duration)" class="micro warn-text">{{ sourceEditBlock(sourceDrafts[inspectedSegment.id]!, job.metadata?.duration) }}</p>
             <button class="btn small" :aria-busy="pending('save-source', inspectedSegment.id)" :disabled="busy || !sourceChanged(inspectedSegment) || !!sourceEditBlock(sourceDrafts[inspectedSegment.id]!, job.metadata?.duration)" @click="$emit('saveSource', inspectedSegment)"><LoadingSpinner v-if="pending('save-source', inspectedSegment.id)" :size="15" /><StudioIcon v-else name="check" :size="15" /> {{ pending('save-source', inspectedSegment.id) ? operation?.label : 'Lưu lời gốc và thời gian' }}</button>
           </div>
+          <section v-if="showSource && inspectedSegment.asr_metadata?.boundary_alternatives?.length" class="cue-context" aria-label="Đối chiếu ranh giới nhận dạng">
+            <h4>Đối chiếu ranh giới nhận dạng</h4>
+            <p class="micro">Lời gốc đã lưu · {{ timestamp(inspectedSegment.start) }}–{{ timestamp(inspectedSegment.end) }}</p>
+            <p>{{ inspectedSegment.text }}</p>
+            <div v-for="(alternative, index) in inspectedSegment.asr_metadata.boundary_alternatives" :key="index">
+              <p class="micro">Khối {{ alternative.chunk + 1 }} · {{ timestamp(alternative.start) }}–{{ timestamp(alternative.end) }}</p>
+              <p>{{ alternative.text }}</p>
+              <button v-if="embedded" class="text-button" type="button" @click="$emit('openSource', { ...inspectedSegment, ...alternative })">Nghe lại tại mốc này</button>
+            </div>
+          </section>
           <label v-if="showTranslation">Bản dịch tiếng Việt
             <textarea v-model="drafts[inspectedSegment.id]" :disabled="busy" maxlength="2000" rows="3" />
           </label>
           <p v-if="showVoice && inspectedSegment.audio_path && typeof inspectedSegment.spoken_text === 'string'" class="micro cue-spoken"><strong>Nội dung đã tạo giọng:</strong> {{ inspectedSegment.spoken_text }}</p>
+          <section v-if="showVoice && selectedManualTake" class="cue-context" aria-label="Bản thu thủ công">
+            <strong>{{ confirmedManualTake ? (manualConfirmationBlocked ? 'Bản thu xác nhận cho nội dung đã lưu' : 'Bản thu đã xác nhận') : invalidManualTake ? 'Bản thu cần kiểm tra' : 'Bản thu cần xác nhận lại' }}</strong>
+            <label v-if="manualChoices.length > 1">Bản thu đã nhập
+              <select :value="selectedManualTake.path" :disabled="busy || previewLoadingId === inspectedSegment.id" @change="manualPath = ($event.target as HTMLSelectElement).value">
+                <option v-for="(take, index) in manualChoices" :key="take.path" :value="take.path">{{ take.current ? 'Bản đang dùng' : `Bản lưu ${index + 1}` }}</option>
+              </select>
+            </label>
+            <p v-if="selectedManualTake.text"><strong>Nội dung đối chiếu</strong> · {{ selectedManualTake.text }}</p>
+            <p v-if="manualConfirmationBlocked" class="micro">Lưu các thay đổi của đoạn và tùy chọn văn bản trước khi xác nhận bản thu.</p>
+            <p v-else-if="invalidManualTake" class="micro">Chọn một bản lưu khác hoặc nhập WAV mới nếu bản hiện tại không phát được.</p>
+            <p v-else-if="!confirmedManualTake" class="micro">Nghe và đối chiếu bản thu với bản dịch đã lưu.</p>
+            <div class="cue-actions">
+              <button class="btn small" type="button" :aria-busy="previewLoadingId === inspectedSegment.id" :disabled="previewLoadingId === inspectedSegment.id" @click="$emit('preview', { ...inspectedSegment, audio_path: selectedManualTake.path })"><LoadingSpinner v-if="previewLoadingId === inspectedSegment.id" :size="15" />{{ previewLoadingId === inspectedSegment.id ? 'Đang mở bản thu…' : 'Nghe bản thu' }}</button>
+              <button v-if="!confirmedManualTake && !job.legacy" class="btn small" type="button" :aria-busy="pending('confirm-manual-take', inspectedSegment.id)" :disabled="busy || manualConfirmationBlocked" @click="$emit('confirmManualTake', inspectedSegment, selectedManualTake.path)"><LoadingSpinner v-if="pending('confirm-manual-take', inspectedSegment.id)" :size="15" />{{ pending('confirm-manual-take', inspectedSegment.id) ? operation?.label : 'Xác nhận lại bản thu' }}</button>
+            </div>
+          </section>
+          <template v-if="(showTranslation || showVoice) && (inspectedSegment.speech_quality || textOptionsDirty)">
+            <p class="micro" :class="{ 'warn-text': inspectedSpeech?.needsFix }" :title="inspectedSpeech?.detail">{{ inspectedSpeech?.label }}</p>
+            <div v-if="inspectedSpeech?.spokenText !== undefined" class="cue-context"><strong>Lời đọc dự kiến</strong><p>{{ inspectedSpeech.spokenText || 'Không có lời đọc' }}</p></div>
+          </template>
         <div class="cue-actions">
           <button v-if="showTranslation" class="btn small" :aria-busy="pending('save-translation', inspectedSegment.id)" :disabled="busy || !hasDraftChange(drafts[inspectedSegment.id], inspectedSegment.translation) || !drafts[inspectedSegment.id]?.trim()" @click="$emit('save', inspectedSegment)">
             <LoadingSpinner v-if="pending('save-translation', inspectedSegment.id)" :size="15" /><StudioIcon v-else name="check" :size="15" /> {{ pending('save-translation', inspectedSegment.id) ? operation?.label : 'Lưu đoạn' }}
@@ -297,10 +350,10 @@ function selectSegment(segment: Segment) {
           <button v-if="showTranslation" class="btn small" :aria-busy="pending('translate-segment', inspectedSegment.id)" :disabled="busy || !ready || sourceChanged(inspectedSegment) || hasDraftChange(drafts[inspectedSegment.id], inspectedSegment.translation)" @click="$emit('translate', inspectedSegment)">
             <LoadingSpinner v-if="pending('translate-segment', inspectedSegment.id)" :size="15" /><StudioIcon v-else name="refresh" :size="15" /> {{ pending('translate-segment', inspectedSegment.id) ? operation?.label : 'Dịch lại' }}
           </button>
-          <button v-if="showVoice" class="btn small" :aria-busy="pending('regenerate-segment', inspectedSegment.id)" :disabled="busy || !ready || sourceChanged(inspectedSegment) || !drafts[inspectedSegment.id]?.trim()" @click="$emit('regenerate', inspectedSegment)">
+          <button v-if="showVoice" class="btn small" :aria-busy="pending('regenerate-segment', inspectedSegment.id)" :disabled="busy || !ready || inspectedDirty || blockedSpeech || !drafts[inspectedSegment.id]?.trim()" @click="$emit('regenerate', inspectedSegment)">
             <LoadingSpinner v-if="pending('regenerate-segment', inspectedSegment.id)" :size="16" /><StudioIcon v-else name="wave" :size="16" /> {{ pending('regenerate-segment', inspectedSegment.id) ? operation?.label : hasDraftChange(drafts[inspectedSegment.id], inspectedSegment.translation) ? 'Lưu và tạo giọng' : 'Tạo lại giọng' }}
           </button>
-          <button v-if="showVoice && inspectedSegment.audio_path" class="btn small" :aria-busy="previewLoadingId === inspectedSegment.id" :disabled="hasDraftChange(drafts[inspectedSegment.id], inspectedSegment.translation) || previewLoadingId === inspectedSegment.id" @click="$emit('preview', inspectedSegment)">
+          <button v-if="showVoice && inspectedSegment.audio_path && !inspectedSegment.audio_manual" class="btn small" :aria-busy="previewLoadingId === inspectedSegment.id" :disabled="hasDraftChange(drafts[inspectedSegment.id], inspectedSegment.translation) || previewLoadingId === inspectedSegment.id" @click="$emit('preview', inspectedSegment)">
             <LoadingSpinner v-if="previewLoadingId === inspectedSegment.id" :size="16" /><StudioIcon v-else name="volume" :size="16" /> {{ previewLoadingId === inspectedSegment.id ? 'Đang mở âm thanh…' : 'Nghe đoạn' }}
           </button>
           <button v-if="showVoice" class="btn small" :aria-busy="pending('import-synthesize', inspectedSegment.id)" :disabled="busy || sourceChanged(inspectedSegment) || hasDraftChange(drafts[inspectedSegment.id], inspectedSegment.translation) || !inspectedSegment.translation?.trim() || job.legacy" @click="$emit('importAudio', inspectedSegment)"><LoadingSpinner v-if="pending('import-synthesize', inspectedSegment.id)" :size="16" /><StudioIcon v-else name="folder" :size="16" /> {{ pending('import-synthesize', inspectedSegment.id) ? operation?.label : 'Nhập WAV cho đoạn' }}</button>
@@ -308,11 +361,16 @@ function selectSegment(segment: Segment) {
         <audio v-if="showVoice && audio?.id === inspectedSegment.id" :key="audio.url" :src="audio.url" controls autoplay
           :aria-label="'Âm thanh đoạn ' + segmentNumbers.get(inspectedSegment.id)" @error="$emit('audioError')" />
         </div>
-          <p v-if="inspectedSegment.asr_warning" class="notice warn cue-advisory"><StudioIcon name="alert" :size="17" /> {{ inspectedSegment.asr_warning }}</p>
-          <p v-if="inspectedSegment.duration_warning" class="notice warn cue-advisory"><StudioIcon name="alert" :size="17" /> {{ inspectedSegment.duration_warning }}</p>
-          <p v-if="inspectedSegment.warning" class="notice warn cue-advisory"><StudioIcon name="alert" :size="17" /> {{ inspectedSegment.warning }}</p>
-          <p v-if="inspectedSegment.translation_error" class="notice warn cue-advisory"><StudioIcon name="alert" :size="17" /> Cần kiểm tra bản dịch: {{ inspectedSegment.translation_error }}</p>
-          <p v-if="typeof inspectedSegment.translation === 'string' && (inspectedSegment.translation_stale || (inspectedSegment.translation_needs_review && !inspectedSegment.translation_error))" class="notice warn cue-advisory"><StudioIcon name="alert" :size="17" /> {{ inspectedSegment.translation_stale ? 'Lời gốc đã thay đổi. Cập nhật bản dịch đoạn này trước khi tạo giọng.' : 'Lời gốc hoặc ngữ cảnh đã thay đổi. Rà soát bản dịch đoạn này.' }}</p>
+          <template v-if="inspectedSegment.speech_quality">
+            <p v-for="reason in inspectedReasons" :key="reason.code + reason.impact + reason.detail" class="notice warn cue-advisory"><StudioIcon name="alert" :size="17" /> {{ reason.detail }}</p>
+          </template>
+          <template v-else>
+            <p v-if="inspectedSegment.asr_warning" class="notice warn cue-advisory"><StudioIcon name="alert" :size="17" /> {{ inspectedSegment.asr_warning }}</p>
+            <p v-if="inspectedSegment.duration_warning" class="notice warn cue-advisory"><StudioIcon name="alert" :size="17" /> {{ inspectedSegment.duration_warning }}</p>
+            <p v-if="inspectedSegment.warning" class="notice warn cue-advisory"><StudioIcon name="alert" :size="17" /> {{ inspectedSegment.warning }}</p>
+            <p v-if="inspectedSegment.translation_error" class="notice warn cue-advisory"><StudioIcon name="alert" :size="17" /> {{ inspectedSegment.translation_error }}</p>
+            <p v-if="typeof inspectedSegment.translation === 'string' && (inspectedSegment.translation_stale || (inspectedSegment.translation_needs_review && !inspectedSegment.translation_error))" class="notice warn cue-advisory"><StudioIcon name="alert" :size="17" /> {{ inspectedSegment.translation_stale ? 'Lời gốc đã thay đổi. Cập nhật bản dịch đoạn này trước khi tạo giọng.' : 'Lời gốc hoặc ngữ cảnh đã thay đổi. Rà soát bản dịch đoạn này.' }}</p>
+          </template>
       </template>
       <p v-else class="micro">Chọn một đoạn trong danh sách để xem hoặc chỉnh sửa.</p>
       <slot name="extras" />

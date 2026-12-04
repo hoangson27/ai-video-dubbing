@@ -50,7 +50,17 @@ def review_count(segments, options):
         rules, expression, invalid_pronunciations = [], None, True
 
     def needs_review(segment):
-        if any(_message(segment.get(field)) for field in _ADVISORIES):
+        timing = segment.get('timing_quality')
+        structured_timing = isinstance(timing, dict)
+        if (structured_timing and timing.get('status') not in ('stale', 'pending')
+                and any(issue.get('severity') in ('warning', 'error') for issue in timing.get('findings', []))):
+            return True
+        quality = segment.get('speech_quality')
+        if isinstance(quality, dict) and (quality.get('blockers') or [issue for issue in quality.get('warnings', [])
+                if not structured_timing or issue.get('code') not in ('timing', 'duration')]):
+            return True
+        if any(_message(segment.get(field)) for field in _ADVISORIES
+               if not structured_timing or field not in ('duration_warning', 'warning')):
             return True
         text = segment.get('translation')
         if not isinstance(text, str):

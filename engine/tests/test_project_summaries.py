@@ -9,6 +9,7 @@ from unittest.mock import patch
 
 from dubbing.jobs import Jobs, read_json, write_json
 from dubbing.pipeline import Engine
+from dubbing.review_summary import review_count
 
 REPOSITORY = Path(__file__).resolve().parents[2]
 CASES = json.loads((REPOSITORY / 'tests/fixtures/review-summary-cases.json').read_text(encoding='utf-8'))
@@ -35,9 +36,14 @@ class ProjectSummaryTests(unittest.TestCase):
         for case in CASES:
             with self.subTest(case=case['name']):
                 job = dict(self.job, options=case.get('options', {}), segments=[case['segment']])
+                # The fixture describes the legacy UI fallback. Current views
+                # include additional authoritative Python quality assessments.
+                self.assertEqual(review_count(job['segments'], job['options']), int(case['review']))
                 result = self.jobs.view(job, False)
+                opened = self.jobs.view(job)
                 self.assertEqual(result.get('segment_count'), 1)
-                self.assertEqual(result.get('review_count'), int(case['review']))
+                self.assertEqual(result.get('review_count'), opened['review_count'])
+                self.assertEqual(result['text_quality_summary'], opened['text_quality_summary'])
                 self.assertEqual(result['segments'], [])
 
     def test_list_replays_latest_journal_warning_and_never_writes(self):

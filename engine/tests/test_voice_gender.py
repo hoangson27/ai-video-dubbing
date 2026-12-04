@@ -213,7 +213,7 @@ class VoiceGenderIntegrationTests(unittest.TestCase):
              patch.object(system_check, 'whisper_cuda', return_value=(0, 'fixture')), \
              patch.object(providers, 'whisper_weights'), patch.object(providers, 'tts_cpu_weights'), \
              patch.object(providers, 'list_tts_voices', return_value=[{'id': 'voice', 'label': 'Voice'}]), \
-             patch.object(providers, 'ollama_models', return_value=[{'name': 'qwen2.5:3b', 'size': 10}]), \
+             patch.object(providers, 'ollama_models', return_value=[{'name': providers.OLLAMA_DEFAULT_MODEL, 'size': 10}]), \
              patch.object(system_check, 'voice_gender_model_status', return_value={'status': 'missing', 'detail': 'Run Setup'}):
             report = system_check.check({'hardware_mode': 'cpu'}, Path(temporary))
         row = next(item for item in report['checks'] if item.get('id') == 'voice_gender')

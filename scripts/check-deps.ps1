@@ -5,7 +5,7 @@ param(
     [string]$FFmpegPath,
     [string]$FFprobePath,
     [string]$WhisperModel = 'large-v3-turbo',
-    [string]$OllamaModel = 'qwen2.5:3b',
+    [string]$OllamaModel = 'hy-mt3:1.8b-q8_0',
     [string]$TtsModelPath,
     [ValidateSet('auto', 'cpu', 'gpu')][string]$HardwareMode = 'auto',
     [switch]$Json,

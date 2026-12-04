@@ -75,7 +75,7 @@ class ConsistencyHelpersTests(unittest.TestCase):
 
 
 class ConsistentPromptTests(unittest.TestCase):
-    def test_one_pass_has_read_only_sentence_profile_duration_and_neighbor_translations_on_both_sides(self):
+    def test_one_pass_has_profile_duration_and_neighbor_translations_on_both_sides(self):
         rows = [{'id': 'a', 'text': 'When Lina', 'start': 0, 'end': 1},
                 {'id': 'b', 'text': 'arrives tomorrow.', 'start': 1.1, 'end': 2},
                 {'id': 'c', 'text': 'Welcome her.', 'start': 2.1, 'end': 3}]
@@ -92,16 +92,18 @@ class ConsistentPromptTests(unittest.TestCase):
 
         options = {'character_names': 'Lina = Linh', 'addressing': 'anh/em', 'pronunciations': 'Linh = Lin'}
         with patch.object(providers, 'ollama_request', side_effect=request):
-            result = TRANSLATOR({}).translate(rows, options, lambda *_: None, target_id='b',
+            result = TRANSLATOR({'ollama_model': 'qwen2.5:3b'}).translate(rows, options, lambda *_: None, target_id='b',
                                              existing={'a': 'Khi Linh', 'b': 'OLD TARGET', 'c': 'Chào cô ấy.'})
         self.assertEqual(result, {'b': '  tới vào ngày mai.  '})
         self.assertEqual(len(requests), 1)
         self.assertEqual(requests[0]['format']['required'], ['b'])
         prompt = json.loads(requests[0]['messages'][1]['content'])
-        self.assertEqual(prompt['previous_translations'], {'a': 'Khi Linh', 'c': 'Chào cô ấy.'})
+        self.assertEqual(prompt['context'], [
+            {'id': 'a', 'text': 'When Lina', 'translation': 'Khi Linh'},
+            {'id': 'c', 'text': 'Welcome her.', 'translation': 'Chào cô ấy.'},
+        ])
         self.assertEqual(prompt['consistency_profile'], {'character_names': 'Lina = Linh', 'addressing': 'anh/em'})
-        self.assertEqual(prompt['sentence_context'][0]['ids'], ['a', 'b'])
-        self.assertGreater(prompt['segments'][0]['duration_hint']['soft_max_syllables'], 0)
+        self.assertEqual(prompt['segments'], [{'id': 'b', 'text': 'arrives tomorrow.', 'seconds': 0.9}])
         self.assertNotIn('OLD TARGET', requests[0]['messages'][1]['content'])
         self.assertNotIn('Linh = Lin', requests[0]['messages'][1]['content'])
         self.assertEqual(rows, original)
@@ -120,12 +122,12 @@ class ConsistentPromptTests(unittest.TestCase):
             return {}
 
         with patch.object(providers, 'ollama_request', side_effect=request):
-            TRANSLATOR({}).translate(rows, {'character_names': 'n' * 4000, 'addressing': 'a' * 1000,
+            TRANSLATOR({'ollama_model': 'qwen2.5:3b'}).translate(rows, {'character_names': 'n' * 4000, 'addressing': 'a' * 1000,
                                            'style': 's' * 500, 'glossary': 'g' * 2500}, lambda *_: None,
                                     target_id='15', existing={str(i): 'v' * 20_000 for i in range(30) if i != 15})
         self.assertEqual(len(requests), 1)
         prompt = json.loads(requests[0]['messages'][1]['content'])
-        self.assertLessEqual(sum(map(len, prompt['previous_translations'].values())), 960)
+        self.assertLessEqual(sum(len(row['text']) for row in prompt['context']), 960)
         self.assertLess(len(requests[0]['messages'][1]['content']), 14_000)
         self.assertEqual(prompt['segments'][0]['text'], 'Hello.')
 
@@ -159,7 +161,7 @@ class ConsistencyEditTests(unittest.TestCase):
 
         with patch.object(providers, 'OllamaTranslator', TRANSLATOR), patch.object(providers, 'ollama_request', side_effect=request):
             done = self.engine.dispatch({'action': 'retranslate_segment', 'job_id': job['id'], 'segment_id': '0'})
-        self.assertEqual(requests[0]['previous_translations'], {'1': 'Bản dịch ở phía sau'})
+        self.assertEqual([row.get('translation') for row in requests[0]['context']], ['Bản dịch ở phía sau'])
         self.assertEqual(done['segments'][0]['translation'], 'Bản mới')
         job = self.engine.jobs.load(job['id'])
         job['segments'][1]['translation_stale'] = True
@@ -167,7 +169,7 @@ class ConsistencyEditTests(unittest.TestCase):
         requests.clear()
         with patch.object(providers, 'OllamaTranslator', TRANSLATOR), patch.object(providers, 'ollama_request', side_effect=request):
             self.engine.dispatch({'action': 'retranslate_segment', 'job_id': job['id'], 'segment_id': '0'})
-        self.assertEqual(requests[0]['previous_translations'], {})
+        self.assertFalse(any('translation' in row for row in requests[0]['context']))
 
     def test_profile_changes_and_removal_invalidate_translation_preserving_manual_values(self):
         job = self.completed()
@@ -215,6 +217,8 @@ class ConsistencyEditTests(unittest.TestCase):
         self.assertEqual(changed['stages']['synthesize']['status'], 'stale')
         self.assertTrue(changed['segments'][0]['audio_manual'])
         self.assertEqual(changed['segments'][0]['audio_path'], selected)
+        self.assertTrue(changed['segments'][0]['manual_take_needs_confirmation'])
+        self.engine.dispatch({'action': 'confirm_manual_take', 'job_id': job['id'], 'segment_id': '0'})
         self.engine.dispatch({'action': 'run', 'job_id': job['id']})
         removed = self.engine.dispatch({'action': 'update_project', 'job_id': job['id'], 'options': {'pronunciations': ''}})
         self.assertNotIn('pronunciations', removed['options'])

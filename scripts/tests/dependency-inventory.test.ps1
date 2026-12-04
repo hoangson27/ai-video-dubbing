@@ -66,6 +66,21 @@ Write-Output 'PASS: portable runtime discovery preserves explicit and venv prece
 }
 Write-Output 'PASS: release inventory survives Windows PowerShell registry drive failures'
 
+& {
+    function Get-PythonCandidates { @() }
+    function Get-CimInstance { throw 'CIM unavailable' }
+    function Get-CommandFile { '' }
+    function Get-LocalOllamaModels { [pscustomobject]@{ available = $true; models = @([pscustomobject]@{name='hy-mt3:1.8b-q8_0';size=1908528448}, [pscustomobject]@{name='example/local-translator:latest';size=10}); detail='fixture' } }
+    function Get-LocalOllamaCompletionModels { @('hy-mt3:1.8b-q8_0','example/local-translator:latest') }
+    $report = Invoke-DependencyInventory ([pscustomobject]@{ data_dir=$candidateData; settings=@{dev_mode=$false} })
+    Assert-Inventory (($report.checks | Where-Object id -eq 'qwen').status -eq 'installed') 'Fresh inventory must recognize the local default Hy-MT model.'
+    $report = Invoke-DependencyInventory ([pscustomobject]@{ data_dir=$candidateData; settings=@{dev_mode=$false;ollama_model='qwen2.5:3b'} })
+    Assert-Inventory (($report.checks | Where-Object id -eq 'qwen').status -eq 'missing') 'An explicit older model must remain selected instead of silently using Hy-MT.'
+    $report = Invoke-DependencyInventory ([pscustomobject]@{ data_dir=$candidateData; settings=@{dev_mode=$false;ollama_model='example/local-translator'} })
+    Assert-Inventory (($report.checks | Where-Object id -eq 'qwen').status -eq 'installed') 'Inventory must preserve a different local model selected explicitly.'
+}
+Write-Output 'PASS: fresh inventory selects Hy-MT and preserves explicit local models'
+
 $fixture = Join-Path ([IO.Path]::GetTempPath()) ('dubbing-inventory-' + [guid]::NewGuid().ToString('N'))
 New-Item -ItemType Directory -Path $fixture | Out-Null
 try {

@@ -117,7 +117,7 @@ class TTSResumeTests(unittest.TestCase):
         with patch.object(providers, "OllamaTranslator", side_effect=AssertionError("Manual translation overwritten")), \
                 patch.object(providers, "VieNeuSpeech", RealVieNeuSpeech), \
                 patch.object(RealVieNeuSpeech, "_load", side_effect=AssertionError("Empty speech loaded a model")):
-            with self.assertRaisesRegex(RuntimeError, r"(?i)đoạn\s+1\b"):
+            with self.assertRaisesRegex(ValueError, r"(?i)đoạn\s+1\b"):
                 self.engine.dispatch({"action": "run", "job_id": project["id"]})
         saved = self.engine.jobs.load(project["id"])
         self.assertEqual(saved["stages"]["translate"]["status"], "ready")
@@ -149,7 +149,7 @@ class TTSResumeTests(unittest.TestCase):
                 self.assertGreater(audio.getnframes(), 0)
                 self.assertEqual(audio.readframes(audio.getnframes()), bytes(round(.4 * 48000) * 2))
 
-    def test_resume_preserves_selected_manual_recording_for_unrenderable_text(self):
+    def test_resume_blocks_unrenderable_text_and_preserves_selected_manual_recording(self):
         project = self.create()
         self.engine.dispatch({'action': 'run', 'job_id': project['id']})
         job = self.flagged_checkpoint(project)
@@ -157,7 +157,9 @@ class TTSResumeTests(unittest.TestCase):
         tone(imported, .2)
         job['segments'][1].update(audio_path=str(imported), audio_key='manual-take', audio_manual=True)
         self.engine.jobs.save(job)
-        done = self.engine.dispatch({'action': 'run', 'job_id': project['id']})
+        with self.assertRaisesRegex(ValueError, r'(?i)đoạn\s+1\b'):
+            self.engine.dispatch({'action': 'run', 'job_id': project['id']})
+        done = self.engine.jobs.load(project['id'])
         self.assertEqual(done['segments'][1]['audio_path'], str(imported))
         self.assertTrue(done['segments'][1]['audio_manual'])
         self.assertEqual(self.fixture.calls['tts'], 2)

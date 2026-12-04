@@ -27,7 +27,7 @@ class TranslationContentRecoveryTests(unittest.TestCase):
                 return response
             return {}
         with patch.object(providers, 'ollama_request', side_effect=request):
-            result = providers.OllamaTranslator({}).translate(rows or ROWS, {},
+            result = providers.OllamaTranslator({'ollama_model': 'qwen2.5:3b'}).translate(rows or ROWS, {},
                 lambda level, message: logs.append(message), on_batch=saved.append)
         return result, saved, requests, logs
 
@@ -113,7 +113,7 @@ class TranslationContentRecoveryTests(unittest.TestCase):
                 return reply('{"9":"Last"}')
             return {}
         with patch.object(providers, 'ollama_request', side_effect=request):
-            result = providers.OllamaTranslator({}).translate(rows, {}, lambda *_: None, on_batch=saved.append)
+            result = providers.OllamaTranslator({'ollama_model': 'qwen2.5:3b'}).translate(rows, {}, lambda *_: None, on_batch=saved.append)
         self.assertEqual(result['9'], 'Last')
         self.assertEqual(set(result.issues), {str(index) for index in range(1, 9)})
         self.assertEqual(len(requests), 2)
@@ -139,7 +139,7 @@ class TranslationContentRecoveryTests(unittest.TestCase):
 
     def test_empty_transcript_returns_batch_without_requesting_model(self):
         with patch.object(providers, 'ollama_request') as request:
-            result = providers.OllamaTranslator({}).translate([], {}, lambda *_: None)
+            result = providers.OllamaTranslator({'ollama_model': 'qwen2.5:3b'}).translate([], {}, lambda *_: None)
         self.assertEqual(result, {})
         self.assertEqual(result.issues, {})
         request.assert_not_called()
@@ -155,7 +155,7 @@ class TranslationContentRecoveryTests(unittest.TestCase):
                 return reply('{"3":"New"}')
             return {}
         with patch.object(providers, 'ollama_request', side_effect=request):
-            result = providers.OllamaTranslator({}).translate(ROWS, {}, lambda *_: None,
+            result = providers.OllamaTranslator({'ollama_model': 'qwen2.5:3b'}).translate(ROWS, {}, lambda *_: None,
                                                               existing=existing, on_batch=saved.append)
         self.assertEqual(result, {'1': 'Saved', '2': '', '3': 'New'})
         self.assertEqual(result.issues, {'1': 'Saved issue', '2': 'Empty issue'})
@@ -175,7 +175,7 @@ class TranslationContentRecoveryTests(unittest.TestCase):
                 return reply('{"1":"New target"}')
             return {}
         with patch.object(providers, 'ollama_request', side_effect=request):
-            result = providers.OllamaTranslator({}).translate(ROWS, {}, lambda *_: None,
+            result = providers.OllamaTranslator({'ollama_model': 'qwen2.5:3b'}).translate(ROWS, {}, lambda *_: None,
                                                               target_id='1', existing=existing)
         self.assertEqual(result, {'1': 'New target'})
         self.assertEqual(result.issues, {})

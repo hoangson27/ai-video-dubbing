@@ -1,13 +1,126 @@
 """Resumable Whisper windows with bounded overlap and absolute cue timestamps."""
 import math
 import tempfile
+import unicodedata
 import wave
+from collections import Counter
 from pathlib import Path
 
 from .jobs import digest, fingerprint, read_json, safe_tree, write_json
 
 CORE_SECONDS = 120
 OVERLAP_SECONDS = 2
+MIN_TIMING_OVERLAP = .6
+MAX_SPLIT_GAP_SECONDS = .5
+BOUNDARY_WARNING = 'Lời nhận dạng ở ranh giới hai khối có thể trùng; nghe lại để kiểm tra.'
+
+
+def _boundary_tokens(text):
+    # Preserve word boundaries in space-delimited scripts. These scripts may
+    # have no spaces at all, so each character can align across a cue split.
+    unspaced_scripts = ('CJK', 'HIRAGANA', 'KATAKANA', 'THAI', 'LAO', 'KHMER', 'MYANMAR')
+    text = unicodedata.normalize('NFC', text.casefold())
+    characters = []
+    for index, char in enumerate(text):
+        category = unicodedata.category(char)
+        if category.startswith('P') and char not in '#@&%‰‱':
+            # Punctuation inside a number or before a signed number may be spoken.
+            follows_digit = index > 0 and text[index - 1].isdecimal()
+            precedes_digit = index + 1 < len(text) and text[index + 1].isdecimal()
+            characters.append(char if precedes_digit and (follows_digit or category == 'Pd') else ' ')
+        elif unicodedata.name(char, '').startswith(unspaced_scripts):
+            characters.extend((' ', char, ' '))
+        else:
+            characters.append(char)
+    return ''.join(characters).split()
+
+
+def _matching_group(single, tokens, other_rows, other_tokens, first):
+    group_start = other_rows[first]['start']
+    group_end = group_start
+    position = 0
+    number = first
+    while number in other_rows:
+        row = other_rows[number]
+        overlap = min(single['end'], row['end']) - max(single['start'], row['start'])
+        if (overlap < MIN_TIMING_OVERLAP * (row['end'] - row['start'])
+                or abs(row['start'] - group_end) > MAX_SPLIT_GAP_SECONDS):
+            break
+        part = other_tokens[number]
+        if not part or tokens[position:position + len(part)] != part:
+            break
+        position += len(part)
+        group_end = row['end']
+        if position == len(tokens):
+            intersection = min(single['end'], group_end) - max(single['start'], group_start)
+            union = max(single['end'], group_end) - min(single['start'], group_start)
+            if intersection >= MIN_TIMING_OVERLAP * union:
+                return tuple(range(first, number + 1))
+            break
+        number += 1
+    return ()
+
+
+def _note_boundary_alternative(row, chunk, other):
+    metadata = dict(row.get('asr_metadata') or {})
+    alternative = dict(chunk=chunk, start=other['start'], end=other['end'], text=other['text'])
+    metadata['boundary_alternatives'] = [*metadata.get('boundary_alternatives', ()), alternative]
+    row['asr_metadata'] = metadata
+    warning = row.get('asr_warning') or ''
+    if BOUNDARY_WARNING not in warning:
+        row['asr_warning'] = f'{warning} {BOUNDARY_WARNING}'.strip()
+
+
+def _reconcile_boundary(left_rows, right_rows, index):
+    boundary = index * CORE_SECONDS
+
+    def in_overlap(rows):
+        return {number: row for number, row in enumerate(rows)
+                if row['end'] > boundary - OVERLAP_SECONDS and row['start'] < boundary + OVERLAP_SECONDS}
+
+    left, right = in_overlap(left_rows), in_overlap(right_rows)
+    left_tokens = {number: _boundary_tokens(row['text']) for number, row in left.items()}
+    right_tokens = {number: _boundary_tokens(row['text']) for number, row in right.items()}
+    overlaps = []
+    candidates = set()
+    for a, earlier in left.items():
+        for b, later in right.items():
+            if earlier['end'] <= later['start'] or later['end'] <= earlier['start']:
+                continue
+            overlaps.append((a, b))
+            group = _matching_group(earlier, left_tokens[a], right, right_tokens, b)
+            if group:
+                candidates.add(((a,), group))
+            group = _matching_group(later, right_tokens[b], left, left_tokens, a)
+            if group:
+                candidates.add((group, (b,)))
+
+    # A row with competing matches could be a genuine repetition.
+    left_matches = Counter(a for group, _ in candidates for a in group)
+    right_matches = Counter(b for _, group in candidates for b in group)
+    dropped_left, dropped_right, confirmed = set(), set(), set()
+    for earlier, later in candidates:
+        if any(left_matches[a] != 1 for a in earlier) or any(right_matches[b] != 1 for b in later):
+            continue
+        confirmed.update((a, b) for a in earlier for b in later)
+        if len(later) > len(earlier):
+            dropped_left.update(earlier)
+        elif len(earlier) > len(later):
+            dropped_right.update(later)
+        else:
+            a, b = earlier[0], later[0]
+            left_midpoint = (left[a]['start'] + left[a]['end']) / 2
+            right_midpoint = (right[b]['start'] + right[b]['end']) / 2
+            if left_midpoint >= boundary and right_midpoint >= boundary:
+                dropped_left.add(a)
+            else:
+                dropped_right.add(b)
+
+    for a, b in overlaps:
+        if (a, b) not in confirmed:
+            _note_boundary_alternative(left[a], index + 1, right[b])
+            _note_boundary_alternative(right[b], index, left[a])
+    return dropped_left, dropped_right
 
 
 class ASRChunks:
@@ -44,33 +157,15 @@ class ASRChunks:
         return len(self.chunks) == self.total
 
     def result(self):
-        entries = []
-        def owns(index, row):
-            return index * CORE_SECONDS <= (row['start'] + row['end']) / 2 < min(self.duration, (index + 1) * CORE_SECONDS)
-        for index, chunk in enumerate(self.chunks):
-            boundary = index * CORE_SECONDS
-            previous = [entry for entry in entries if entry[0] == index - 1 and entry[1]['end'] >= boundary - OVERLAP_SECONDS]
-            matched = set()
-            for source in chunk:
-                row = dict(source)
-                overlaps = [(number, entry) for number, entry in enumerate(previous) if number not in matched
-                            and entry[1]['end'] > row['start'] and row['end'] > entry[1]['start']]
-                same = next(((number, entry) for number, entry in overlaps
-                             if ' '.join(entry[1]['text'].casefold().split()) == ' '.join(row['text'].casefold().split())), None)
-                if same is not None:
-                    number, entry = same
-                    matched.add(number)
-                    if owns(index, row) and not owns(entry[0], entry[1]):
-                        entry[:] = [index, row]
-                    continue
-                if overlaps:
-                    # Different overlap hypotheses remain inspectable instead
-                    # of silently removing words at a window boundary.
-                    row['asr_warning'] = 'Lời nhận dạng ở ranh giới hai khối có thể trùng; nghe lại để kiểm tra.'
-                    for _, entry in overlaps:
-                        entry[1]['asr_warning'] = row['asr_warning']
-                entries.append([index, row])
-        rows = sorted((row for _, row in entries), key=lambda row: (row['start'], row['end']))
+        windows = [[dict(row) for row in chunk] for chunk in self.chunks]
+        dropped = [set() for _ in windows]
+        for index in range(1, len(windows)):
+            left, right = _reconcile_boundary(windows[index - 1], windows[index], index)
+            dropped[index - 1].update(left)
+            dropped[index].update(right)
+        rows = sorted((row for window, exclusions in zip(windows, dropped)
+                       for number, row in enumerate(window) if number not in exclusions),
+                      key=lambda row: (row['start'], row['end']))
         return [dict(row, id=str(index + 1)) for index, row in enumerate(rows)]
 
     def run(self, model, language, emit):

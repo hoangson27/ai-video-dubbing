@@ -1,11 +1,10 @@
 import math
+import tempfile
 import wave
 from pathlib import Path
 
-RATE = 48_000
-MAX_FIT_SPEED = 1.30
-MAX_TAIL_GAP = 0.75
-TIMING_TOLERANCE = round(RATE * 0.02)
+from .speech_timing import (RATE, MAX_FIT_SPEED, MAX_TAIL_GAP, TIMING_TOLERANCE,
+                            add_slot_finding, build_plan, measure_audio, record_rendered_slot, refresh_report)
 BLOCK = 16_384
 
 
@@ -57,60 +56,100 @@ def write_normalized(output, path, frames, checkpoint):
             output.writeframesraw(np.rint(samples * gain * envelope).astype('<i2').tobytes())
 
 
-def align(segments: list[dict], duration: float, destination: Path, retime, checkpoint, *, fit_speech_to_cues: bool = False) -> dict[str, str]:
-    """Lay out PCM audio in non-overlapping video-relative slots."""
-    total = round(duration * RATE)
-    if total <= 0 or 2 * total >= (2**32 - 44):
-        raise ValueError("Thời lượng vượt giới hạn của WAV PCM 48 kHz.")
-    ordered = sorted(segments, key=lambda row: (row["start"], row["end"]))
-    warnings = {}
-    temporary = destination.with_suffix(".part.wav")
-    fitted = destination.with_suffix(".fit.wav")
-    cursor = 0
-    try:
-        with wave.open(str(temporary), "wb") as output:
-            output.setparams((1, 2, RATE, 0, "NONE", "not compressed"))
-            for index, segment in enumerate(ordered):
+class AlignmentNeedsReview(ValueError):
+    def __init__(self, report):
+        self.report = report
+        super().__init__('Lời đọc cần được kiểm tra thời gian trước khi căn hoặc xuất.')
+
+
+class AlignmentResult(dict):
+    def __init__(self, report):
+        # Legacy callers still receive gap/overlap messages. The structured
+        # receipt is authoritative for severity and publishing decisions.
+        super().__init__((identity, ' '.join(finding['message'] for finding in receipt['findings']
+                                            if finding['severity'] != 'info' or finding['code'] == 'timing_gap_used'))
+                         for identity, receipt in report['quality'].items()
+                         if any(finding['severity'] != 'info' or finding['code'] == 'timing_gap_used'
+                                for finding in receipt['findings']))
+        self.report = report
+
+
+def align(segments: list[dict], duration: float, destination: Path, retime, checkpoint, *,
+          fit_speech_to_cues: bool = False, options=None) -> AlignmentResult:
+    """Measure and render complete WAVs, publishing only a verified full plan."""
+    destination = Path(destination)
+    measurements = {}
+    for segment in segments:
+        checkpoint()
+        try:
+            measured = measure_audio(segment['audio_path'], segment.get('audio_key'))
+            saved = segment.get('audio_measurement')
+            if isinstance(saved, dict) and any(saved.get(field) != measured[field]
+                                               for field in ('frames', 'rate', 'audio_key', 'fingerprint')):
+                measurements[segment['id']] = dict(code='audio_stale', actual=measured)
+            else:
+                measurements[segment['id']] = measured
+        except (OSError, KeyError, TypeError, ValueError, wave.Error, EOFError) as error:
+            measurements[segment['id']] = dict(code='audio_invalid', error=str(error))
+    report = build_plan(segments, duration, measurements, options=options, fit_speech_to_cues=fit_speech_to_cues)
+    if report['summary']['blocked'] or report['summary']['pending']:
+        raise AlignmentNeedsReview(report)
+    by_id = {row['id']: row for row in segments}
+    with tempfile.TemporaryDirectory(prefix='.alignment-', dir=destination.parent) as directory:
+        directory = Path(directory)
+        sources = {}
+        for index, slot in enumerate(report['slots']):
+            checkpoint()
+            source = Path(by_id[slot['id']]['audio_path'])
+            measurement = slot['measurement']
+            if slot['speed'] > 1:
+                fitted = directory / f'{index}.wav'
+                retime(source, fitted, slot['speed'])
+                try:
+                    measurement = measure_audio(fitted, measurement['audio_key'])
+                    # atempo output length is not exact. A bounded second fit
+                    # can absorb rounding; it always starts from the full WAV.
+                    if (measurement['frames'] > slot['capacity_frames']
+                            and slot['speed'] < MAX_FIT_SPEED):
+                        speed = min(MAX_FIT_SPEED, slot['speed'] *
+                                    (measurement['frames'] + TIMING_TOLERANCE) / slot['capacity_frames'])
+                        retry = directory / f'{index}-retry.wav'
+                        retime(source, retry, speed)
+                        measurement = measure_audio(retry, measurement['audio_key'])
+                        fitted, slot['speed'] = retry, speed
+                    source = fitted
+                except (OSError, ValueError, wave.Error, EOFError) as error:
+                    add_slot_finding(report, slot, 'audio_invalid', 'error', f'Audio sau căn không hợp lệ: {error}',
+                                     'regenerate_audio', phase='aligned')
+                    continue
+            record_rendered_slot(report, slot, measurement)
+            if measurement['frames'] > slot['capacity_frames']:
+                metrics = dict(slot['metrics'], rendered_frames=measurement['frames'],
+                               missing_frames=measurement['frames'] - slot['capacity_frames'])
+                add_slot_finding(report, slot, 'timing_overflow', 'error',
+                                 'Audio thực tế sau căn vẫn vượt khung; không cắt lời đọc.',
+                                 'review_spoken_text', phase='aligned', metrics=metrics)
+                if slot['start_frame'] + measurement['frames'] > min(report['duration_frames'], slot['next_start_frame']):
+                    add_slot_finding(report, slot, 'timing_collision', 'error',
+                                     'Audio thực tế sẽ đè đoạn kế tiếp hoặc vượt cuối video.',
+                                     'review_source_boundaries', phase='aligned', metrics=metrics)
+            sources[slot['id']] = source
+        refresh_report(report)
+        if report['summary']['blocked']:
+            raise AlignmentNeedsReview(report)
+        temporary = directory / 'dubbed.wav'
+        cursor = 0
+        with wave.open(str(temporary), 'wb') as output:
+            output.setparams((1, 2, RATE, 0, 'NONE', 'not compressed'))
+            for slot in report['slots']:
                 checkpoint()
-                start = max(cursor, min(total, round(segment["start"] * RATE)))
-                end = min(total, round(segment["end"] * RATE))
-                next_start = round(ordered[index + 1]["start"] * RATE) if index + 1 < len(ordered) else total
-                notes = []
-                if next_start < end:
-                    notes.append("Trùng thời gian với đoạn kế tiếp.")
-                original_capacity = min(end, next_start) - start
-                capacity = min(total, next_start, end + round(MAX_TAIL_GAP * RATE)) - start
-                if capacity > 0:
-                    source = Path(segment["audio_path"])
-                    length = frame_count(source)
-                    target = capacity
-                    if fit_speech_to_cues and original_capacity > 0 and length - original_capacity > TIMING_TOLERANCE:
-                        target = original_capacity
-                    if length > target:
-                        speed = min(MAX_FIT_SPEED, length / target)
-                        retime(source, fitted, speed)
-                        if fitted.is_file():
-                            source = fitted
-                            length = frame_count(fitted)
-                        if length > capacity:
-                            if length - capacity > TIMING_TOLERANCE:
-                                notes.append("Lời đọc vượt khung và đã được cắt. Hãy rút ngắn bản dịch.")
-                            length = capacity
-                    used_gap = max(0, length - max(0, original_capacity))
-                    if used_gap > TIMING_TOLERANCE:
-                        notes.append(f'Lời đọc dùng thêm {used_gap / RATE:.3f} giây khoảng nghỉ sau đoạn.')
-                    write_silence(output, start - cursor, checkpoint)
-                    write_normalized(output, source, length, checkpoint)
-                    cursor = start + length
-                    fitted.unlink(missing_ok=True)
-                else:
-                    notes.append("Đoạn nằm ngoài khoảng thoại khả dụng.")
-                if notes:
-                    warnings[segment["id"]] = " ".join(notes)
-            write_silence(output, total - cursor, checkpoint)
+                write_silence(output, slot['start_frame'] - cursor, checkpoint)
+                write_normalized(output, sources[slot['id']], slot['rendered_frames'], checkpoint)
+                cursor = slot['start_frame'] + slot['rendered_frames']
+            write_silence(output, report['duration_frames'] - cursor, checkpoint)
+        report['output_measurement'] = measure_audio(temporary)
+        if report['output_measurement']['frames'] != report['duration_frames']:
+            raise ValueError('Audio đồng bộ không đủ thời lượng video.')
         checkpoint()
         temporary.replace(destination)
-    finally:
-        temporary.unlink(missing_ok=True)
-        fitted.unlink(missing_ok=True)
-    return warnings
+    return AlignmentResult(report)

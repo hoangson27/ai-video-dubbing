@@ -1,5 +1,53 @@
 # Kiểm thử AI Video Dubbing
 
+## Kiểm tra thời gian, tự căn và duyệt lời đọc — 04/12/2026
+
+Đã thống nhất planner/receipt thời gian cho đo WAV, render, giao diện/list và cổng xuất. Giữ toàn bộ audio, tăng tốc tối đa 1,30×, thêm tối đa 0,75 giây nghỉ; **Tự căn lời đọc, giữ đủ nội dung** nằm trước nút tạo giọng ở **Giọng đọc**, mặc định bật cho dự án mới. Dự án cũ giữ lựa chọn; cả giá trị tắt lẫn flag lịch sử bị bỏ trống đều được giữ đúng khi lưu/tiếp tục. Bật khi giọng đã sẵn sàng chạy căn và có thể tạo nhóm giới hạn; khi chưa có WAV chỉ lưu để dùng ở bước đồng bộ sau TTS. Điều chỉnh thành công là thông tin, không tăng cảnh báo. Câu vẫn quá dài làm align tạm dừng và chặn xuất mới. Dự án cũ phải kiểm tra/căn lại trước xuất; bản xuất cũ giữ nguyên.
+
+Lời đọc có ứng viên và bản đã duyệt riêng với bản dịch/phụ đề. Qwen local đã cài gợi ý một lần theo thao tác; chỉ duyệt mới dùng cho TTS, chỉ tạo lại phần bị ảnh hưởng rồi đo lại. Cache WAV/nhóm bị sửa ngoài ứng dụng không được xác nhận lại bằng receipt mới để bỏ qua lỗi. Thay đầu vào/mốc hàng xóm làm kết quả cũ hết hạn; list/open không thêm đọc WAV/model/ghi manifest.
+
+Python cuối **497 bài: 492 đạt, 5 bỏ qua, không lỗi**; UI **235/235 đạt**, TypeScript/Vite build đạt; Rust **22/22 đạt**. Review độc lập cuối không còn phát hiện quan trọng. Clone production 162 cue cho 133 đoạn có phương án vừa khung, 29 đoạn còn bị chặn, 5 đoạn rà soát nguồn; planner từng cue trên cùng snapshot có 59 đoạn bị chặn trước khi dùng nhóm. Đây là số đo/phương án, chưa phải bản phối hoàn tất vì preflight còn chặn. Direct mux bị chặn đúng, không xuất MP4 mới. Mô phỏng duyệt chỉ trên clone đổi đúng một WAV cue và một nhóm; source project/video giữ hash.
+
+Thử Qwen thật ba câu cho hai ứng viên ngắn hơn và một phản hồi không hữu ích; chưa nghiệm thu đúng nghĩa/độ tự nhiên bằng nghe. Benchmark summary 2.696 cue: 0,406–0,563 giây, không mở WAV. Báo cáo đầy đủ: `.verification/timing/REPORT.md`; log cuối `python-complete.log`, `ui-complete.log`, `build-complete.log`, `native-tests-unrestricted.log` và dữ liệu `live-summary.json`, `live-analysis.json` trong cùng thư mục. Các phần lịch sử bên dưới mô tả hành vi cũ về cắt lời/cảnh báo không còn áp dụng cho căn/xuất mới.
+
+Bổ sung mặc định bật và chuyển tùy chọn trước tạo giọng: Python **499 bài, 494 đạt, 5 bỏ qua, không lỗi**; UI **237/237 đạt**, TypeScript/Vite build và kiểm tra whitespace đạt. Review độc lập không còn phát hiện quan trọng. Các bài hồi quy chạy engine thật xác minh tự gom nhóm ở dự án mới không cần bật riêng, lưu tắt/mở lại/tiếp tục, và dự án lịch sử thiếu flag; App được mount thật để lưu lựa chọn trước khi có WAV và xác minh không khởi chạy model/stage. Cả hai đường tạo dự án từ UI đều mặc định bật, giữ lựa chọn của dự án cũ. Bằng chứng: `.verification/timing-default/REPORT.md`.
+
+## Chuyển model mặc định Hy-MT3 — 04/12/2026
+
+Mặc định và dự án dev `65aeb998` đã chuyển sang `hy-mt3:1.8b-q8_0`, nhập từ GGUF Tencent Q8_0 có revision/hash/size cố định. Adapter dịch trực tiếp từng đoạn, giữ ID/checkpoint trong code; các model khác giữ luồng JSON. Smoke thật sáu ngôn ngữ nguồn → Việt đạt kiểm tra kỹ thuật. Lượt riêng đủ 162 đoạn bằng production adapter hoàn tất trong 44,125 giây, không generation issue/blocker/lẫn hướng dẫn; normalizer VieNeu được kiểm tra thật cho 162 đoạn. Đây không phải tỷ lệ đúng nghĩa: các lỗi ASR/thuật ngữ còn gây dịch sai.
+
+Python cuối: **452 bài, 447 đạt, 5 bỏ qua**, không lỗi; UI **213/213 đạt**, production build đạt; **9 tệp PowerShell 5.1** đạt. Review độc lập và các bài giữ bản sửa tay/take/history, pause/resume từng phản hồi đã qua. Thứ tự prompt bị phát hiện sai trong smoke đã được sửa và xác minh lại trên toàn video. Cấu hình giao diện native đã lưu Hy-MT và báo Sẵn sàng.
+
+Dự án thật chỉ đổi cấu hình và đánh dấu 162 bản dịch tự động cần cập nhật; source/lời gốc/bản dịch/audio/các tệp có sẵn được giữ, có backup trước đổi. Kết quả dịch thử được lưu riêng. Báo cáo và bằng chứng: `.verification/hy-mt-switch/REPORT.md`; bộ log cuối `.verification/hy-mt-full-python-final.log`, `.verification/hy-mt-ui.log`, `.verification/hy-mt-build.log`.
+
+## Nguồn đa ngôn ngữ và lời đọc tiếng Việt — 03/12/2026
+
+Luồng hiện tại phân biệt lời nguồn, bản dịch hiển thị và lời đọc đã chuẩn bị. Kết quả đánh giá Python có phiên bản, mã lỗi và số đoạn đã nhận kết quả/đủ điều kiện/bị chặn/cần rà soát. Tạo giọng, tạo lại một câu, xem thử bản phối và xuất mới đều kiểm tra phạm vi tương ứng; lỗi chắc chắn không được che bởi WAV cũ. Cảnh báo mơ hồ vẫn cho rà soát, không tự viết lại nội dung. Các mô tả lịch sử về chỉ kiểm tra Việt/Anh/Pháp hoặc cho phép mọi câu chưa dịch đi qua TTS ở các phần bên dưới không còn mô tả hành vi hiện tại.
+
+Ngôn ngữ nguồn dùng danh mục Whisper đa ngôn ngữ và được xác thực với `supported_languages` của model đang chạy. Kiểm tra lời đọc Latin chọn ứng viên từ danh mục Lingua được cài, rồi so với tiếng Việt/ngôn ngữ nguồn; không còn bộ ba Việt/Anh/Pháp cố định hoặc từ khóa chỉ dành cho Anh/Pháp. Hệ chữ ngoài Latin cần bản dịch/cách đọc phù hợp. Câu ngắn hoặc thiếu bằng chứng được đưa vào rà soát. Nhóm dịch tách tại thay đổi ngôn ngữ có bằng chứng ASR; ngữ cảnh từ ngôn ngữ khác chỉ nhận bản dịch tiếng Việt phù hợp đã lưu.
+
+Hồ sơ thuật ngữ/cách đọc chỉ áp dụng mục đã xác nhận. Đề xuất giữ ID nguồn, xung đột và tiến độ từng cửa sổ; UI cho sửa, chấp nhận nhóm đề xuất hợp lệ, xem câu bị ảnh hưởng và số yêu cầu dự kiến. Sửa chọn lọc giữ đoạn tốt/sửa tay và phản hồi model gốc, có checkpoint để không gọi lại nhóm đã lưu khi tiếp tục. Đổi tốc độ/giọng không làm lặp yêu cầu dịch. Take nhập tay có lịch sử và revision; đổi lời đọc cần xác nhận trước khi dùng lại, đổi giọng/tốc độ có thể tạo tự động mới và vẫn giữ take cũ. ASR chỉ loại trùng chồng biên khi đủ bằng chứng; hai giả thuyết mơ hồ được giữ và hiển thị để đối chiếu.
+
+Kiểm thử trên runtime cục bộ, không tải model/dependency và không sửa dự án d4147508:
+
+- Python đầy đủ: **440 bài, không lỗi, 5 bỏ qua**; FFmpeg/normalizer SDK thật, model được giả lập trong unit/integration tests. Năm bài bỏ qua là hai live AI mặc định tắt và ba fixture liên kết bị host hạn chế. Bộ đầy đủ được chạy lại sau thay đổi ngữ cảnh cuối; log `.verification/clean-speech/python-final.log`.
+- UI: **207/207 đạt**. TypeScript/Vite production build đạt. Rust offline: **21 đạt**, một bài xác định tiến trình sở hữu TCP được lọc vì giới hạn sandbox đã biết; đây không phải bằng chứng nghiệm thu native tương tác.
+- Các regression bổ sung bao gồm nguồn Đức, Tây Ban Nha, Ý, Bồ Đào Nha, Thổ Nhĩ Kỳ, Ba Lan, Hà Lan; đầu ra Việt từ Cyrillic/Arabic/Nhật/Hàn; số Unicode, dấu âm cách chữ số, phần trăm fullwidth; SDK làm mất chữ; take thủ công; hủy ngay sau phản hồi; checkpoint, source draft và list/open nhất quán.
+
+Đối chiếu model thật `qwen2.5:3b` theo digest của dự án, qua Ollama cục bộ đã xác thực tiến trình:
+
+| Mẫu | Yêu cầu chat | Thời gian lượt cuối | Quan sát |
+| --- | ---: | ---: | --- |
+| 8 cue Trung đã từng bị chép nguyên, ID 105–112 | 1 | 8,49 s | Cả 8 ra chữ Việt, nhưng còn dịch sai thuật ngữ và thêm/bớt nghĩa |
+| 8 cue Anh/Pháp/Trung/Nhật/Nga/Arabic/Hàn/Việt | 8 | 5,50 s | Tách nhóm ngôn ngữ đúng; vẫn sai “vinegar”, số âm và lượng muối |
+| TTS tiếng Việt, có −5 °C và 10 ml | Không gọi chat | 8,14 s gồm nạp TTS | Preflight không báo mất chữ; WAV mono 48 kHz có 130.560 frame, chưa nghiệm thu bằng nghe |
+
+Phép thử prompt riêng cho thấy ngữ cảnh lẫn ngôn ngữ và nhịp câu ảnh hưởng đầu ra; một mẫu không ngữ cảnh hoặc có thuật ngữ `vinegar → giấm` trả đúng, nhưng lượt đa ngôn ngữ sau vẫn có câu sai. Không coi thay prompt/tách nhóm là bằng chứng đã chữa đúng nghĩa. Chưa tự thay model, tải model mới hoặc dựng bộ từ điển riêng cho một ngôn ngữ. Khi cần bảo đảm thuật ngữ, xác nhận hồ sơ và đối chiếu nguồn; thiếu/sai thuật ngữ đã xác nhận sẽ bị chặn. Các phép đo chạy khi có kiểm thử khác, không dùng để công bố tăng tốc hay tỷ lệ chính xác.
+
+Benchmark listing tổng hợp 2.696 cue: 0,569 s lần đầu, 0,245/0,252 s hai lần sau; working set từ 21,7 lên 58,0 MiB (peak 60,5 MiB). Có thêm đánh giá nội dung so với listing cũ, vẫn không nạp SDK TTS, không mở WAV tự động và không trả cue trong danh sách. Đây là benchmark tổng hợp, không phải tốc độ giao diện/video dài thật.
+
+Các phát hiện review và sửa lại được ghi tại `.verification/clean-speech/final-verdict.md`; báo cáo request/response và benchmark nằm cùng thư mục. SHA-256 manifest d4147508 giữ nguyên `a10347919e5bc522d59a7ab31feb091acfcde61e1e9d8fee02a78ea1aa86e0fe`. Chưa nghiệm thu tương tác toàn ứng dụng, nghe chất lượng giọng, hoặc cam kết ASR/dịch chính xác 100%.
+
 ## Tối ưu lưu dữ liệu, phân loại giọng và waveform — 30/11/2026
 
 Các thay đổi giữ cấu trúc dự án và cache hiện có:

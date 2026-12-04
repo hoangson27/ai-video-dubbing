@@ -3,7 +3,7 @@ param(
     [string]$PythonPath,
     [string]$DataDir,
     [ValidatePattern('^[a-z0-9][a-z0-9.-]{0,59}$')][string]$WhisperModel = 'large-v3-turbo',
-    [ValidatePattern('^qwen[a-zA-Z0-9._:-]*$')][string]$OllamaModel = 'qwen2.5:3b',
+    [string]$OllamaModel = 'hy-mt3:1.8b-q8_0',
     [string]$FFmpegPath,
     [string]$FFprobePath,
     [string]$TtsModelPath,
@@ -13,8 +13,9 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
-. (Join-Path $PSScriptRoot 'dependency-inventory.ps1')
-. (Join-Path $PSScriptRoot 'gpu-runtime.ps1')
+. (Join-Path $PSScriptRoot 'install-deps.ps1') -FunctionsOnly
+$OllamaModel = Resolve-LocalOllamaModelName $OllamaModel
+if (-not $OllamaModel) { throw 'Choose a valid local Ollama model name.' }
 if ($ReleaseProfile -and $env:AIVD_DEV_MODE -eq '1') { throw '-ReleaseProfile cannot be combined with AIVD_DEV_MODE=1. Start a normal PowerShell process for release setup.' }
 if (-not $DataDir) { $DataDir = if ($ReleaseProfile) { Join-Path $env:LOCALAPPDATA 'com.aivideodubbing.desktop' } else { Join-Path (Split-Path -Parent $PSScriptRoot) '.dev' } }
 $profile = $null
@@ -117,7 +118,9 @@ if ($DownloadModels) {
     $ownedServer = $null
     try {
         if ($profile) { $ownedServer = Start-AivdDevOllama $profile }
-        Invoke-Checked $ollamaPath @('pull', $OllamaModel)
+        $ollamaInventory = Get-LocalOllamaResponse
+        if (-not $ollamaInventory) { throw 'Start local Ollama before downloading models.' }
+        Install-SelectedOllamaModel $ollamaPath $OllamaModel $DataDir $ollamaInventory
     } finally {
         Stop-AivdOwnedServer $ownedServer
         $env:OLLAMA_HOST = $previousHost

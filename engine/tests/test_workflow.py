@@ -42,7 +42,8 @@ class AlignmentTests(unittest.TestCase):
     def test_gaps_and_overlaps_are_preserved_and_reported(self):
         with tempfile.TemporaryDirectory() as root:
             root = Path(root)
-            tone(root / "a.wav", 0.8)
+            # Source boundaries overlap, but the complete speech fits before b.
+            tone(root / "a.wav", 0.35)
             tone(root / "b.wav", 0.2)
             segments = [
                 {"id": "a", "start": 0.25, "end": 0.9, "audio_path": str(root / "a.wav")},
@@ -319,11 +320,17 @@ class MediaTests(unittest.TestCase):
                 "ffmpeg", "-v", "error", "-f", "lavfi", "-i", "testsrc2=s=160x90:r=12:d=1",
                 "-c:v", "huffyuv", str(source),
             ], check=True)
-            audio = root / "dubbed.wav"
-            tone(audio, 1)
             engine = Engine(root, {}, None, lambda _: None)
             job = engine.jobs.create(source, {})
-            output = engine.publish(job, source, engine.media.probe(source), audio, True)
+            audio = engine.jobs.directory(job['id']) / '05-voice' / 'cue.wav'
+            tone(audio, 1)
+            job['metadata'] = engine.media.probe(source)
+            job['segments'] = [{'id': 'cue', 'start': 0., 'end': 1., 'text': 'Xin chào.',
+                                'translation': 'Xin chào.', 'audio_path': str(audio), 'audio_key': 'fixture-audio'}]
+            # The fallback test publishes the actual verified production mix.
+            engine.align_speech(job)
+            job['stages']['align'].update(status='ready', key=engine.stage_key(job, 'align'))
+            output = engine.publish(job, source, job['metadata'], Path(job['artifacts']['dubbed']), True)
             self.assertEqual(output.suffix, ".mkv")
             self.assertEqual(engine.media.packet_digest(source), engine.media.packet_digest(output))
     def test_mux_preserves_video_packets_and_never_overwrites_source(self):

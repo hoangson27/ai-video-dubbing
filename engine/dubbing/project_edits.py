@@ -9,7 +9,7 @@ from pathlib import Path
 
 from . import providers
 from .alignment import RATE, frame_count
-from .jobs import digest, fingerprint, read_json
+from .jobs import digest, fingerprint, read_json, safe_tree
 from .stages import invalidate, write_segments
 from .voice_options import VOICE_OVERRIDES, selected_voice, validate_voice_metadata
 from .presentation import normalize_presentation
@@ -87,21 +87,38 @@ class ProjectEdits:
         return result
 
     def edit_source(self, job, request):
+        from .consistency import sentence_context
         item = self.find_segment(job, request.get("segment_id"))
         changed = self.validate_segments([dict(item, text=request.get("text"), start=request.get("start"), end=request.get("end"))], job["metadata"]["duration"])[0]
         text_changed = item["text"] != changed["text"]
         timing_changed = (item["start"], item["end"]) != (changed["start"], changed["end"])
         if not text_changed and not timing_changed:
             return
+        identity = self.effective_translation_identity(job, resolve_model=False)
+        self.reconcile_translation(job, identity=identity)
+        related = {row_id for group in sentence_context(job['segments'], [item['id']]) for row_id in group['ids']}
+        if item.get('audio_manual') and not item.get('manual_take_revision'):
+            from .manual_audio import clear_selected_audio
+            clear_selected_audio(item)
         previous_duration = item['end'] - item['start']
         item.update(text=changed["text"], start=changed["start"], end=changed["end"], source_manual=True)
         item['duration_warning'] = duration_warning(item, previous_duration if timing_changed else None)
         item.setdefault("edits", []).append({"kind": "source", "created": time.time(), "revision": job.get("revision", 0) + 1})
         if text_changed:
             item.pop('asr_warning', None)
-            invalidate(job, "translate", translations=True)
+            related.update(row_id for group in sentence_context(job['segments'], [item['id']]) for row_id in group['ids'])
+            related.add(item['id'])
+            invalidate(job, "translate")
             for segment in job["segments"]:
-                segment["translation_needs_review"] = True
+                if segment['id'] in related:
+                    segment['translation_needs_review'] = True
+                    if not segment.get('translation_manual'):
+                        segment['translation_stale'] = True
+            job['text_profile_proposal'] = None
+            job['translation_repair'] = None
+            if job.get('translation_key'):
+                job['translation_key'] = self.translation_signature(job, identity)
+                job['stages']['translate']['key'] = job['translation_key']
         elif job["options"].get("voice_mode", "single") == "gender" and item.get("voice_gender_override", "auto") == "auto":
             invalidate(job, "synthesize")
         else:
@@ -131,8 +148,13 @@ class ProjectEdits:
             presentation = normalize_presentation(merged)
         before_options = dict(job["options"])
         before_options.setdefault('target_language', 'vi')
+        before_options.setdefault('fit_speech_to_cues', False)
+        before_options.setdefault('auto_resolve_warnings', before_options['fit_speech_to_cues'])
         before_settings = dict(job.get("settings", {}))
-        options = job_options(dict(before_options, **(request.get("options") or {})))
+        option_patch = dict(request.get('options') or {})
+        if 'fit_speech_to_cues' in option_patch and 'auto_resolve_warnings' not in option_patch:
+            option_patch['auto_resolve_warnings'] = option_patch['fit_speech_to_cues']
+        options = job_options(dict(before_options, **option_patch))
         settings = dict(before_settings, **(request.get("settings") or {}))
         before_penalty = providers.translation_repeat_penalty(self.settings)
         after_penalty = providers.translation_repeat_penalty(dict(self.settings, **settings))
@@ -152,17 +174,18 @@ class ProjectEdits:
         changed_overrides = {identity: label for identity, label in overrides.items()
                              if by_id[identity].get("voice_gender_override", "auto") != label}
         before_voices = {item["id"]: selected_voice(item, before_options) for item in job["segments"]}
-        optional_defaults = {'character_names': '', 'addressing': '', 'pronunciations': '', 'fit_speech_to_cues': False}
+        optional_defaults = {'character_names': '', 'addressing': '', 'pronunciations': '', 'fit_speech_to_cues': False, 'auto_resolve_warnings': False}
         changed_options = {key for key in before_options.keys() | options.keys()
                            if before_options.get(key, optional_defaults.get(key)) != options.get(key, optional_defaults.get(key))}
         changed_settings = {key for key in settings if before_settings.get(key, self.settings.get(key)) != settings[key]}
         if before_penalty == after_penalty:
             changed_settings.discard('translation_repeat_penalty')
         presentation_changed = presentation != before_presentation
-        fit_changed = 'fit_speech_to_cues' in changed_options
+        fit_changed = bool({'fit_speech_to_cues', 'auto_resolve_warnings'} & changed_options)
         alignment_before = None
         if fit_changed:
-            alignment_before = (job['artifacts']['dubbed'] if self.valid_stage(job, 'align') else
+            previous_mix = job['artifacts'].get('dubbed')
+            alignment_before = (previous_mix if previous_mix and Path(previous_mix).is_file() else
                                 job['artifacts'].get('alignment_before'))
         job.update(options=options, settings=settings, mode=mode, presentation=presentation)
         for identity, label in changed_overrides.items():
@@ -174,6 +197,30 @@ class ProjectEdits:
             invalidate(job, "transcribe", translations=True)
         elif changed_options & {"style", "glossary", 'target_language', 'character_names', 'addressing'} or changed_settings & {"ollama_model", "translation_device", 'translation_repeat_penalty'}:
             invalidate(job, "translate", translations=True)
+        elif 'text_profile' in changed_options:
+            from .consistency import translation_profile
+            from .text_profile import confirmed_terms, term_in_source
+            before_profile = translation_profile(before_options).get('text_profile')
+            after_profile = translation_profile(options).get('text_profile')
+            if before_profile != after_profile:
+                before_terms = {row['source']: row for row in confirmed_terms(before_options)}
+                after_terms = {row['source']: row for row in confirmed_terms(options)}
+                changed_terms = [source for source in before_terms.keys() | after_terms.keys()
+                                 if (before_terms.get(source) or {}).get('translation')
+                                 != (after_terms.get(source) or {}).get('translation')]
+                topic_changed = (before_profile or {}).get('topic', '') != (after_profile or {}).get('topic', '')
+                for row in job['segments']:
+                    if not row.get('translation_manual') and (topic_changed or any(
+                            term_in_source(source, row['text']) for source in changed_terms)):
+                        row['translation_stale'] = True
+                invalidate(job, 'translate')
+                if job.get('translation_identity'):
+                    job['translation_key'] = self.translation_signature(job, job['translation_identity'])
+                    job['stages']['translate']['key'] = job['translation_key']
+                    if all(isinstance(row.get('translation'), str) and not row.get('translation_stale') for row in job['segments']):
+                        job['stages']['translate']['status'] = 'ready'
+            else:
+                invalidate(job, 'synthesize')
         elif changed_options & {"voice", "speed", "voice_mode", "male_voice", "female_voice", 'pronunciations'} or changed_settings & {"tts_model_path", "tts_device"}:
             invalidate(job, "synthesize")
         elif fit_changed or "alignment" in changed_settings:
@@ -189,8 +236,11 @@ class ProjectEdits:
         for item in job["segments"]:
             if (before_voices[item["id"]] != selected_voice(item, options) or "speed" in changed_options
                     or changed_settings & {"tts_model_path", "tts_device", "hardware_mode"}):
-                item["audio_manual"] = False
-                item["audio_key"] = None
+                if item.get('audio_manual'):
+                    from .manual_audio import clear_selected_audio
+                    clear_selected_audio(item, require_confirmation=False)
+                else:
+                    item['audio_key'] = None
         if changed_overrides:
             self.persist_voice_assignments(job)
         self.settings.update(settings)
@@ -202,6 +252,36 @@ class ProjectEdits:
         if item is None:
             raise ValueError("Không tìm thấy đoạn lời thoại.")
         return item
+
+    def confirm_manual_take(self, job, request):
+        from .manual_audio import select_manual_take
+        from .speech_quality import assess_text
+        from .spoken import spoken_input
+
+        item = self.find_segment(job, request.get('segment_id'))
+        choices = [take.get('audio_path') for take in item.get('manual_takes', [])]
+        if item.get('audio_manual'):
+            choices.append(item.get('audio_path'))
+        selected = request.get('audio_path') or item.get('audio_path') or next((value for value in reversed(choices) if value), None)
+        if not isinstance(selected, str) or selected not in choices:
+            raise ValueError('Chọn một bản thu tay đã lưu của đoạn này để xác nhận.')
+        path = Path(selected)
+        directory = self.jobs.directory(job['id']).resolve()
+        if not path.is_absolute() or not path.resolve().is_relative_to(directory):
+            raise ValueError('Bản thu tay phải thuộc thư mục dự án.')
+        safe_tree(path)
+        self.validate_wav(path)
+        assessment = assess_text(dict(item, speech_quality=None), job['options'], use_manual_take=False)
+        if assessment['status'] in ('pending', 'blocked'):
+            raise ValueError('Cần sửa lời đọc trước khi xác nhận bản thu: '
+                             + '; '.join(issue['message'] for issue in assessment['blockers']))
+        select_manual_take(item, job['options'], path, spoken_input(item, job['options']))
+        self.measure_segment_audio(item)
+        invalidate(job, 'align')
+        if self.voices_valid(job):
+            job['stages']['synthesize'].update(status='ready', key=self.stage_key(job, 'synthesize'))
+        job['status'] = 'edited'
+        self.persist_translation(job)
 
     @staticmethod
     def validate_translation_edits(job, edits):
@@ -226,12 +306,11 @@ class ProjectEdits:
         if action == 'retranslate_segment' and text == item.get('translation') and not item.get('translation_generation_issue'):
             issue = issue or item.get('translation_error')
         text_changed = text != item.get('translation')
+        if text_changed:
+            from .manual_audio import clear_selected_audio
+            clear_selected_audio(item)
         item.update(translation=text, translation_stale=False, translation_needs_review=bool(issue), translation_error=issue,
                     translation_manual=action == 'edit_segment', translation_generation_issue=generation_issue)
-        if text_changed:
-            item.update(audio_path=None, audio_key=None, audio_manual=False, warning=None)
-            item.pop('spoken_text', None)
-            item.pop('spoken_text_version', None)
         item['duration_warning'] = duration_warning(item)
         item.setdefault('edits', []).append({'kind': action, 'created': time.time(), 'revision': job.get('revision', 0) + 1})
 
@@ -266,6 +345,9 @@ class ProjectEdits:
         if action == "regenerate_segment":
             if not item.get("translation") or item.get("translation_stale"):
                 raise ValueError("Đoạn chưa có bản dịch hợp lệ.")
+            self.preflight_speech(job, segment_ids=[item['id']], use_manual_take=False)
+            from .manual_audio import archive_manual_take
+            archive_manual_take(item)
             signature = self.tts_key()
             self.ensure_voice_assignments(job, target_id=item["id"])
             speech = providers.VieNeuSpeech(self.settings, self.data_dir, self.log)
@@ -273,6 +355,9 @@ class ProjectEdits:
             voice = selected_voice(item, job["options"])
             self.speech_file(speech, item["translation"], dict(job["options"], voice=voice), signature, output, segment=item)
             item.update(audio_path=str(output), audio_key=self.segment_audio_key(item, job["options"], signature), audio_manual=False, warning=None, voice_used=voice)
+            item.pop('manual_take_pending', None)
+            item.pop('manual_take_revision', None)
+            self.measure_segment_audio(item)
             invalidate(job, "align")
             if self.voices_valid(job):
                 job["stages"]["synthesize"].update(status="ready", key=self.stage_key(job, "synthesize"))
@@ -282,10 +367,35 @@ class ProjectEdits:
                 existing = {row['id']: row['translation'] for row in job['segments']
                             if row['id'] != item['id'] and isinstance(row.get('translation'), str)
                             and not row.get('translation_stale')}
+                self.start_response_capture(job)
+                saved = False
+
+                def accepted(batch):
+                    nonlocal saved
+                    self.persist_response_records(job, batch)
+                    if saved or item['id'] not in batch:
+                        return
+                    text = batch[item['id']]
+                    if not isinstance(text, str):
+                        raise ValueError('Nội dung bản dịch không hợp lệ.')
+                    self.apply_translation_edit(job, item, text, action, getattr(batch, 'issues', {}).get(item['id']))
+                    item['translation_prompt_version'] = providers.translation_prompt_version(self.settings)
+                    invalidate(job, 'synthesize')
+                    self.finish_translation_edits(job, identity)
+                    self.persist_translation(job)
+                    saved = True
+                    self.save_event(job)
+                    self.boundary()
+
                 result = providers.OllamaTranslator(self.settings).translate(job["segments"], job["options"], self.log,
-                                                                             target_id=item["id"], existing=existing)
-                text = result[item["id"]]
-                generation_issue = getattr(result, 'issues', {}).get(item['id'])
+                                                                             target_id=item["id"], existing=existing,
+                                                                             on_batch=accepted)
+                accepted(result)
+                if not saved:
+                    raise ValueError('Model chưa trả nội dung cho đoạn cần dịch lại.')
+                job['status'] = 'edited'
+                self.boundary()
+                return
             else:
                 text = request.get("text", "")
             if not isinstance(text, str) or (action != 'retranslate_segment' and (not text.strip() or len(text) > 2000)):
@@ -326,10 +436,10 @@ class ProjectEdits:
                 item = self.find_segment(job, request.get("segment_id"))
                 if not item.get("translation") or item.get("translation_stale"):
                     raise ValueError("Đoạn chưa có bản dịch hợp lệ.")
-                item.update(audio_path=str(output), audio_key=digest("import", fingerprint(output)), audio_manual=True)
-                item.pop("voice_used", None)
-                item.pop('spoken_text', None)
-                item.pop('spoken_text_version', None)
+                from .manual_audio import select_manual_take
+                from .spoken import spoken_input
+                select_manual_take(item, job['options'], output, spoken_input(item, job['options']))
+                self.measure_segment_audio(item)
                 invalidate(job, "align")
         else:
             if path.suffix.lower() == ".srt":
@@ -350,6 +460,8 @@ class ProjectEdits:
                 output = directory / "03-transcript" / f"import-{uuid.uuid4().hex}.json"
                 write_segments(output, segments, digest("manual", segments))
                 job["segments"] = segments
+                job['text_profile_proposal'] = None
+                job['translation_repair'] = None
                 job["artifacts"]["transcript"] = str(output)
                 invalidate(job, "translate", translations=True)
             else:

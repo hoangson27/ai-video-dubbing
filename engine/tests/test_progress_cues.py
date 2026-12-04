@@ -72,7 +72,7 @@ class ProgressCueTests(unittest.TestCase):
         self.assertEqual(calls, [{'manual-tail': 'Bản dịch thủ công', 'saved-tail': ''}])
         self.assertEqual([event.get('segment_id') for event in progress], [None, 'cue-2', 'cue-1', None])
         self.assertEqual([event['message'] for event in progress], [
-            'Tiếp tục dịch 2/5 đoạn đã lưu.', 'Đã dịch 4/5 đoạn.', 'Đã dịch 5/5 đoạn.', 'Đã dịch 5/5 đoạn.',
+            'Tiếp tục dịch 2/5 đoạn đã lưu.', 'Đã nhận kết quả 4/5 đoạn.', 'Đã nhận kết quả 5/5 đoạn.', 'Đã nhận kết quả 5/5 đoạn.',
         ])
         self.assertEqual(persisted, [
             ('cue-2', 4, ['Việt đầu tiên', 'Việt thứ hai', 'Bản dịch thủ công', None, '']),
@@ -117,7 +117,7 @@ class ProgressCueTests(unittest.TestCase):
             self.engine.stage_translate(job)
         progress = [event for event in self.events if event['type'] == 'progress']
         self.assertEqual([event.get('segment_id') for event in progress], [None, 'pending'])
-        self.assertEqual(progress[-1]['message'], 'Đã dịch 3/3 đoạn.')
+        self.assertEqual(progress[-1]['message'], 'Đã nhận kết quả 3/3 đoạn.')
         self.assertEqual(job['segments'][1]['translation'], 'Bản dịch thủ công')
 
     def test_translation_with_only_reused_rows_does_not_invent_cue(self):
@@ -145,9 +145,12 @@ class ProgressCueTests(unittest.TestCase):
             item['translation'] = 'Việt ' + item['id']
             key = self.engine.segment_audio_key(item, job['options'], 'fixture-tts')
             if index == 0:
-                item.update(audio_path=str(manual), audio_key='manual-take', audio_manual=True)
+                item.update(audio_path=str(manual), audio_key='manual-take', audio_manual=True,
+                            spoken_text=item['translation'])
             else:
-                tone(self.engine.speech_cache / f'tts-{key}.wav', .05)
+                cached = self.engine.speech_cache / f'tts-{key}.wav'
+                tone(cached, .05)
+                self.engine.record_audio_cache(cached, key)
         self.engine.jobs.save(job)
         persisted = []
 

@@ -1,6 +1,6 @@
 import type { Presentation } from './presentation'
-import { segmentReviewWarnings } from './review.ts'
-export { segmentReviewWarnings, speechReviewState } from './review.ts'
+import { segmentReviewWarnings, timingStageBlock } from './review.ts'
+export { canRepairTranslation, segmentReviewWarnings, segmentTimingFindings, speechQualityReceipt, speechReviewState, textQualitySummary, timingQualitySummary, timingStageBlock } from './review.ts'
 
 export interface Settings {
   python_path: string
@@ -34,8 +34,138 @@ export interface StageRecord {
   progress_unit?: 'chunks' | 'segments'
   duration_ms?: number
   manual?: boolean
+  reason?: string | null
 }
 export interface SourceDraft { text: string; start: number; end: number }
+export interface BoundaryAlternative extends SourceDraft { chunk: number }
+
+export interface TextProfileTerm {
+  source: string
+  translation: string
+  spoken: string
+  source_ids: string[]
+  status: 'proposed' | 'confirmed'
+}
+
+export interface TextProfile {
+  version: 1
+  topic: string
+  terms: TextProfileTerm[]
+}
+
+export interface TextProfileProposal {
+  key: string
+  profile: TextProfile & { conflicts?: { source: string; alternatives: TextProfileTerm[] }[] }
+  completed: number
+  total: number
+}
+
+export const profileTermKey = (value: string) => value.normalize('NFC').trim().replace(/\s+/gu, ' ').toLowerCase()
+
+function profileLiteral(value: string) {
+  const phrase = profileTermKey(value)
+  if (!phrase) return null
+  const literal = phrase.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+  const unspaced = /\p{Script=Han}|\p{Script=Hiragana}|\p{Script=Katakana}|\p{Script=Hangul}|\p{Script=Thai}|\p{Script=Lao}|\p{Script=Khmer}|\p{Script=Myanmar}/u
+  const word = '[\\p{L}\\p{M}\\p{N}_]'
+  return unspaced.test(phrase) ? new RegExp(literal, 'u') : new RegExp(`(?<!${word})${literal}(?!${word})`, 'u')
+}
+
+export function estimateProfileImpact(segments: Segment[], saved: Options['text_profile'], draft: Options['text_profile']) {
+  const terms = (profile: Options['text_profile']) => new Map(profile?.terms.filter((term) => term.status === 'confirmed')
+    .map((term) => [profileTermKey(term.source), term]))
+  const before = terms(saved), after = terms(draft)
+  const topicChanged = (saved?.topic.trim() ?? '') !== (draft?.topic.trim() ?? '')
+  const translationPatterns: RegExp[] = [], spokenPatterns: RegExp[] = []
+  for (const source of new Set([...before.keys(), ...after.keys()])) {
+    const oldTerm = before.get(source), newTerm = after.get(source)
+    const oldTranslation = oldTerm?.translation.trim() || '', newTranslation = newTerm?.translation.trim() || ''
+    if (oldTranslation !== newTranslation) {
+      const pattern = profileLiteral(source)
+      if (pattern) translationPatterns.push(pattern)
+    }
+    const oldSpoken = oldTerm?.spoken.trim() || '', newSpoken = newTerm?.spoken.trim() || ''
+    if (oldSpoken !== newSpoken || (oldTranslation !== newTranslation && (oldSpoken || newSpoken))) {
+      for (const alias of new Set([source, oldTranslation, newTranslation])) {
+        const pattern = profileLiteral(alias)
+        if (pattern) spokenPatterns.push(pattern)
+      }
+    }
+  }
+  return segments.flatMap((segment, index) => {
+    const translation = !segment.translation_manual && (topicChanged || translationPatterns.some((pattern) => pattern.test(profileTermKey(segment.text))))
+    const spoken = typeof segment.translation === 'string' && spokenPatterns.some((pattern) => pattern.test(profileTermKey(segment.translation)))
+    return translation || spoken ? [{ id: segment.id, number: index + 1, start: segment.start, translation, spoken }] : []
+  })
+}
+
+export interface SpeechIssue { code: string; message: string }
+export interface SpeechQuality {
+  version: string | number
+  key: string
+  option_key?: string
+  normalizer_checked?: boolean
+  source_language?: string
+  target_language?: string
+  source: string
+  translation: string | null
+  pronunciations: string
+  spoken_text: string
+  status: 'pending' | 'ready' | 'review' | 'blocked'
+  manual_take_status?: ManualTakeStatus
+  blockers: SpeechIssue[]
+  warnings: SpeechIssue[]
+}
+export interface TextQualitySummary { processed: number; ready: number; blocked: number; review: number }
+export interface TimingMetrics {
+  audio_seconds?: number
+  source_seconds?: number
+  available_seconds?: number
+  required_speed?: number | null
+  speed?: number
+  shortage_seconds?: number
+  used_gap_seconds?: number
+  rendered_seconds?: number
+}
+export interface TimingFinding {
+  code: string
+  severity: 'info' | 'warning' | 'error'
+  phase: 'estimate' | 'measured' | 'aligned'
+  blocks: string[]
+  segment_ids: string[]
+  message: string
+  action: string
+  metrics: TimingMetrics
+  key: string
+}
+export interface TimingQuality {
+  version: string | number
+  key: string
+  dependency_key: string
+  status: 'pending' | 'ready' | 'adjusted' | 'review' | 'blocked' | 'stale'
+  findings: TimingFinding[]
+  metrics: TimingMetrics
+}
+export interface TimingQualitySummary { total: number; measured: number; ready: number; adjusted: number; blocked: number; review: number; pending: number }
+export interface SpeechProposal { text: string; base_key: string; status: 'proposed' | 'applied' | 'unavailable' | 'rejected' | 'stale'; reason?: string }
+export interface SpeechOverride { text: string; base_key: string; status: 'approved' | 'stale'; reason?: string }
+export interface SpeechGroup { key: string; segment_ids: string[]; text: string; voice: string; speed: number; start: number; end: number; audio_path: string; selected: boolean }
+export interface TranslationRepair { key: string; ids: string[]; completed_ids: string[]; done: boolean }
+export type ManualTakeStatus = 'confirmed' | 'unconfirmed' | 'invalid' | null
+export interface ManualTake {
+  audio_path: string
+  audio_key: string
+  revision?: string
+  source?: string
+  translation?: string
+  spoken_text?: string
+  created?: number
+}
+
+export function hasConfirmedManualTake(segment: Segment) {
+  const status = segment.manual_take_status ?? segment.speech_quality?.manual_take_status
+  return !!segment.audio_path && segment.audio_manual === true && (status ? status === 'confirmed' : segment.manual_take_needs_confirmation === false)
+}
 
 export interface Options {
   source_language: string
@@ -43,15 +173,36 @@ export interface Options {
   voice: string
   speed: number
   fit_speech_to_cues?: boolean
+  auto_resolve_warnings?: boolean
   style: string
   glossary: string
   character_names?: string
   addressing?: string
   pronunciations?: string
+  text_profile?: TextProfile | null
   audio_track?: number
   voice_mode?: 'single' | 'gender'
   male_voice?: string
   female_voice?: string
+}
+
+export interface WarningResolutionSummary { total: number; fixed: number; remaining: number; attempted: number; blocked: number }
+export interface WarningResolutionItem { segment_id?: string; code: string; status: 'pending' | 'fixed' | 'unresolved'; reason: string; action?: string }
+export interface WarningResolution {
+  version: string | number
+  id: string
+  state: 'running' | 'paused' | 'completed' | 'needs_review' | 'failed' | 'restored'
+  phase: string
+  summary: WarningResolutionSummary
+  items: WarningResolutionItem[]
+  snapshot_id?: string
+  created: number
+  finished?: number
+}
+export interface WarningResolutionHistory { id: string; state: string; created: number; summary?: WarningResolutionSummary; restored?: boolean }
+
+export function automaticWarningsEnabled(options?: Partial<Options>) {
+  return options?.auto_resolve_warnings ?? options?.fit_speech_to_cues ?? false
 }
 
 export interface Segment {
@@ -61,16 +212,27 @@ export interface Segment {
   text: string
   translation: string
   audio_path?: string | null
+  audio_manual?: boolean
+  manual_takes?: ManualTake[]
+  manual_take_status?: ManualTakeStatus
+  manual_take_needs_confirmation?: boolean
+  manual_take_pending?: boolean
   warning?: string | null
   translation_stale?: boolean
+  translation_manual?: boolean
   translation_needs_review?: boolean
   translation_error?: string | null
   translation_generation_issue?: string | null
   duration_warning?: string | null
   asr_warning?: string | null
-  asr_metadata?: { avg_logprob?: number; no_speech_prob?: number; compression_ratio?: number; language?: string; language_probability?: number }
+  asr_metadata?: { avg_logprob?: number; no_speech_prob?: number; compression_ratio?: number; language?: string; language_probability?: number; boundary_alternatives?: BoundaryAlternative[] }
   spoken_text?: string
   spoken_text_version?: string
+  speech_quality?: SpeechQuality | null
+  audio_measurement?: { frames: number; rate: number; audio_key: string; fingerprint: unknown } | null
+  timing_quality?: TimingQuality | null
+  speech_proposal?: SpeechProposal | null
+  speech_override?: SpeechOverride | null
   voice_gender?: VoiceGender
   voice_gender_confidence?: number
   voice_gender_override?: VoiceGenderOverride
@@ -95,10 +257,19 @@ export interface Job {
   status: 'running' | 'failed' | 'cancelled' | 'completed' | 'edited' | 'ready' | 'paused'
   stage: string
   error?: string | null
+  pause_reason?: string | null
   output?: string | null
   segments: Segment[]
   segment_count?: number
   review_count?: number
+  text_quality_summary?: TextQualitySummary
+  timing_quality_summary?: TimingQualitySummary
+  warning_resolution?: WarningResolution | null
+  warning_resolution_history?: WarningResolutionHistory[]
+  speech_groups?: SpeechGroup[]
+  text_profile_proposal?: TextProfileProposal | null
+  text_profile_request_count?: number
+  translation_repair?: TranslationRepair | null
   warnings: string[]
   options: Options
   presentation?: Presentation
@@ -183,7 +354,7 @@ export const defaultSettings: Settings = {
   python_path: '',
   ffmpeg_path: '',
   ffprobe_path: '',
-  ollama_model: 'qwen2.5:3b',
+  ollama_model: 'hy-mt3:1.8b-q8_0',
   whisper_model: 'large-v3-turbo',
   tts_model_path: '',
   hardware_mode: 'auto',
@@ -222,11 +393,14 @@ export function migrateSettings(saved: Partial<Settings>, version = 1): Settings
     if (/\\AppData\\Local\\com\.aivideodubbing\.desktop\\(?:venv\\Scripts|runtime\\python311)\\python\.exe$/i.test(path)) result.python_path = ''
   }
   if (version < 3 && result.whisper_model === 'small') result.whisper_model = defaultSettings.whisper_model
+  if (version < 4 && result.ollama_model === 'qwen2.5:3b') result.ollama_model = defaultSettings.ollama_model
   return result
 }
 
 export function stageBlock(job: Job | null, stage: StageId, force = false) {
   if (!job) return 'Chọn video để tạo hoặc mở dự án.'
+  const timing = automaticWarningsEnabled(job.options) && (stage === 'synthesize' || stage === 'align') ? '' : timingStageBlock(job, stage)
+  if (timing) return timing
   if (!force && job.stages?.[stage]?.status === 'ready') return ''
   const dependencies: Record<StageId, StageId[]> = {
     probe: [], extract: ['probe'], transcribe: ['extract'], translate: ['transcribe'],
@@ -275,9 +449,29 @@ export function projectOptionsChanged(draft: Options, saved: Options) {
     ...value, target_language: value.target_language ?? 'vi', voice_mode: value.voice_mode ?? 'single', male_voice: value.male_voice ?? '', female_voice: value.female_voice ?? '',
     character_names: value.character_names?.trim() ?? '', addressing: value.addressing?.trim() ?? '', pronunciations: value.pronunciations?.trim() ?? '',
     fit_speech_to_cues: value.fit_speech_to_cues ?? false,
+    auto_resolve_warnings: automaticWarningsEnabled(value),
+    text_profile: textProfileIdentity(value.text_profile),
   })
   const left = normalize(draft), right = normalize(saved)
   return [...new Set([...Object.keys(left), ...Object.keys(right)])].some((key) => left[key] !== right[key])
+}
+
+function textProfileIdentity(profile: Options['text_profile']) {
+  if (!profile) return ''
+  const topic = profile.topic.trim()
+  const terms = profile.terms.map(({ source, translation, spoken, source_ids, status }) => [source.trim(), translation.trim(), spoken.trim(), source_ids, status])
+  return topic || terms.length ? JSON.stringify([profile.version, topic, terms]) : ''
+}
+
+export function textOptionsChanged(draft: Options, saved: Options, includeProfile = true) {
+  return (['source_language', 'target_language', 'style', 'glossary', 'character_names', 'addressing', 'pronunciations'] as const).some((key) => {
+    const defaultValue = key === 'target_language' ? 'vi' : ''
+    return (draft[key]?.trim() || defaultValue) !== (saved[key]?.trim() || defaultValue)
+  }) || draft.audio_track !== saved.audio_track || (includeProfile && textProfileIdentity(draft.text_profile) !== textProfileIdentity(saved.text_profile))
+}
+
+export function sourceDraftChanged(draft: SourceDraft | undefined, segment: Segment) {
+  return !!draft && (draft.text !== segment.text || draft.start !== segment.start || draft.end !== segment.end)
 }
 
 export function segmentNeedsReview(segment: Segment) {

@@ -2,9 +2,9 @@
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import StudioIcon from './StudioIcon.vue'
 import LoadingSpinner from './LoadingSpinner.vue'
-import { hasDraftChange, timestamp } from '../workflow'
-import { segmentReviewWarnings, speechReviewState } from '../review'
-import type { Job, Segment } from '../workflow'
+import { hasConfirmedManualTake, hasDraftChange, sourceDraftChanged, timestamp } from '../workflow'
+import { canRepairTranslation, segmentReviewWarnings, speechReviewState, textQualitySummary } from '../review'
+import type { Job, Segment, SourceDraft } from '../workflow'
 import type { ReviewWarning } from '../review'
 import type { OperationFeedback } from '../loading'
 
@@ -17,6 +17,10 @@ const props = defineProps<{
   notice?: string
   selectedId?: string
   operation?: OperationFeedback | null
+  sourceDrafts?: Record<string, SourceDraft>
+  textOptionsDirty?: boolean
+  repairBlock?: string
+  resumeRepairLabel?: string
 }>()
 const drafts = defineModel<Record<string, string>>('drafts', { required: true })
 const emit = defineEmits<{
@@ -26,6 +30,8 @@ const emit = defineEmits<{
   saveAll: [segments: Segment[]]
   pause: []
   source: [segment: Segment]
+  repair: [ids: string[]]
+  resumeRepair: []
 }>()
 
 type Filter = 'all' | 'required' | 'translation' | 'source' | 'timing' | 'changed'
@@ -40,6 +46,7 @@ const query = ref('')
 const page = ref(1)
 const pageSize = 50
 const selected = ref('')
+const repairSelection = ref(new Set<string>())
 const panel = ref<HTMLElement | null>(null)
 const cueList = ref<HTMLOListElement | null>(null)
 let priorFocus: HTMLElement | null = null
@@ -71,10 +78,18 @@ const pageCount = computed(() => Math.max(1, Math.ceil(filteredRows.value.length
 const visibleRows = computed(() => filteredRows.value.slice((page.value - 1) * pageSize, page.value * pageSize))
 const selectedRow = computed(() => rows.value.find((row) => row.segment.id === selected.value))
 const selectedText = computed(() => selectedRow.value ? textFor(selectedRow.value.segment) : '')
-const selectedState = computed(() => selectedRow.value ? speechReviewState(selectedRow.value.segment, props.job.options) : null)
+const sourceChanged = (segment: Segment) => sourceDraftChanged(props.sourceDrafts?.[segment.id], segment)
+const selectedOptionsDirty = computed(() => !!props.textOptionsDirty || !!(selectedRow.value && sourceChanged(selectedRow.value.segment)))
+const selectedState = computed(() => selectedRow.value ? speechReviewState(selectedRow.value.segment, props.job.options,
+  selectedRow.value.segment.speech_quality ? selectedText.value : undefined, selectedOptionsDirty.value) : null)
 const draftState = computed(() => selectedRow.value ? speechReviewState({ ...selectedRow.value.segment,
   translation_stale: false, audio_path: selectedRow.value.changed ? null : selectedRow.value.segment.audio_path,
-}, props.job.options, selectedText.value) : null)
+}, props.job.options, selectedText.value, selectedOptionsDirty.value) : null)
+const qualityCounts = computed(() => textQualitySummary(props.job))
+const repairable = (row: ReviewRow) => !props.job.legacy && !row.changed && !sourceChanged(row.segment) && canRepairTranslation(row.segment, row.warnings)
+const chosenRepairs = computed(() => rows.value.filter((row) => repairSelection.value.has(row.segment.id) && repairable(row)))
+const repairing = computed(() => props.operation?.action === 'repair-translations' && props.operation.target === props.job.id)
+const repairDisabled = computed(() => props.busy || !!props.repairBlock || !!props.textOptionsDirty)
 function textFor(segment: Segment) { return drafts.value[segment.id] ?? segment.translation ?? '' }
 function invalidText(segment: Segment) {
   const text = textFor(segment).trim()
@@ -110,6 +125,7 @@ function selectFirst() {
 watch([filter, query], () => { page.value = 1; selectFirst() }, { flush: 'sync' })
 watch(pageCount, (count) => { page.value = Math.min(page.value, count) })
 watch(() => props.job.id, () => {
+  repairSelection.value = new Set()
   filter.value = 'all'
   query.value = ''
   page.value = 1
@@ -143,6 +159,14 @@ function nextWarning() {
 }
 function saveSelected() { if (canSave.value && selectedRow.value) emit('save', selectedRow.value.segment) }
 function saveAll() { if (canSaveAll.value) emit('saveAll', dirtyRows.value.map((row) => row.segment)) }
+function toggleRepair(row: ReviewRow) {
+  if (!repairDisabled.value && repairable(row) && !repairSelection.value.delete(row.segment.id)) repairSelection.value.add(row.segment.id)
+}
+function repairSelected() {
+  if (repairDisabled.value) return
+  if (props.resumeRepairLabel) emit('resumeRepair')
+  else if (chosenRepairs.value.length) emit('repair', chosenRepairs.value.map((row) => row.segment.id))
+}
 function onKeydown(event: KeyboardEvent) {
   if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); emit('close'); return }
   if (event.key !== 'Tab' || !panel.value?.querySelectorAll) return
@@ -165,7 +189,10 @@ onBeforeUnmount(() => { if (priorFocus?.isConnected) priorFocus.focus?.({ preven
   <div class="dialog-backdrop review-backdrop" @click.self="$emit('close')">
     <section ref="panel" class="translation-review" role="dialog" aria-modal="true" aria-labelledby="translation-review-heading" tabindex="-1" @keydown="onKeydown">
       <header class="review-heading">
-        <div><h2 id="translation-review-heading">Rà soát bản dịch</h2><p class="review-project" :title="job.title || job.source">{{ job.title || job.source }}</p><p class="review-subtitle">{{ warningRows.length }} đoạn có cảnh báo<span v-if="dirtyRows.length"> · {{ dirtyRows.length }} bản sửa chưa lưu</span>. Chọn một đoạn để xem lý do và chỉnh sửa.</p></div>
+        <div><h2 id="translation-review-heading">Rà soát bản dịch</h2><p class="review-project" :title="job.title || job.source">{{ job.title || job.source }}</p>
+          <p v-if="job.text_quality_summary" class="review-subtitle">Kết quả đã lưu · {{ qualityCounts.processed }} có kết quả · {{ qualityCounts.ready }} đủ điều kiện tạo giọng · {{ qualityCounts.blocked }} cần sửa · {{ qualityCounts.review }} cần rà soát</p>
+          <p class="review-subtitle">{{ warningRows.length }} đoạn có cảnh báo<span v-if="dirtyRows.length"> · {{ dirtyRows.length }} bản sửa chưa lưu</span>.</p>
+        </div>
         <button class="btn icon-btn" aria-label="Đóng rà soát bản dịch" @click="$emit('close')"><StudioIcon name="close" :size="20" /></button>
       </header>
       <div class="review-controls">
@@ -185,7 +212,7 @@ onBeforeUnmount(() => { if (priorFocus?.isConnected) priorFocus.focus?.({ preven
               <button class="review-row" :data-review-id="row.segment.id" :data-required="required(row)" :aria-current="selected === row.segment.id ? 'true' : undefined" @click="selectRow(row)">
                 <span class="review-row-heading"><strong>Đoạn {{ row.number }}</strong><time>{{ timestamp(row.segment.start) }}–{{ timestamp(row.segment.end) }}</time></span>
                 <span class="review-row-text">{{ textFor(row.segment) || row.segment.text }}</span>
-                <span class="review-row-status"><span v-if="required(row)" class="review-impact required"><StudioIcon name="alert" :size="13" />Cần sửa để tạo giọng</span><span v-else-if="row.warnings.length" class="review-impact advisory">Cần xem lại</span><span v-if="row.changed" class="review-unsaved">Chưa lưu</span></span>
+                <span class="review-row-status"><span v-if="required(row)" class="review-impact required"><StudioIcon name="alert" :size="13" />Cần sửa để tạo giọng</span><span v-else-if="row.warnings.length" class="review-impact advisory">Cần xem lại</span><span v-if="row.changed" class="review-unsaved">Chưa lưu</span><span v-else-if="repairSelection.has(row.segment.id) && repairable(row)" class="review-unsaved">Đã chọn để sửa</span></span>
               </button>
             </li>
           </ol>
@@ -195,29 +222,31 @@ onBeforeUnmount(() => { if (priorFocus?.isConnected) priorFocus.focus?.({ preven
         <section v-if="selectedRow" class="review-detail" aria-label="Chi tiết đoạn đang chọn">
           <div class="review-detail-heading"><div><h3>Đoạn {{ selectedRow.number }}</h3><p>{{ timestamp(selectedRow.segment.start) }}–{{ timestamp(selectedRow.segment.end) }} · {{ (selectedRow.segment.end - selectedRow.segment.start).toFixed(2) }} giây</p></div><span class="chip" :class="selectedState?.needsFix ? 'error' : 'neutral'">{{ selectedState?.label }}</span></div>
           <div class="review-speech-state" :class="{ required: selectedState?.needsFix }"><strong>Ảnh hưởng đến tạo giọng</strong><p>{{ selectedState?.detail }}</p></div>
+          <p v-if="hasConfirmedManualTake(selectedRow.segment)" class="review-resolved"><StudioIcon name="check" :size="17" />{{ selectedRow.changed || selectedOptionsDirty ? 'Bản thu xác nhận cho nội dung đã lưu.' : 'Có bản thu đã xác nhận cho bản xuất.' }}</p>
           <section class="review-source"><div class="review-field-heading"><h4>Lời gốc</h4><button class="text-button" :disabled="busy" @click="$emit('source', selectedRow.segment)">Sửa lời gốc trên bàn làm việc</button></div><p tabindex="0" aria-label="Lời gốc của đoạn đang chọn">{{ selectedRow.segment.text }}</p></section>
           <label class="review-translation">Bản dịch tiếng Việt<textarea v-model="drafts[selectedRow.segment.id]" :data-review-editor-id="selectedRow.segment.id" aria-label="Bản dịch đang chỉnh sửa" :disabled="busy" maxlength="2000" rows="4" /></label>
           <div class="review-editor-meta"><span>{{ selectedRow.changed ? 'Bản sửa chưa lưu' : 'Nội dung đã lưu' }}</span><span :class="{ invalid: selectedText.trim().length > 2000 }">{{ selectedText.trim().length.toLocaleString('vi') }} / 2.000 ký tự</span></div>
-          <div class="review-editor-actions"><button class="btn primary" :aria-busy="savingSelected" :disabled="!canSave" @click="saveSelected"><LoadingSpinner v-if="savingSelected" :size="17" /><StudioIcon v-else name="check" :size="17" />{{ savingSelected ? operation?.label : canConfirm ? 'Xác nhận bản dịch' : 'Lưu đoạn' }}</button><button class="btn" :disabled="!canNext" @click="nextWarning">Đoạn cảnh báo tiếp</button><span v-if="canConfirm && !savingSelected" class="review-confirm-help">Giữ nguyên nội dung và xác nhận bạn đã rà soát đoạn này.</span></div>
+          <section v-if="selectedState?.spokenText !== undefined" class="review-source"><div class="review-field-heading"><h4>Lời đọc dự kiến</h4></div><p>{{ selectedState.spokenText || 'Không có lời đọc' }}</p></section>
+          <div class="review-editor-actions"><button class="btn primary" :aria-busy="savingSelected" :disabled="!canSave" @click="saveSelected"><LoadingSpinner v-if="savingSelected" :size="17" /><StudioIcon v-else name="check" :size="17" />{{ savingSelected ? operation?.label : canConfirm ? 'Xác nhận bản dịch' : 'Lưu đoạn' }}</button><button class="btn" :disabled="!canNext" @click="nextWarning">Đoạn cảnh báo tiếp</button><button v-if="!resumeRepairLabel && repairable(selectedRow)" class="btn" type="button" :disabled="repairDisabled" :title="repairBlock" :aria-pressed="repairSelection.has(selectedRow.segment.id)" @click="toggleRepair(selectedRow)">{{ repairSelection.has(selectedRow.segment.id) ? 'Bỏ chọn sửa đoạn' : 'Chọn đoạn để sửa' }}</button><span v-if="canConfirm && !savingSelected" class="review-confirm-help">Giữ nguyên nội dung và xác nhận bạn đã rà soát đoạn này.</span></div>
           <p v-if="selectedRow.changed && invalidText(selectedRow.segment)" class="review-validation">{{ invalidText(selectedRow.segment) }}</p>
           <div v-if="selectedRow.changed" class="review-draft-state" :class="{ required: draftState?.needsFix }"><strong>Sau khi lưu bản sửa</strong><p>{{ draftState?.detail }}</p><p v-if="selectedRow.segment.audio_path">Giọng đã có của đoạn này sẽ cần cập nhật theo bản dịch mới.</p></div>
-          <div v-if="selectedRow.warnings.length" class="review-warning-details"><h4>Lý do và hướng xử lý</h4><ul class="review-reasons" aria-label="Lý do cần kiểm tra">
-            <li v-for="warning in selectedRow.warnings" :key="warning.code" :class="warning.impact"><StudioIcon :name="warning.impact === 'required' ? 'alert' : 'lines'" :size="17" /><div><h4>{{ warning.title }}</h4><p>{{ warning.detail }}</p><p class="review-reason-impact">{{ warning.tts }}</p><p v-if="warning.action" class="review-reason-action">{{ warning.action }}</p></div></li>
+          <div v-if="selectedRow.warnings.length" class="review-warning-details"><h4>{{ selectedRow.changed || selectedOptionsDirty ? 'Lý do trên bản đã lưu' : 'Lý do và hướng xử lý' }}</h4><ul class="review-reasons" aria-label="Lý do cần kiểm tra">
+            <li v-for="warning in selectedRow.warnings" :key="warning.code + warning.impact + warning.detail" :class="warning.impact"><StudioIcon :name="warning.impact === 'required' ? 'alert' : 'lines'" :size="17" /><div><h4>{{ warning.title }}</h4><p>{{ warning.detail }}</p><p class="review-reason-impact">{{ warning.tts }}</p><p v-if="warning.action" class="review-reason-action">{{ warning.action }}</p></div></li>
           </ul></div>
           <p v-else-if="!selectedRow.changed" class="review-resolved"><StudioIcon name="check" :size="17" />Không còn cảnh báo cho đoạn này.</p>
         </section>
-        <section v-else class="review-detail review-empty"><StudioIcon name="check" :size="32" /><h3>{{ warningRows.length || dirtyRows.length ? 'Chọn một đoạn để rà soát' : 'Không còn cảnh báo bản dịch' }}</h3><p>{{ warningRows.length || dirtyRows.length ? 'Đổi bộ lọc hoặc tìm kiếm để xem các đoạn khác.' : 'Bạn có thể đóng màn hình này để tiếp tục trên bàn làm việc.' }}</p><p>Cảnh báo nội dung, ngôn ngữ và thời gian không tự chặn tạo giọng. Các đoạn thiếu chữ hoặc số cần được sửa để tạo giọng mới.</p></section>
+        <section v-else class="review-detail review-empty"><StudioIcon name="check" :size="32" /><h3>{{ warningRows.length || dirtyRows.length ? 'Chọn một đoạn để rà soát' : 'Không còn cảnh báo bản dịch' }}</h3><p>{{ warningRows.length || dirtyRows.length ? 'Đổi bộ lọc hoặc tìm kiếm để xem các đoạn khác.' : 'Bạn có thể đóng màn hình này để tiếp tục trên bàn làm việc.' }}</p></section>
       </div>
       <footer class="review-footer">
         <div class="review-footer-copy">
           <p v-if="error" class="review-validation" role="alert">{{ error }}</p>
-          <p v-else-if="saving" class="review-feedback" role="status"><LoadingSpinner :size="14" />{{ operation?.label }}</p>
+          <p v-else-if="saving || repairing" class="review-feedback" role="status"><LoadingSpinner :size="14" />{{ operation?.label }}</p>
           <p v-else-if="notice" class="review-feedback" role="status"><StudioIcon name="check" :size="14" />{{ notice }}</p>
           <p v-else>Các bộ lọc dựa trên dữ liệu đã lưu.</p>
           <p v-if="invalidDirtyRow" class="review-validation">Đoạn {{ invalidDirtyRow.number }}: {{ invalidText(invalidDirtyRow.segment) }}</p>
           <p v-else-if="dirtyRows.length && !saving">Có {{ dirtyRows.length }} bản dịch đã sửa cần lưu.</p>
         </div>
-        <div class="review-footer-actions"><button class="btn" @click="$emit('close')">Đóng</button><button class="btn primary" :aria-busy="savingAll" :disabled="!canSaveAll" @click="saveAll"><LoadingSpinner v-if="savingAll" :size="17" /><StudioIcon v-else name="check" :size="17" />{{ savingAll ? operation?.label : `Lưu tất cả bản sửa (${dirtyRows.length})` }}</button></div>
+        <div class="review-footer-actions"><button class="btn" @click="$emit('close')">Đóng</button><button v-if="resumeRepairLabel || chosenRepairs.length || repairing" class="btn" type="button" :aria-busy="repairing" :title="repairBlock" :disabled="repairDisabled || (!resumeRepairLabel && !chosenRepairs.length)" @click="repairSelected"><LoadingSpinner v-if="repairing" :size="17" />{{ repairing ? operation?.label : resumeRepairLabel || `Sửa các đoạn đã chọn (${chosenRepairs.length})` }}</button><button class="btn primary" :aria-busy="savingAll" :disabled="!canSaveAll" @click="saveAll"><LoadingSpinner v-if="savingAll" :size="17" /><StudioIcon v-else name="check" :size="17" />{{ savingAll ? operation?.label : `Lưu tất cả bản sửa (${dirtyRows.length})` }}</button></div>
       </footer>
     </section>
   </div>

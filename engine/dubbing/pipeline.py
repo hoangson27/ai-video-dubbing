@@ -18,6 +18,10 @@ from .presentation import normalize_presentation
 from .presentation_jobs import prepare_presentation_preview
 from .consistency import normalize_consistency_options
 from .spoken import validate_pronunciations
+from .text_workflow import TextWorkflow
+from .speech_edits import SpeechEdits, refresh_speech_edits
+from .timing_workflow import TimingWorkflow
+from .warning_resolution import WarningWorkflow, repair_input_key
 
 
 class Cancelled(RuntimeError):
@@ -54,11 +58,20 @@ def job_options(options):
               "speed": validated_speed(options.get("speed", 1)), "style": str(options.get("style", "")).strip()[:500],
               "glossary": str(options.get("glossary", "")).strip()[:2500]}
     result.update(normalize_consistency_options(options))
+    from .text_profile import normalize_text_profile
+    text_profile = normalize_text_profile(options.get('text_profile'))
+    if text_profile:
+        result['text_profile'] = text_profile
     validate_pronunciations(result.get('pronunciations', ''))
-    fit_speech = options.get('fit_speech_to_cues', False)
+    fit_speech = options.get('fit_speech_to_cues', True)
     if not isinstance(fit_speech, bool):
         raise ValueError('Tùy chọn tự căn lời đọc không hợp lệ.')
-    if fit_speech:
+    result['fit_speech_to_cues'] = fit_speech
+    automatic = options.get('auto_resolve_warnings', fit_speech)
+    if not isinstance(automatic, bool):
+        raise ValueError('Tùy chọn xử lý tự động cảnh báo không hợp lệ.')
+    result['auto_resolve_warnings'] = automatic
+    if automatic:
         result['fit_speech_to_cues'] = True
     track = options.get("audio_track")
     if track is not None:
@@ -68,7 +81,7 @@ def job_options(options):
     return result
 
 
-class Engine(StageRunner, ProjectEdits):
+class Engine(WarningWorkflow, TimingWorkflow, SpeechEdits, TextWorkflow, StageRunner, ProjectEdits):
     def __init__(self, data_dir, settings, cancel_path, send, pause_path=None):
         self.data_dir = Path(data_dir)
         self.settings = sanitize_dev_settings(settings, self.data_dir)
@@ -93,6 +106,10 @@ class Engine(StageRunner, ProjectEdits):
             raise Paused("Đã tạm dừng sau khi lưu kết quả hiện tại.")
 
     def save_event(self, job):
+        refresh_speech_edits(job)
+        resolution = job.get('warning_resolution')
+        if resolution and resolution.get('state') in ('running', 'paused'):
+            resolution['input_key'] = repair_input_key(job)
         if self.processing_timer is not None and self.processing_timer.job is job:
             self.processing_timer.snapshot()
         self.jobs.save(job)
@@ -133,6 +150,7 @@ class Engine(StageRunner, ProjectEdits):
             elif save_started:
                 self.jobs.save(job)
             self.initialize_workflow(job, prepare_source=prepare_source)
+            refresh_speech_edits(job)
             self.checkpoint()
             yield
         except Paused:
@@ -175,7 +193,8 @@ class Engine(StageRunner, ProjectEdits):
         for folder in FOLDERS:
             safe_tree(directory / folder)
             (directory / folder).mkdir(exist_ok=True)
-        job["options"] = job_options(job.get("options", {}))
+        # Historical manifests omitted this flag when fitting was disabled.
+        job["options"] = job_options({'fit_speech_to_cues': False, **job.get("options", {})})
         job["presentation"] = normalize_presentation(job.get("presentation"))
         job.setdefault("mode", "auto")
         job.setdefault("revision", 0)
@@ -311,7 +330,7 @@ class Engine(StageRunner, ProjectEdits):
             self.save_event(job)
             if action == "create_project":
                 return self.jobs.view(job)
-        elif action in {"run", "run_stage", "get_job", "export", "edit_segment", "edit_segments", "retranslate_segment", "regenerate_segment", "update_project", "edit_source_segment", "import_artifact", "migrate_project", "relink_source", "preview_presentation"}:
+        elif action in {"run", "run_stage", "get_job", "export", "edit_segment", "edit_segments", "retranslate_segment", "regenerate_segment", "update_project", "edit_source_segment", "import_artifact", "migrate_project", "relink_source", "preview_presentation", "repair_translations", "propose_text_profile", "confirm_manual_take", "propose_spoken_text", "apply_spoken_text", "clear_spoken_text", "resolve_warnings", "restore_warning_resolution"}:
             job = self.jobs.load(request.get("job_id"))
         else:
             raise ValueError("Thao tác Python Engine không hợp lệ.")
@@ -321,7 +340,7 @@ class Engine(StageRunner, ProjectEdits):
             migrated = self.jobs.migrate(job)
             self.save_event(migrated)
             return self.jobs.view(migrated)
-        timed = action in ("run", "run_stage", "export")
+        timed = action in ("run", "run_stage", "export", "resolve_warnings")
         previous_status = job.get('status', 'ready')
         edits = self.validate_translation_edits(job, request.get('edits')) if action == 'edit_segments' else None
         with self.working(job, prepare_source=timed, timed=timed, save_started=action != 'edit_segments'):
@@ -332,6 +351,16 @@ class Engine(StageRunner, ProjectEdits):
                 self.export(job, bool(request.get("verify_packets")))
             elif action == "update_project":
                 self.update_project(job, request)
+            elif action == 'repair_translations':
+                self.repair_translations(job, request)
+            elif action == 'propose_text_profile':
+                self.propose_text_profile(job)
+            elif action == 'confirm_manual_take':
+                self.confirm_manual_take(job, request)
+            elif action in ('resolve_warnings', 'restore_warning_resolution'):
+                getattr(self, action)(job, request)
+            elif action in ('propose_spoken_text', 'apply_spoken_text', 'clear_spoken_text'):
+                getattr(self, action)(job, request)
             elif action == "preview_presentation":
                 prepare_presentation_preview(self, job, request)
                 job['status'] = previous_status if previous_status != 'running' else 'ready'

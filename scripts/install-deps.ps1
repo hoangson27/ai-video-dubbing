@@ -10,6 +10,9 @@ $script:PortablePythonSource = 'https://api.nuget.org/v3-flatcontainer/python/3.
 $script:PortablePythonHash = '9283876D58C017E0E846F95B490DA3BCA0FC0A6EE1134B2870677CFB7EEC3C67'
 $script:PortableOllamaSource = 'https://github.com/ollama/ollama/releases/download/v0.40.16/ollama-windows-amd64.zip'
 $script:PortableOllamaHash = '50fcf5ad54277f2fa5d173ebfc93bcb017adbc0c9ef2314daabc96ca9e6aa64e'
+$script:HyMtModelSource = 'https://huggingface.co/tencent/Hy-MT3-1.8B-GGUF/resolve/02969629feae5b30a9c084179517a5de188f8862/Hy-MT3-1.8B-Q8_0.gguf'
+$script:HyMtModelHash = '03e246991a57d31fe01ac203331e032eabd327ffd0098e570411b811f6119af8'
+$script:HyMtModelBytes = [long]1908528448
 
 function Write-InstallEvent {
     param([hashtable]$Event)
@@ -46,7 +49,7 @@ function Assert-LocalDirectory {
 function Assert-InstallSettings {
     param($Settings)
     $whisper = if ($Settings.whisper_model) { [string]$Settings.whisper_model } else { 'large-v3-turbo' }
-    $ollamaModel = Resolve-LocalOllamaModelName $(if ($Settings.ollama_model) { [string]$Settings.ollama_model } else { 'qwen2.5:3b' })
+    $ollamaModel = Resolve-LocalOllamaModelName $(if ($Settings.ollama_model) { [string]$Settings.ollama_model } else { 'hy-mt3:1.8b-q8_0' })
     $mode = if ($Settings.hardware_mode) { [string]$Settings.hardware_mode } else { 'auto' }
     if ($whisper -notmatch '^[a-z0-9][a-z0-9.-]{0,59}$') { throw 'Tên model Whisper không hợp lệ.' }
     if (-not $ollamaModel) { throw 'Chọn tên mô hình Ollama chạy trên máy hợp lệ.' }
@@ -363,25 +366,76 @@ function Assert-TrustedInstaller {
 }
 
 function Assert-ArchiveHash {
-    param([string]$Path, [string]$Expected)
+    param([string]$Path, [string]$Expected, [long]$Bytes = 0)
+    Test-InstallCancellation
+    Assert-NoReparsePath $Path
+    if ($Bytes -gt 0 -and (Get-Item -LiteralPath $Path).Length -ne $Bytes) {
+        throw "Dung lượng tệp không khớp: $Path. Không nhập model hoặc chạy tệp này."
+    }
     if ($Expected -notmatch '^[a-fA-F0-9]{64}$' -or
         (Get-FileHash -LiteralPath $Path -Algorithm SHA256).Hash -ne $Expected) {
         throw "SHA-256 không khớp: $Path. Không giải nén hoặc chạy tệp này."
     }
+    Test-InstallCancellation
 }
 
 function Get-VerifiedDownload {
-    param([string]$Url, [string]$Destination, [string]$Label, [double]$From, [double]$To, [string[]]$Publisher = @(), [string]$Hash = '')
+    param([string]$Url, [string]$Destination, [string]$Label, [double]$From, [double]$To, [string[]]$Publisher = @(), [string]$Hash = '', [long]$Bytes = 0)
+    Test-InstallCancellation
     $valid = $false
     if (Test-Path -LiteralPath $Destination -PathType Leaf) {
         try {
-            if ($Hash) { Assert-ArchiveHash $Destination $Hash } else { Assert-TrustedInstaller $Destination $Publisher }
+            if ($Hash) { Assert-ArchiveHash $Destination $Hash -Bytes $Bytes } else { Assert-TrustedInstaller $Destination $Publisher }
             $valid = $true
-        } catch { Write-InstallLog "Bản tải $Label trước đó chưa hợp lệ; đang tải lại." }
+        } catch [OperationCanceledException] { throw }
+        catch { Write-InstallLog "Bản tải $Label trước đó chưa hợp lệ; đang tải lại." }
     }
     if (-not $valid) {
         Get-Download $Url $Destination $Label $From $To
-        if ($Hash) { Assert-ArchiveHash $Destination $Hash } else { Assert-TrustedInstaller $Destination $Publisher }
+        if ($Hash) { Assert-ArchiveHash $Destination $Hash -Bytes $Bytes } else { Assert-TrustedInstaller $Destination $Publisher }
+    }
+}
+
+function Get-InstallHyMtModelFile {
+    param([string]$DataDir)
+    $DataDir = Assert-LocalDirectory $DataDir
+    $cached = Join-Path $DataDir 'downloads\Hy-MT3-1.8B-Q8_0.gguf'
+    foreach ($candidate in @(
+        (Join-Path $DataDir 'models\experimental\hy-mt3\Hy-MT3-1.8B-Q8_0.gguf'),
+        (Join-Path $DataDir ('models\ollama\blobs\sha256-' + $script:HyMtModelHash))
+    )) {
+        Test-InstallCancellation
+        if (-not (Test-Path -LiteralPath $candidate -PathType Leaf)) { continue }
+        try {
+            Assert-ArchiveHash $candidate $script:HyMtModelHash -Bytes $script:HyMtModelBytes
+            Write-InstallProgress 90 'Dùng lại trọng số Hy-MT3 Q8_0 đã xác minh trên máy.'
+            return $candidate
+        } catch [OperationCanceledException] { throw }
+        catch { Write-InstallLog 'Trọng số Hy-MT3 hiện có chưa khớp bản đã xác minh; đang kiểm tra bản khác.' }
+    }
+    Get-VerifiedDownload $script:HyMtModelSource $cached 'Hy-MT3 1.8B Q8_0' 88 94 -Hash $script:HyMtModelHash -Bytes $script:HyMtModelBytes
+    return $cached
+}
+
+function Install-SelectedOllamaModel {
+    param([string]$Ollama, [string]$Model, [string]$DataDir, $Inventory)
+    Test-InstallCancellation
+    if (@($Inventory.models | ForEach-Object { Get-LocalOllamaWeightName $_ }) -ccontains $Model) {
+        Write-InstallProgress 88 ("Đã có mô hình {0} trên máy." -f $Model)
+    } elseif ($Model -ceq 'hy-mt3:1.8b-q8_0') {
+        $weights = Get-InstallHyMtModelFile $DataDir
+        Test-InstallCancellation
+        $manifest = Join-Path $DataDir 'models\hy-mt3\Modelfile'
+        Assert-NoReparsePath $manifest
+        New-Item -ItemType Directory -Path (Split-Path -Parent $manifest) -Force | Out-Null
+        [IO.File]::WriteAllText($manifest, ('FROM "' + $weights.Replace('\', '/') + '"' + [Environment]::NewLine), [Text.UTF8Encoding]::new($false))
+        Write-InstallProgress 95 'Đang nhập Hy-MT3 Q8_0 vào Ollama local...'
+        Invoke-InstallCommand $Ollama @('create', $Model, '-f', $manifest)
+    } elseif ($Model -match '^qwen[a-zA-Z0-9._:-]{0,100}\z') {
+        Write-InstallProgress 88 ("Đang tải {0}..." -f $Model)
+        Invoke-InstallCommand $Ollama @('pull', $Model)
+    } else {
+        throw "Chưa có mô hình $Model trên máy. Hãy tải trong Ollama hoặc chọn một mô hình đã có."
     }
 }
 
@@ -618,15 +672,7 @@ try {
         }
         if (-not $connected) { throw "Could not start owned Ollama at $env:OLLAMA_HOST. Review the Ollama logs in $dataDir\logs." }
     }
-    if (@($ollamaInventory.models | ForEach-Object { Get-LocalOllamaWeightName $_ }) -ccontains $selection.ollama) {
-        Write-InstallProgress 88 ("Đã có mô hình {0} trên máy." -f $selection.ollama)
-    } else {
-        if ($selection.ollama -notmatch '^qwen[a-zA-Z0-9._:-]{0,100}\z') {
-            throw "Chưa có mô hình $($selection.ollama) trên máy. Hãy tải trong Ollama hoặc chọn một mô hình đã có."
-        }
-        Write-InstallProgress 88 ("Đang tải {0}..." -f $selection.ollama)
-        Invoke-InstallCommand $ollama @('pull', $selection.ollama)
-    }
+    Install-SelectedOllamaModel $ollama $selection.ollama $dataDir $ollamaInventory
     Write-InstallProgress 98 'Đã chuẩn bị xong các thành phần; đang kiểm tra lại...'
     if ($ownedServer -and -not $ownedServer.HasExited) { Stop-Process -Id $ownedServer.Id -ErrorAction SilentlyContinue; $ownedServer.WaitForExit(3000) | Out-Null }
     $ownedServer = $null

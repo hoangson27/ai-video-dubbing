@@ -19,7 +19,7 @@ class ManualSaveTests(unittest.TestCase):
         project = self.engine.dispatch({'action': 'create_project', 'source': str(source), 'options': {}})
         self.job = self.engine.jobs.load(project['id'])
         self.identity = {'provider': 'ollama', 'model': providers.OLLAMA_DEFAULT_MODEL, 'digest': 'old-weights',
-                         'prompt_version': providers.TRANSLATION_PROMPT_VERSION, 'details': {}}
+                         'prompt_version': providers.translation_prompt_version(self.engine.settings), 'details': {}}
         self.job.update(metadata={'duration': 2}, translation_identity=self.identity,
                         segments=[{'id': str(i), 'start': i, 'end': i + .5, 'text': 'Source',
                                    'translation': 'Xin chào.'} for i in range(2)])

@@ -103,6 +103,10 @@ h1 { font-size: 23px; line-height: 1.3; font-weight: 660; letter-spacing: -.5px;
 .video-workspace > *, .result-workspace > * { min-width: 0; }
 .video-options h3 { margin-bottom: 12px; font-size: 14px; }
 .result-notes { display: grid; align-content: start; justify-items: start; gap: 12px; }
+.timing-result-summary { display: grid; gap: 8px; width: 100%; padding: 13px 15px; border: 1px solid var(--line); border-radius: 6px; background: var(--field); }
+.timing-result-summary h3 { font-size: 14px; font-weight: 650; }
+.timing-result-summary > p { font-size: 12px; line-height: 1.7; color: var(--muted); }
+.timing-result-summary > div { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; }
 .result-notes > .column-details { width: 100%; margin-top: 0; }
 @media (min-width: 850px) {
   .video-workspace.with-options { grid-template-columns: minmax(0, 3fr) minmax(290px, 2fr); }

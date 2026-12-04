@@ -5,8 +5,10 @@ from pathlib import Path
 from unittest.mock import patch
 
 from dubbing.jobs import read_json, write_json
+from dubbing.manual_audio import select_manual_take
 from dubbing.pipeline import Engine
 from dubbing.pipeline import Cancelled
+from test_workflow import tone
 
 
 class PresentationIntegrationTests(unittest.TestCase):
@@ -17,7 +19,7 @@ class PresentationIntegrationTests(unittest.TestCase):
         source = self.root / 'source.mp4'
         source.write_bytes(b'unchanged source fixture')
         self.engine = Engine(self.root / 'data', {}, None, lambda _: None)
-        self.project = self.engine.dispatch({'action': 'create_project', 'source': str(source), 'options': {}})
+        self.project = self.engine.dispatch({'action': 'create_project', 'source': str(source), 'options': {'fit_speech_to_cues': False}})
 
     def job(self):
         job = self.engine.jobs.load(self.project['id'])
@@ -26,6 +28,19 @@ class PresentationIntegrationTests(unittest.TestCase):
                            'codec': 'h264', 'video_frames': 200}
         for stage, record in job['stages'].items():
             record.update(status='ready', key='old-' + stage)
+        # Presentation tests reuse a real human recording and the production
+        # alignment receipt, so publishing exercises the actual timing gate.
+        job['options']['source_language'] = 'vi'
+        voice = Path(self.project['directory']) / '05-voice' / 'manual.wav'
+        tone(voice, .3)
+        row = {'id': 'cue', 'start': 0., 'end': 1., 'text': 'Xin chào.',
+               'translation': 'Xin chào.', 'translation_manual': True}
+        select_manual_take(row, job['options'], voice, 'Xin chào.')
+        job['segments'] = [row]
+        self.engine.align_speech(job)
+        job['stages']['probe']['key'] = self.engine.stage_key(job, 'probe')
+        job['stages']['synthesize']['manual'] = True
+        job['stages']['align']['key'] = self.engine.stage_key(job, 'align')
         job['output'] = str(Path(self.project['directory']) / '07-output' / 'old.mp4')
         return job
 
@@ -96,16 +111,13 @@ class PresentationIntegrationTests(unittest.TestCase):
 
     def test_preview_uses_unsaved_levels_without_changing_saved_settings(self):
         job = self.job()
-        dubbed = Path(self.project['directory']) / '06-aligned' / 'dubbed.wav'
-        dubbed.write_bytes(b'audio fixture')
-        job['artifacts']['dubbed'] = str(dubbed)
-        job['stages']['align']['key'] = self.engine.stage_key(job, 'align')
         self.engine.jobs.save(job)
         calls = []
         def compose(source, metadata, audio, destination, **kwargs):
             calls.append(kwargs)
             Path(destination).write_bytes(b'preview fixture')
-        with patch.object(self.engine.media, 'mux', side_effect=compose):
+        with patch.object(self.engine.media, 'mux', side_effect=compose), \
+                patch.object(self.engine, 'voices_valid', return_value=True):
             result = self.engine.dispatch({'action': 'preview_presentation', 'job_id': job['id'], 'start': 5,
                                            'presentation': {'audio': {'original_volume': 80, 'dubbed_volume': 90}}})
         self.assertEqual(calls[0]['start'], 5)
@@ -119,13 +131,17 @@ class PresentationIntegrationTests(unittest.TestCase):
         job = self.job()
         aligned = Path(self.project['directory']) / '06-aligned'
         previous = aligned / 'previous.wav'
-        previous.write_bytes(b'before fixture')
+        tone(previous, job['metadata']['duration'])
         job['artifacts']['dubbed'] = str(previous)
+        # A legacy complete PCM mix remains available as historical audio;
+        # only a newly aligned current mix needs the new timing receipt.
+        job.pop('alignment_receipt')
         job['stages']['probe']['key'] = self.engine.stage_key(job, 'probe')
         job['stages']['synthesize']['manual'] = True
         job['stages']['align']['key'] = self.engine.stage_key(job, 'align')
         self.engine.jobs.save(job)
-        self.engine.dispatch({'action': 'update_project', 'job_id': job['id'], 'options': {'fit_speech_to_cues': True}})
+        with patch.object(self.engine, 'voices_valid', return_value=True):
+            self.engine.dispatch({'action': 'update_project', 'job_id': job['id'], 'options': {'fit_speech_to_cues': True}})
 
         calls = []
         def compose(source, metadata, audio, destination, **kwargs):
@@ -154,23 +170,22 @@ class PresentationIntegrationTests(unittest.TestCase):
             marker.touch()
             raise Cancelled('cancel fixture')
         with patch.object(self.engine.media, 'mux', side_effect=cancel), self.assertRaises(Cancelled):
-            self.engine.publish(job, Path(job['source']), job['metadata'], self.root / 'dubbed.wav', False)
+            self.engine.publish(job, Path(job['source']), job['metadata'], Path(job['artifacts']['dubbed']), False)
 
     def test_export_of_valid_aligned_audio_does_not_revisit_ai_stages(self):
         job = self.job()
-        dubbed = Path(self.project['directory']) / '06-aligned' / 'dubbed.wav'
-        dubbed.write_bytes(b'aligned fixture')
-        job['artifacts']['dubbed'] = str(dubbed)
+        dubbed = Path(job['artifacts']['dubbed'])
         job['stages']['translate'].update(manual=True)
         translation = Path(self.project['directory']) / '04-translation' / 'translation.json'
-        write_json(translation, {'segments': []})
+        write_json(translation, {'segments': job['segments']})
         job['artifacts']['translation'] = str(translation)
         job['stages']['probe']['key'] = self.engine.stage_key(job, 'probe')
         job['stages']['align']['key'] = self.engine.stage_key(job, 'align')
         self.engine.job = job
         def compose(source, metadata, audio, destination, **kwargs):
             Path(destination).write_bytes(Path(audio).read_bytes())
-        with patch.object(self.engine, 'tts_key', side_effect=AssertionError('Export must reuse aligned audio')), \
+        with patch.object(self.engine, 'voices_valid', return_value=True), \
+             patch.object(self.engine, 'tts_key', side_effect=AssertionError('Export must reuse aligned audio')), \
              patch.object(self.engine.media, 'mux', side_effect=compose):
             self.engine.export(job)
         self.assertEqual(Path(job['output']).read_bytes(), dubbed.read_bytes())

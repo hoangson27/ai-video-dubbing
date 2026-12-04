@@ -85,20 +85,20 @@ class VietnameseOutputTests(unittest.TestCase):
         with patch.dict(sys.modules, {'lingua': None}), patch.object(providers, 'ollama_request', side_effect=request):
             with self.assertRaisesRegex(RuntimeError, 'Thiết lập tự động'):
                 providers.translation_issue('source', 'Đây là nội dung kiểm tra thiết lập.')
-            result = providers.OllamaTranslator({}).translate(SEGMENTS[:1], {}, lambda *_: None)
+            result = providers.OllamaTranslator({'ollama_model': 'qwen2.5:3b'}).translate(SEGMENTS[:1], {}, lambda *_: None)
         self.assertEqual(result, {'2269': '穿著一件'})
         self.assertEqual(len(requests), 1)
 
     def test_target_language_defaults_to_vietnamese_and_rejects_unsupported_targets(self):
-        payload = providers.OllamaTranslator({})._payload('qwen2.5:3b', 'cpu', SEGMENTS, [], {}, {})
+        payload = providers.OllamaTranslator({'ollama_model': 'qwen2.5:3b'})._payload('qwen2.5:3b', 'cpu', SEGMENTS, [], {})
         self.assertEqual(json.loads(payload['messages'][1]['content'])['target_language'], 'vi')
         for target in ('en', 'zh', '', None):
             with self.subTest(target=target), patch.object(providers, 'ollama_request', side_effect=AssertionError('no provider access')):
                 with self.assertRaisesRegex(ValueError, 'vi|tiếng Việt'):
-                    providers.OllamaTranslator({}).translate([], {'target_language': target}, lambda *_: None)
+                    providers.OllamaTranslator({'ollama_model': 'qwen2.5:3b'}).translate([], {'target_language': target}, lambda *_: None)
 
     def test_schema_uses_unrestricted_json_strings(self):
-        payload = providers.OllamaTranslator({})._payload('qwen2.5:3b', 'cpu', SEGMENTS, [], {}, {})
+        payload = providers.OllamaTranslator({'ollama_model': 'qwen2.5:3b'})._payload('qwen2.5:3b', 'cpu', SEGMENTS, [], {})
         for specification in payload['format']['properties'].values():
             self.assertEqual(specification, {'type': 'string'})
 
@@ -119,7 +119,7 @@ class VietnameseOutputTests(unittest.TestCase):
 
         with patch.object(providers, 'ollama_request', side_effect=request), \
              patch.object(providers, 'translation_issue', side_effect=AssertionError('advice must not gate model output')):
-            result = providers.OllamaTranslator({}).translate(segments, {}, lambda *_: None, on_batch=saved.append)
+            result = providers.OllamaTranslator({'ollama_model': 'qwen2.5:3b'}).translate(segments, {}, lambda *_: None, on_batch=saved.append)
         self.assertEqual(requests, [[str(index) for index in range(8)], ['8']])
         self.assertEqual(result, {str(index): value for index, value in enumerate(outputs)})
         self.assertEqual(len(saved), 2)
@@ -129,7 +129,7 @@ class VietnameseOutputTests(unittest.TestCase):
         segments = [dict(item, translation_error='QA: cần xem lại') for item in SEGMENTS]
         existing = {'2269': "vêtú d'une simple", '2270': '  藍色的  ', '2271': ''}
         with patch.object(providers, 'ollama_request', side_effect=AssertionError('existing strings must be reused')):
-            result = providers.OllamaTranslator({}).translate(segments, {}, lambda *_: None, existing=existing)
+            result = providers.OllamaTranslator({'ollama_model': 'qwen2.5:3b'}).translate(segments, {}, lambda *_: None, existing=existing)
         self.assertEqual(result, existing)
 
     def test_missing_and_nonstring_values_become_empty_while_good_values_are_kept(self):
@@ -144,7 +144,7 @@ class VietnameseOutputTests(unittest.TestCase):
             return {}
 
         with patch.object(providers, 'ollama_request', side_effect=request):
-            result = providers.OllamaTranslator({}).translate(
+            result = providers.OllamaTranslator({'ollama_model': 'qwen2.5:3b'}).translate(
                 SEGMENTS, {}, lambda level, message: warnings.append(message) if level == 'warning' else None, on_batch=saved.append,
             )
         self.assertEqual(requests, [['2269', '2270', '2271']])
@@ -166,7 +166,7 @@ class VietnameseOutputTests(unittest.TestCase):
             return {}
 
         with patch.object(providers, 'ollama_request', side_effect=request):
-            result = providers.OllamaTranslator({}).translate(SEGMENTS[:1], {}, lambda *_: None)
+            result = providers.OllamaTranslator({'ollama_model': 'qwen2.5:3b'}).translate(SEGMENTS[:1], {}, lambda *_: None)
         self.assertEqual(requests, [['2269']])
         self.assertEqual(result, {'2269': ''})
         self.assertIn('2269', result.issues)
@@ -174,27 +174,28 @@ class VietnameseOutputTests(unittest.TestCase):
 
 
 class VietnameseSpeechGuardTests(unittest.TestCase):
-    def test_foreign_text_reaches_sdk_and_inference_without_a_language_gate(self):
+    def test_supported_latin_text_reaches_inference_without_adapter_language_gate(self):
+        from vieneu_utils.phonemize_text import normalize_to_chunks_v3_with_gaps
+        text = 'robe bleue'
         samples = np.array([0.0, 0.25, -0.25, 0.0], dtype=np.float32)
-        for text in ('robe bleue', '穿著一件', 'Áo màu 藍色'):
-            with self.subTest(text=text), tempfile.TemporaryDirectory() as temp, patch.dict(providers.os.environ):
-                inputs = []
+        with tempfile.TemporaryDirectory() as temp, patch.dict(providers.os.environ):
+            inputs = []
 
-                def infer(value, **_):
-                    inputs.append(value)
-                    return samples
+            def infer(value, **_):
+                inputs.append(value)
+                return samples
 
-                speech = providers.VieNeuSpeech({}, Path(temp), lambda *_: None)
-                speech.tts = SimpleNamespace(infer=infer, sample_rate=48000)
-                destination = Path(temp) / 'audio.wav'
-                with patch('vieneu_utils.phonemize_text.normalize_to_chunks_v3_with_gaps', return_value=(['nội dung'], [])) as normalize, \
-                     patch.object(providers, 'translation_issue', side_effect=AssertionError('language advice cannot gate TTS')):
-                    speech.synthesize(text, '', destination)
-                normalize.assert_called_once_with(text)
-                self.assertEqual(inputs, [text])
-                actual, rate = sf.read(destination, dtype='float32')
-                self.assertEqual(rate, 48000)
-                np.testing.assert_array_equal(actual, samples)
+            speech = providers.VieNeuSpeech({}, Path(temp), lambda *_: None)
+            speech.tts = SimpleNamespace(infer=infer, sample_rate=48000)
+            destination = Path(temp) / 'audio.wav'
+            with patch('vieneu_utils.phonemize_text.normalize_to_chunks_v3_with_gaps', wraps=normalize_to_chunks_v3_with_gaps) as normalize, \
+                 patch.object(providers, 'translation_issue', side_effect=AssertionError('language advice cannot gate TTS')):
+                speech.synthesize(text, '', destination)
+            normalize.assert_called_once_with(text)
+            self.assertEqual(inputs, [text])
+            actual, rate = sf.read(destination, dtype='float32')
+            self.assertEqual(rate, 48000)
+            np.testing.assert_array_equal(actual, samples)
 
     def test_real_cjk_normalization_empty_is_a_technical_error_without_loading_a_model(self):
         from vieneu_utils.phonemize_text import normalize_to_chunks_v3_with_gaps

@@ -26,7 +26,7 @@ class TranslationTests(unittest.TestCase):
     def test_translation_sampling_prevents_unpenalized_repetition_and_allows_override(self):
         for settings, expected in (({}, 1.05), ({'translation_repeat_penalty': 1.1}, 1.1)):
             with self.subTest(settings=settings):
-                payload = providers.OllamaTranslator(settings)._payload(MODEL['name'], 'auto', SEGMENTS, [], {}, {})
+                payload = providers.OllamaTranslator({'ollama_model': MODEL['name'], **settings})._payload(MODEL['name'], 'auto', SEGMENTS, [], {})
                 self.assertEqual(payload['options']['repeat_penalty'], expected)
                 self.assertEqual(payload['options']['temperature'], 0)
                 self.assertEqual(payload['format']['required'], ['1', '2'])
@@ -54,10 +54,12 @@ class TranslationTests(unittest.TestCase):
                 raise providers.OllamaHTTPError(500, b'{"error":"prediction aborted, token repeat limit reached; private content"}')
             return {}
         with patch.object(providers, 'ollama_request', side_effect=request):
-            result = providers.OllamaTranslator({}).translate(SEGMENTS, {}, lambda _, message: logs.append(message))
+            result = providers.OllamaTranslator({'ollama_model': 'qwen2.5:3b'}).translate(SEGMENTS, {}, lambda _, message: logs.append(message))
         self.assertEqual(len(requests), 1)
         self.assertEqual(result, {'1': '', '2': ''})
         self.assertTrue(all('lặp token' in issue for issue in result.issues.values()))
+        self.assertEqual(result.receipts[0]['response']['status'], 500)
+        self.assertIn('private content', result.receipts[0]['response']['detail'])
         self.assertFalse(any('private content' in message for message in logs))
 
     def test_resume_reuses_existing_strings_and_requests_only_missing_values(self):
@@ -70,14 +72,14 @@ class TranslationTests(unittest.TestCase):
             if endpoint == "/api/chat":
                 requested.append(payload["format"]["required"])
                 prompt = json.loads(payload["messages"][1]["content"])
-                self.assertEqual(prompt["previous_translations"], {"1": "Bản sửa tay"})
+                self.assertEqual(prompt['context'], [{"id": "1", "text": SEGMENTS[0]['text'], "translation": "Bản sửa tay"}])
                 self.assertEqual(payload["options"]["temperature"], 0)
                 self.assertEqual(payload["format"]["properties"]["2"], {"type": "string"})
                 return chat({"2": "Bạn đi đâu?"})
             return {}
 
         with patch.object(providers, "ollama_request", side_effect=request):
-            result = providers.OllamaTranslator({}).translate(
+            result = providers.OllamaTranslator({'ollama_model': 'qwen2.5:3b'}).translate(
                 SEGMENTS, {}, lambda *_: None,
                 existing={"1": "Bản sửa tay", "2": None, "unknown": "ignored"}, on_batch=saved.append,
             )
@@ -87,7 +89,7 @@ class TranslationTests(unittest.TestCase):
 
     def test_complete_resume_needs_no_ollama(self):
         with patch.object(providers, "ollama_request", side_effect=AssertionError("should use saved IDs")):
-            result = providers.OllamaTranslator({}).translate(
+            result = providers.OllamaTranslator({'ollama_model': 'qwen2.5:3b'}).translate(
                 SEGMENTS, {}, lambda *_: None, existing={"1": "Một", "2": "Hai"},
             )
         self.assertEqual(result, {"1": "Một", "2": "Hai"})
@@ -115,7 +117,7 @@ class TranslationTests(unittest.TestCase):
 
         with patch.object(providers, "ollama_request", side_effect=request), patch.object(providers.time, "sleep"):
             with self.assertRaisesRegex(RuntimeError, "8"):
-                providers.OllamaTranslator({}).translate(
+                providers.OllamaTranslator({'ollama_model': 'qwen2.5:3b'}).translate(
                     segments, {}, lambda level, message: logs.append(message), on_batch=saved.update,
                 )
         self.assertEqual(saved, first_batch)
@@ -145,7 +147,7 @@ class TranslationTests(unittest.TestCase):
 
         with patch.object(providers, "ollama_request", side_effect=request):
             with self.assertRaises(Paused):
-                providers.OllamaTranslator({}).translate(SEGMENTS, {}, lambda *_: None, on_batch=checkpoint)
+                providers.OllamaTranslator({'ollama_model': 'qwen2.5:3b'}).translate(SEGMENTS, {}, lambda *_: None, on_batch=checkpoint)
         self.assertEqual(saved, {"1": "Chào Lina.", "2": ""})
         self.assertEqual(len(chats), 1)
 
@@ -166,7 +168,7 @@ class TranslationTests(unittest.TestCase):
             return chat({key: f"Câu {key}" for key in reversed(ids)})
 
         with patch.object(providers, "ollama_request", side_effect=request), patch.object(providers.time, "sleep"):
-            result = providers.OllamaTranslator({}).translate(segments, {}, lambda *_: None, on_batch=saved.append)
+            result = providers.OllamaTranslator({'ollama_model': 'qwen2.5:3b'}).translate(segments, {}, lambda *_: None, on_batch=saved.append)
         self.assertEqual(requests, [["1", "2", "3", "4"]])
         self.assertEqual(result, {"1": "", "2": "", "3": "", "4": ""})
         self.assertEqual(saved, [{"1": "", "2": "", "3": "", "4": ""}])
@@ -188,7 +190,7 @@ class TranslationTests(unittest.TestCase):
                     return {}
 
                 with patch.object(providers, "ollama_request", side_effect=request), patch.object(providers.time, "sleep"):
-                    result = providers.OllamaTranslator({}).translate(SEGMENTS, {}, lambda *_: None, on_batch=saved.append)
+                    result = providers.OllamaTranslator({'ollama_model': 'qwen2.5:3b'}).translate(SEGMENTS, {}, lambda *_: None, on_batch=saved.append)
                 self.assertEqual(result, {'1': '', '2': 'Good'} if content.startswith('{') else {'1': '', '2': ''})
                 self.assertEqual(len(saved), 1)
                 self.assertEqual(set(result.issues), {'1', '2'})
@@ -207,7 +209,7 @@ class TranslationTests(unittest.TestCase):
             return {}
 
         with patch.object(providers, 'ollama_request', side_effect=request):
-            result = providers.OllamaTranslator({}).translate(SEGMENTS, {}, lambda *_: None, on_batch=saved.append)
+            result = providers.OllamaTranslator({'ollama_model': 'qwen2.5:3b'}).translate(SEGMENTS, {}, lambda *_: None, on_batch=saved.append)
         self.assertEqual(result, {'1': '你好', '2': ' robe bleue '})
         self.assertEqual(saved, [result])
         self.assertEqual(len(requests), 1)
@@ -222,7 +224,7 @@ class TranslationTests(unittest.TestCase):
             return {}
         with patch.object(providers, "ollama_request", side_effect=request), patch.object(providers.time, "sleep"):
             with self.assertRaises(RuntimeError) as failure:
-                providers.OllamaTranslator({}).translate(SEGMENTS, {}, lambda level, message: logs.append(message))
+                providers.OllamaTranslator({'ollama_model': 'qwen2.5:3b'}).translate(SEGMENTS, {}, lambda level, message: logs.append(message))
         self.assertNotIn(SEGMENTS[0]["text"], str(failure.exception))
         self.assertFalse(any(SEGMENTS[0]["text"] in message for message in logs))
 
@@ -244,7 +246,7 @@ class TranslationTests(unittest.TestCase):
             response.status = 500
             response.read.return_value = json.dumps({'error': 'private ' + SEGMENTS[0]['text']}).encode()
             with self.assertRaisesRegex(RuntimeError, 'HTTP 500') as failure:
-                providers.OllamaTranslator({}).translate(SEGMENTS, {}, lambda level, message: logs.append(message))
+                providers.OllamaTranslator({'ollama_model': 'qwen2.5:3b'}).translate(SEGMENTS, {}, lambda level, message: logs.append(message))
         self.assertEqual(len(requests), 1)
         self.assertIn('tiếp tục', str(failure.exception).lower())
         self.assertNotIn(SEGMENTS[0]['text'], str(failure.exception))
@@ -270,7 +272,7 @@ class TranslationTests(unittest.TestCase):
             return {}
         with patch.object(providers, 'ollama_request', side_effect=request):
             with self.assertRaisesRegex(RuntimeError, 'không đủ bộ nhớ.*HTTP 500') as failure:
-                providers.OllamaTranslator({}).translate(SEGMENTS, {}, lambda *_: None)
+                providers.OllamaTranslator({'ollama_model': 'qwen2.5:3b'}).translate(SEGMENTS, {}, lambda *_: None)
         self.assertNotIn('private content', str(failure.exception))
 
     def test_identity_includes_local_digest_and_prompt_and_retains_explicit_7b(self):
@@ -280,12 +282,12 @@ class TranslationTests(unittest.TestCase):
         self.assertEqual(identity["provider"], "ollama")
         self.assertEqual(identity["model"], "qwen2.5:7b")
         self.assertEqual(identity["digest"], "sha256:seven")
-        self.assertTrue(identity["prompt_version"])
+        self.assertEqual(identity['prompt_version'], 'vi-dubbing-3')
 
     def test_identity_is_stable_without_installed_ollama(self):
         with patch.object(providers, "ollama_models", side_effect=providers.OllamaUnavailable("missing")):
             identity = providers.translation_identity({})
-        self.assertEqual(identity["model"], "qwen2.5:3b")
+        self.assertEqual(identity["model"], providers.OLLAMA_DEFAULT_MODEL)
         self.assertIsNone(identity["digest"])
 
     def test_identity_resolves_an_untagged_listing_as_latest(self):
@@ -304,7 +306,7 @@ class TranslationTests(unittest.TestCase):
                 return chat({"1": "Một", "2": "Hai"})
             return {}
         with patch.object(providers, "ollama_request", side_effect=request):
-            providers.OllamaTranslator({"hardware_mode": "gpu", "translation_device": "cpu"}).translate(
+            providers.OllamaTranslator({"ollama_model": MODEL['name'], "hardware_mode": "gpu", "translation_device": "cpu"}).translate(
                 SEGMENTS, {}, lambda *_: None,
             )
         self.assertEqual(options[0]["num_gpu"], 0)
@@ -313,7 +315,7 @@ class TranslationTests(unittest.TestCase):
         translations = {"2": "Bạn đi đâu?", "1": "Chào Lina."}
         responses = [{"models": [MODEL]}, chat(translations), {}]
         with patch.object(providers, "ollama_request", side_effect=responses) as request:
-            result = providers.OllamaTranslator({}).translate(SEGMENTS, {}, lambda *_: None)
+            result = providers.OllamaTranslator({'ollama_model': 'qwen2.5:3b'}).translate(SEGMENTS, {}, lambda *_: None)
         self.assertEqual(result, translations)
         self.assertEqual(len([call for call in request.call_args_list if call.args[0] == '/api/chat']), 1)
 
@@ -328,14 +330,14 @@ class TranslationTests(unittest.TestCase):
             return {}
 
         with patch.object(providers, "ollama_request", side_effect=request):
-            result = providers.OllamaTranslator({}).translate(SEGMENTS, {}, lambda *_: None, target_id="2")
+            result = providers.OllamaTranslator({'ollama_model': 'qwen2.5:3b'}).translate(SEGMENTS, {}, lambda *_: None, target_id="2")
         self.assertEqual(result, {"2": "Cậu định đi đâu?"})
 
     def test_rejects_cloud_model_before_submitting_transcript(self):
         remote = dict(MODEL, remote_model="remote-qwen", remote_host="https://ollama.com")
         with patch.object(providers, "ollama_request", return_value={"models": [remote]}) as request:
             with self.assertRaisesRegex(RuntimeError, "local"):
-                providers.OllamaTranslator({}).translate(SEGMENTS, {}, lambda *_: None)
+                providers.OllamaTranslator({'ollama_model': 'qwen2.5:3b'}).translate(SEGMENTS, {}, lambda *_: None)
         request.assert_called_once()
 
 

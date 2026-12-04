@@ -10,7 +10,7 @@ from .alignment import RATE, align, frame_count, write_silence
 from .jobs import STAGES, digest, fingerprint, read_json, safe_tree, write_json
 from .voice_options import selected_voice, validate_voice_metadata
 from .presentation import normalize_presentation, presentation_key, write_subtitles
-from .spoken import SPOKEN_TEXT_VERSION, prepare_spoken_text
+from .spoken import SPOKEN_TEXT_VERSION, prepare_spoken_text, spoken_input
 
 
 def model_signature(directory, paths):
@@ -23,11 +23,14 @@ def invalidate(job, stage, *, translations=False, keep_alignment_before=False):
         record = job["stages"][name]
         record["status"] = "stale" if record.get("key") or record["status"] != "pending" else "pending"
         record.pop("error", None)
+        record.pop('reason', None)
     if translations:
         for item in job["segments"]:
             if not item.get("translation_manual"):
                 item["translation_stale"] = True
     job["output"] = None
+    if 'align' in affected:
+        job.pop('pause_reason', None)
     artifacts = job.get("artifacts", {})
     artifacts.pop("presentation_preview", None)
     if "align" in affected and not keep_alignment_before and "alignment_before" in artifacts:
@@ -39,7 +42,7 @@ def invalidate(job, stage, *, translations=False, keep_alignment_before=False):
 def write_segments(path, segments, key):
     fields = ("id", "start", "end", "text", "translation", "source_manual", "translation_manual", "translation_stale",
               "translation_error", "translation_needs_review", "translation_generation_issue", "duration_warning", "asr_warning", "asr_metadata",
-              "spoken_text", "spoken_text_version",
+              "spoken_text", "spoken_text_version", "speech_quality", "translation_prompt_version",
               "voice_gender", "voice_gender_confidence", "voice_gender_key", "voice_gender_override", "voice_used")
     write_json(path, {"key": key, "segments": [{key: item[key] for key in fields if key in item} for item in segments]})
     def stamp(value):
@@ -59,6 +62,17 @@ class StageRunner:
     def effective_translation_identity(self, job, *, resolve_model=True):
         current = providers.translation_identity(self.settings) if resolve_model else providers.translation_identity(self.settings, resolve_model=False)
         saved = job.get("translation_identity")
+        # Completed text remains a usable receipt after a prompt-only upgrade.
+        # New/forced translation uses the current policy; opening/resuming old
+        # projects must not silently translate every otherwise unchanged cue.
+        if (isinstance(saved, dict) and saved.get('prompt_version') == 'vi-dubbing-2'
+                and current.get('prompt_version') == 'vi-dubbing-3'):
+            fields = ('provider', 'model', 'repeat_penalty')
+            same_model = all(current.get(field) == saved.get(field) for field in fields)
+            same_weights = current.get('digest') is None or current.get('digest') == saved.get('digest')
+            if (same_model and same_weights and job.get('translation_key')
+                    and job.get('translation_key') == self.translation_signature(job, saved)):
+                return dict(saved)
         # Missing weights/service cannot disprove the receipt for completed work.
         # A changed known digest, configured model, provider or prompt always wins.
         if current.get("digest") is None and isinstance(saved, dict) and saved.get("digest"):
@@ -103,8 +117,8 @@ class StageRunner:
             rules = options.get('pronunciations', '').strip()
             return digest('speech-pronunciation-v1', base, rules, SPOKEN_TEXT_VERSION) if rules else base
         if stage == "align":
-            version = 'align-fit-speech-v1' if options.get('fit_speech_to_cues') else 'align-v3'
-            return digest(version, [(item["id"], item["start"], item["end"], item.get("audio_key"), item.get("audio_path")) for item in job["segments"]], job["metadata"]["duration"], self.settings.get("alignment"))
+            version = 'align-complete-speech-v1'
+            return digest(version, [(item["id"], item["start"], item["end"], item.get("audio_key"), item.get("audio_path")) for item in job["segments"]], job["metadata"]["duration"], self.settings.get("alignment"), bool(options.get('fit_speech_to_cues')))
         return digest("mux-v3", records["align"].get("key"), self.settings.get("output_format", "auto"),
                       job.get("source_sha256", job["fingerprint"]), presentation_key(job.get("presentation")),
                       options.get("audio_track"))
@@ -119,17 +133,25 @@ class StageRunner:
         if stage == 'translate' and any(not isinstance(item.get('translation'), str) or item.get('translation_stale')
                                         for item in job['segments']):
             return False
-        if stage == "synthesize" and not self.voices_valid(job):
+        if stage in ('synthesize', 'align', 'mux') and not self.voices_valid(job):
+            return False
+        if stage in ('align', 'mux') and not self.alignment_current(job, verify_files=True):
             return False
         if stage == "mux" and (not job.get("output") or not Path(job["output"]).is_file()):
             return False
         return record.get("manual") or record.get("key") == self.stage_key(job, stage)
 
     def voices_valid(self, job):
+        from .manual_audio import manual_take_status
         if not self.voice_assignments_valid(job):
             return False
         signature = self.tts_key()
         for item in job["segments"]:
+            manual = manual_take_status(item, job['options'])
+            if manual:
+                if manual != 'confirmed':
+                    return False
+                continue
             expected = self.segment_audio_key(item, job["options"], signature)
             if not item.get("audio_path") or (not item.get("audio_manual") and item.get("audio_key") != expected):
                 return False
@@ -143,7 +165,7 @@ class StageRunner:
     @staticmethod
     def segment_audio_key(item, options, signature):
         text = item.get('translation')
-        spoken = prepare_spoken_text(text, options)
+        spoken = spoken_input(item, options)
         key = digest(signature, spoken, selected_voice(item, options), options["speed"])
         if spoken != text:
             key = digest(key, SPOKEN_TEXT_VERSION)
@@ -228,6 +250,16 @@ class StageRunner:
         if stage not in STAGES:
             raise ValueError("Bước xử lý không hợp lệ.")
         self.boundary()
+        if stage in ('synthesize', 'align'):
+            self.prepare_warning_inputs(job)
+        if stage in ('synthesize', 'align', 'mux'):
+            try:
+                self.preflight_speech(job)
+            except ValueError as error:
+                job['stage'] = stage
+                job['stages'][stage].update(status='failed', error=str(error))
+                self.save_event(job)
+                raise
         if not force and self.valid_stage(job, stage):
             return
         prerequisites = {"probe": (), "extract": ("probe",), "transcribe": ("extract",),
@@ -338,12 +370,40 @@ class StageRunner:
                                             checkpoint_path=checkpoint_path, checkpoint=self.checkpoint, on_partial=partial)
         self.checkpoint()
         segments = self.validate_segments(segments, job["metadata"]["duration"])
-        write_json(cached, {"key": key, "segments": segments})
+        def content(row):
+            return row['text'], row['start'], row['end']
+        previous = {}
+        current = {}
+        for row in job['segments']:
+            previous.setdefault(content(row), []).append(row)
+        for row in segments:
+            current.setdefault(content(row), []).append(row)
+        protected = [row for row in job['segments'] if row.get('translation_manual') or row.get('audio_manual')
+                     or row.get('manual_takes') or row.get('source_manual')]
+        unmapped = [row['id'] for row in protected if len(previous.get(content(row), [])) != 1
+                    or len(current.get(content(row), [])) != 1]
+        if unmapped:
+            raise ValueError('Cần đối chiếu lời nguồn để giữ bản sửa tay/bản thu của đoạn ' + ', '.join(unmapped) + '.')
+        changed = [(row['id'], content(row)) for row in job['segments']] != [(row['id'], content(row)) for row in segments]
+        for row in segments:
+            candidates = previous.get(content(row), [])
+            old = candidates[0] if len(candidates) == 1 and len(current[content(row)]) == 1 else None
+            if old:
+                # Identical recognized cues retain intentional edits and takes.
+                retained = {field: value for field, value in old.items()
+                            if field not in ('text', 'start', 'end', 'id', 'asr_metadata', 'asr_warning')}
+                row.update(retained)
+        write_json(cached, {"key": key, "segments": [
+            {field: row[field] for field in ('id', 'text', 'start', 'end', 'asr_metadata', 'asr_warning') if field in row}
+            for row in segments]})
         output = self.jobs.directory(job["id"]) / "03-transcript" / f"transcript-{uuid.uuid4().hex[:12]}.json"
         write_segments(output, segments, key)
         job["segments"] = segments
         job["artifacts"]["transcript"] = str(output)
         job['stages']['transcribe'].update(completed=len(segments), total=len(segments), progress_unit='segments')
+        if changed:
+            job['text_profile_proposal'] = None
+            job['translation_repair'] = None
 
     def persist_translation(self, job, output=None):
         directory = self.jobs.directory(job["id"])
@@ -368,7 +428,7 @@ class StageRunner:
         # later than the first failing request. New pending rows are still pending.
         self.persist_translation(job, output)
         self.save_event(job)
-        identity = self.effective_translation_identity(job)
+        identity = providers.translation_identity(self.settings) if force else self.effective_translation_identity(job)
         key = self.translation_signature(job, identity)
         old_key = job.get("translation_key")
         if old_key != key:
@@ -387,11 +447,13 @@ class StageRunner:
         positions = {identity: index for index, identity in enumerate(ids)}
         # Final results repeat cached lines and earlier batch callbacks.
         progress_translations = dict(existing)
+        self.start_response_capture(job)
 
         def accepted(batch):
             if not isinstance(batch, dict) or any(identity not in ids or not isinstance(text, str)
                                                   for identity, text in batch.items()):
                 raise ValueError("Nhóm bản dịch không hợp lệ.")
+            self.persist_response_records(job, batch)
             progress_ids = []
             generation_issues = getattr(batch, 'issues', {})
             for identity, text in batch.items():
@@ -408,19 +470,20 @@ class StageRunner:
                 if same_text and not previous_generation_issue:
                     issue = issue or item.get('translation_error')
                 if not same_text:
-                    item.update(audio_path=None, audio_key=None, audio_manual=False, warning=None)
-                    item.pop('spoken_text', None)
-                    item.pop('spoken_text_version', None)
+                    from .manual_audio import clear_selected_audio
+                    clear_selected_audio(item)
                 needs_review = bool(issue) or (same_text and not previous_generation_issue and bool(item.get('translation_needs_review')))
                 item.update(translation=text, translation_stale=False, translation_error=issue, translation_needs_review=needs_review,
                             translation_generation_issue=generation_issue)
+                if identity not in cached_ids:
+                    item['translation_prompt_version'] = providers.translation_prompt_version(self.settings)
                 item['duration_warning'] = duration_warning(item)
                 existing[identity] = text
             record["completed"] = len(existing)
             self.persist_translation(job, output)
             self.save_event(job)
             segment_id = max(progress_ids, key=positions.get, default=None)
-            self.progress("translate", 38 + 12 * len(existing) / max(1, len(ids)), f"Đã dịch {len(existing)}/{len(ids)} đoạn.",
+            self.progress("translate", 38 + 12 * len(existing) / max(1, len(ids)), f"Đã nhận kết quả {len(existing)}/{len(ids)} đoạn.",
                           segment_id=segment_id)
             self.boundary()
 
@@ -462,7 +525,7 @@ class StageRunner:
             return f'Chưa kiểm tra được ngôn ngữ bản dịch: {error}'
 
     def speech_file(self, speech, text, options, signature, output=None, *, segment=None):
-        spoken = prepare_spoken_text(text, options)
+        spoken = spoken_input(dict(segment, translation=text), options) if segment is not None else prepare_spoken_text(text, options)
         if segment is not None:
             key = self.segment_audio_key(dict(segment, translation=text), options, signature)
         else:
@@ -475,7 +538,13 @@ class StageRunner:
         output = output or self.speech_cache / f"tts-{key}.wav"
         output.parent.mkdir(parents=True, exist_ok=True)
         try:
-            if frame_count(output) > 0:
+            selected = False
+            if (segment is not None and segment.get('audio_path')
+                    and Path(segment['audio_path']).resolve() == output.resolve()
+                    and segment.get('audio_key') == key and segment.get('audio_measurement')):
+                from .speech_timing import measure_audio
+                selected = measure_audio(output, key) == segment['audio_measurement']
+            if selected or self.audio_cache_valid(output, key):
                 if segment is not None and not segment.get('audio_manual'):
                     segment.update(spoken_text=spoken, spoken_text_version=SPOKEN_TEXT_VERSION)
                 return output
@@ -497,6 +566,7 @@ class StageRunner:
             if not frame_count(part):
                 raise RuntimeError("VieNeu-TTS tạo tệp âm thanh rỗng.")
             part.replace(output)
+            self.record_audio_cache(output, key)
             if segment is not None:
                 segment.update(spoken_text=spoken, spoken_text_version=SPOKEN_TEXT_VERSION)
         except (OSError, RuntimeError, ValueError, wave.Error, EOFError) as error:
@@ -515,6 +585,8 @@ class StageRunner:
         return output
 
     def stage_synthesize(self, job, force=False, **_):
+        self.prepare_warning_inputs(job)
+        self.preflight_speech(job, use_manual_take=not force)
         self.ensure_voice_assignments(job)
         signature = self.tts_key()
         speech = None
@@ -527,22 +599,34 @@ class StageRunner:
             key = self.segment_audio_key(item, job["options"], signature)
             current = Path(item["audio_path"]) if item.get("audio_path") else None
             valid = False
+            invalid_current = False
             if current and (item.get("audio_key") == key or item.get("audio_manual")) and not force:
                 try:
-                    valid = frame_count(current) > 0
+                    from .speech_timing import measure_audio
+                    actual = measure_audio(current, item.get('audio_key'))
+                    saved = item.get('audio_measurement')
+                    invalid_current = isinstance(saved, dict) and saved != actual
+                    valid = not invalid_current
+                    if invalid_current:
+                        item['audio_measurement_error'] = {'code': 'audio_stale', 'actual': actual}
+                        if item.get('audio_manual'):
+                            raise ValueError('Bản thu tay đã thay đổi so với bản đã xác nhận. Hãy nhập hoặc xác nhận lại bản thu.')
                 except (OSError, ValueError, wave.Error, EOFError):
-                    pass
+                    if item.get('audio_manual'):
+                        raise ValueError('Bản thu tay không còn khớp tệp đã xác nhận. Hãy nhập lại bản thu trước khi tiếp tục.')
             if not valid:
+                from .manual_audio import archive_manual_take
+                archive_manual_take(item)
                 cached = self.speech_cache / f"tts-{key}.wav"
                 cache_valid = False
                 try:
-                    cache_valid = not force and frame_count(cached) > 0
+                    cache_valid = not force and not invalid_current and self.audio_cache_valid(cached, key)
                 except (OSError, ValueError, wave.Error, EOFError):
                     pass
                 if not cache_valid:
                     if speech is None:
                         speech = providers.VieNeuSpeech(self.settings, self.data_dir, self.log)
-                    if force:
+                    if force or invalid_current:
                         cached = directory / f"take-{uuid.uuid4().hex}.wav"
                     cached = self.speech_file(speech, item["translation"], options, signature, cached, segment=item)
                 owned = cached
@@ -550,11 +634,13 @@ class StageRunner:
                     owned = directory / f"voice-{uuid.uuid4().hex}.wav"
                     shutil.copy2(cached, owned)
                 item.update(audio_path=str(owned), audio_key=key, audio_manual=False, warning=None, voice_used=voice)
+                item.pop('manual_take_pending', None)
             elif not item.get("audio_manual"):
                 item["voice_used"] = voice
             if not item.get('audio_manual'):
-                item.update(spoken_text=prepare_spoken_text(item['translation'], options),
+                item.update(spoken_text=spoken_input(item, options),
                             spoken_text_version=SPOKEN_TEXT_VERSION)
+            self.measure_segment_audio(item)
             job["stages"]["synthesize"].update(completed=index + 1, total=total)
             if self.jobs.is_project(job):
                 self.jobs.save_segment_progress(job, item)
@@ -568,17 +654,17 @@ class StageRunner:
             self.boundary()
 
     def stage_align(self, job, **_):
-        self.progress("align", 84, "Đồng bộ lời đọc với mốc thời gian nguồn.")
-        destination = self.jobs.directory(job["id"]) / "06-aligned" / f"dubbed-{uuid.uuid4().hex[:12]}.wav"
-        warnings = align(job["segments"], job["metadata"]["duration"], destination, self.media.retime, self.checkpoint,
-                         fit_speech_to_cues=job['options'].get('fit_speech_to_cues', False))
-        for item in job["segments"]:
-            item["warning"] = warnings.get(item["id"])
-        job["warnings"] = [f"Đoạn {identity}: {value}" for identity, value in warnings.items()]
-        job["artifacts"]["dubbed"] = str(destination)
-        write_json(destination.with_suffix(".json"), {"warnings": warnings, "timeline": [{"id": item["id"], "start": item["start"], "end": item["end"]} for item in job["segments"]]})
+        from .warning_resolution import automatic_warnings
+        if automatic_warnings(job['options']) and not getattr(self, '_warning_active', False):
+            self.resolve_warnings(job, {'_automatic': True})
+        else:
+            self.align_speech(job)
 
     def stage_mux(self, job, verify_packets=False, **_):
+        self.preflight_speech(job)
+        self.preflight_timing(job)
+        if not self.valid_stage(job, 'align'):
+            raise ValueError('Cần cập nhật giọng và đồng bộ trước khi xuất mới.')
         presentation = normalize_presentation(job.get("presentation"))
         self.progress("mux", 94, "Trộn âm thanh và ghi phụ đề lên video." if presentation['subtitles']['enabled']
                       else "Trộn âm thanh và ghép với luồng hình gốc.")
@@ -589,6 +675,9 @@ class StageRunner:
                                "stages": {name: record.get("key") for name, record in job["stages"].items()}})
 
     def publish(self, job, source, metadata, dubbed, verify_packets):
+        self.preflight_timing(job)
+        if Path(dubbed).resolve() != Path(job['artifacts']['dubbed']).resolve():
+            raise ValueError('Audio xuất chưa được xác minh theo bản đồng bộ hiện tại.')
         directory = self.jobs.directory(job["id"])
         output_dir = directory / "07-output" if self.jobs.is_project(job) else self.data_dir / "exports"
         output_dir.mkdir(parents=True, exist_ok=True)
@@ -646,9 +735,10 @@ class StageRunner:
         raise RuntimeError("Không thể xuất video. " + " | ".join(errors))
 
     def export(self, job, verify_packets=False):
+        self.preflight_speech(job)
         if not self.valid_stage(job, "translate"):
             raise ValueError("Bản dịch chưa hợp lệ. Hãy chạy bước dịch trước khi xuất.")
-        stages = ('mux',) if self.valid_stage(job, 'align') else ('synthesize', 'align', 'mux')
+        stages = ('mux',) if self.valid_stage(job, 'align') and self.voices_valid(job) else ('synthesize', 'align', 'mux')
         for stage in stages:
             self.run_one(job, stage, force=stage == "mux", verify_packets=verify_packets)
         job.update(status="completed", error=None)

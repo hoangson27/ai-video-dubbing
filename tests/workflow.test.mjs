@@ -12,6 +12,20 @@ test('old projects use the Vietnamese target without becoming dirty', () => {
   assert.equal(workflow.projectOptionsChanged({ ...old, character_names: '', addressing: '  ', pronunciations: '\n' }, old), false)
   assert.equal(workflow.projectOptionsChanged({ ...old, character_names: 'John = Giôn' }, old), true)
   assert.equal(workflow.projectOptionsChanged(old, { ...old, pronunciations: 'John = Giôn' }), true)
+  assert.equal(workflow.projectOptionsChanged({ ...old, fit_speech_to_cues: true, auto_resolve_warnings: true }, { ...old, fit_speech_to_cues: true }), false)
+  assert.equal(workflow.projectOptionsChanged({ ...old, fit_speech_to_cues: true, auto_resolve_warnings: false }, { ...old, fit_speech_to_cues: true }), true)
+})
+
+test('automatic repair can enter alignment while publication and prerequisites stay blocked', () => {
+  const job = { options: { auto_resolve_warnings: true }, stages: { probe: { status: 'ready' }, synthesize: { status: 'ready' } }, segments: [
+    { id: 'cue', timing_quality: { status: 'blocked', findings: [{ severity: 'error', blocks: ['align', 'mux'], code: 'timing_overflow' }] } },
+  ] }
+  assert.equal(workflow.stageBlock(job, 'align'), '')
+  assert.match(workflow.stageBlock(job, 'mux'), /thời gian/)
+  job.stages.synthesize.status = 'pending'
+  assert.match(workflow.stageBlock(job, 'align'), /Tạo giọng/)
+  job.options.auto_resolve_warnings = false
+  assert.match(workflow.stageBlock(job, 'align'), /thời gian/)
 })
 
 test('all review reasons are counted consistently without blocking processing', () => {
@@ -103,7 +117,7 @@ test('install button dispatches the native installer with current model settings
     assert.equal(await engine(workflow.defaultSettings, 'install_dependencies', {}), ready)
     assert.equal(called[0], 'engine_request')
     assert.equal(called[1].request.action, 'install_dependencies')
-    assert.equal(called[1].request.settings.ollama_model, 'qwen2.5:3b')
+    assert.equal(called[1].request.settings.ollama_model, 'hy-mt3:1.8b-q8_0')
     assert.equal('verify_packets' in called[1].request.settings, false)
   } finally {
     if (previousWindow === undefined) delete globalThis.window
@@ -180,7 +194,18 @@ test('settings migration preserves configured models and clears only managed Pyt
   assert.equal(migrated.hardware_mode, 'cpu')
   assert.equal(workflow.migrateSettings({ ollama_model: 'qwen2.5:7b', python_path: 'D:\\my-venv\\python.exe' }, 2).ollama_model, 'qwen2.5:7b')
   assert.equal(workflow.migrateSettings({ ollama_model: 'custom:7b', python_path: 'D:\\my-venv\\python.exe' }, 1).python_path, 'D:\\my-venv\\python.exe')
-  assert.equal(workflow.migrateSettings({}, 1).ollama_model, 'qwen2.5:3b')
+  assert.equal(workflow.migrateSettings({}, 1).ollama_model, 'hy-mt3:1.8b-q8_0')
+})
+
+test('Hy-MT migration replaces only the previous global default once', () => {
+  for (const version of [1, 2, 3]) {
+    assert.equal(workflow.migrateSettings({ ollama_model: 'qwen2.5:3b' }, version).ollama_model, 'hy-mt3:1.8b-q8_0')
+    for (const ollama_model of ['qwen2.5:7b', 'custom:latest', 'hy-mt3:1.8b-q8_0']) {
+      assert.equal(workflow.migrateSettings({ ollama_model }, version).ollama_model, ollama_model)
+    }
+  }
+  assert.equal(workflow.migrateSettings({}, 4).ollama_model, 'hy-mt3:1.8b-q8_0')
+  assert.equal(workflow.migrateSettings({ ollama_model: 'qwen2.5:3b' }, 4).ollama_model, 'qwen2.5:3b')
 })
 
 test('Turbo migration replaces the previous default once and retains explicit later selections', () => {
@@ -234,6 +259,16 @@ test('alignment and export use validated direct results rather than all previous
   assert.match(workflow.stageBlock({ ...imported, stages: { ...imported.stages, probe: { status: 'stale' } } }, 'mux'), /Đọc video/)
 })
 
+test('current timing blockers gate align and publish without blocking translation or synthesis', () => {
+  const blocked = { ...project, stages: { probe: { status: 'ready' }, transcribe: { status: 'ready' }, translate: { status: 'ready' }, synthesize: { status: 'ready' }, align: { status: 'ready' }, mux: { status: 'ready' } }, segments: [{ id: 'a', text: 'Source', translation: 'Bản dịch', start: 0, end: 1, timing_quality: { status: 'blocked', findings: [{ severity: 'error', blocks: ['align', 'mux'], message: 'Overflow' }] } }] }
+  assert.match(workflow.stageBlock(blocked, 'align'), /thời gian/)
+  assert.match(workflow.stageBlock(blocked, 'mux'), /thời gian/)
+  assert.equal(workflow.stageBlock(blocked, 'synthesize'), '')
+  assert.equal(workflow.stageBlock(blocked, 'translate'), '')
+  blocked.segments[0].timing_quality.status = 'stale'
+  assert.equal(workflow.stageBlock(blocked, 'align'), '')
+})
+
 test('live project batches merge artifacts and preserve unsaved drafts by stable segment ID', () => {
   const next = workflow.mergeProjectUpdate(project, {
     id: 'p1', stages: { translate: { status: 'running', completed: 3, total: 4 } },
@@ -280,6 +315,8 @@ test('project actions and artifact picker keep the native bridge contract', asyn
     await pauseEngine()
     await engine(workflow.defaultSettings, 'open_project', { path: 'D:\\project' })
     await engine(workflow.defaultSettings, 'relink_source', { job_id: project.id, source: 'D:\\moved-video.mp4' })
+    await engine(workflow.defaultSettings, 'resolve_warnings', { job_id: project.id })
+    await engine(workflow.defaultSettings, 'restore_warning_resolution', { job_id: project.id, resolution_id: 'owned-resolution' })
     assert.equal(calls[0][1].request.copy_source, true)
     assert.equal(calls[1][1].request.force, true)
     assert.equal(calls[2][1].request.mode, 'manual')
@@ -287,6 +324,8 @@ test('project actions and artifact picker keep the native bridge contract', asyn
     assert.deepEqual(calls[4].slice(0, 2), ['pause_engine', {}])
     assert.equal(calls[5][1].request.path, 'D:\\project')
     assert.equal(calls[6][1].request.source, 'D:\\moved-video.mp4')
+    assert.equal(calls[7][1].request.action, 'resolve_warnings')
+    assert.equal(calls[8][1].request.resolution_id, 'owned-resolution')
   } finally {
     if (previousWindow === undefined) delete globalThis.window
     else globalThis.window = previousWindow

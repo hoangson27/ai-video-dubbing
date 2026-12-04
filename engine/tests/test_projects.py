@@ -18,7 +18,7 @@ class ProjectTests(unittest.TestCase):
         self.source = self.root / "video.mp4"
         self.source.write_bytes(b"video")
         self.events = []
-        self.engine = Engine(self.root, {}, None, self.events.append)
+        self.engine = Engine(self.root, {'ollama_model': 'qwen2.5:3b'}, None, self.events.append)
         self.calls = {"tts": 0, "translate": 0}
         fixture = self
 
@@ -67,7 +67,7 @@ class ProjectTests(unittest.TestCase):
                        create=True).start()
 
     def create(self, **extra):
-        return self.engine.dispatch(dict(action="create_project", source=str(self.source), options={}, **extra))
+        return self.engine.dispatch(dict(action="create_project", source=str(self.source), options={'auto_resolve_warnings': False}, **extra))
 
     def test_project_owns_artifacts_relative_storage_and_reopens_source(self):
         project = self.create(copy_source=True)
@@ -94,6 +94,31 @@ class ProjectTests(unittest.TestCase):
         self.assertEqual(self.engine.jobs.load(job["id"])["status"], "running")
         self.engine.jobs.list()
         self.assertEqual(before, manifest.read_bytes())
+
+    def test_disabled_auto_fit_survives_saving_reopening_and_resume(self):
+        project = self.create()
+        disabled = self.engine.dispatch({'action': 'update_project', 'job_id': project['id'],
+                                         'options': {'fit_speech_to_cues': False}})
+        self.assertIs(disabled['options'].get('fit_speech_to_cues'), False)
+        self.engine.dispatch({'action': 'update_project', 'job_id': project['id'], 'options': {'style': 'Ngắn gọn'}})
+        reopened = self.engine.dispatch({'action': 'get_job', 'job_id': project['id']})
+        self.assertIs(reopened['options'].get('fit_speech_to_cues'), False)
+        resumed = self.engine.dispatch({'action': 'run_stage', 'job_id': project['id'], 'stage': 'probe'})
+        self.assertIs(resumed['options'].get('fit_speech_to_cues'), False)
+
+    def test_legacy_omitted_fit_stays_disabled_after_unrelated_edit_and_resume(self):
+        project = self.create()
+        saved = self.engine.jobs.load(project['id'])
+        saved['options'].pop('fit_speech_to_cues', None)
+        self.engine.jobs.save(saved)
+        manifest = Path(project['directory']) / 'project.json'
+        original = manifest.read_bytes()
+        self.engine.dispatch({'action': 'get_job', 'job_id': project['id']})
+        self.assertEqual(manifest.read_bytes(), original)
+        edited = self.engine.dispatch({'action': 'update_project', 'job_id': project['id'], 'options': {'style': 'Ngắn gọn'}})
+        self.assertIs(edited['options'].get('fit_speech_to_cues'), False)
+        resumed = self.engine.dispatch({'action': 'run_stage', 'job_id': project['id'], 'stage': 'probe'})
+        self.assertIs(resumed['options'].get('fit_speech_to_cues'), False)
 
     def test_manual_prerequisites_stop_after_and_pause_retains_batch(self):
         project = self.create()

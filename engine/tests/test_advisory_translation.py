@@ -22,7 +22,7 @@ class AdvisoryTranslationTests(unittest.TestCase):
         self.engine.dispatch(request)
         return self.engine.jobs.load(project['id'])
 
-    def test_foreign_output_is_retained_flagged_and_completes_pipeline_with_original_timings(self):
+    def test_foreign_output_is_retained_with_original_timings_but_blocks_new_speech(self):
         job = self.project()
         timings = [(row['id'], row['start'], row['end']) for row in job['segments']]
         calls = []
@@ -40,8 +40,11 @@ class AdvisoryTranslationTests(unittest.TestCase):
                 return values
 
         with patch.object(providers, 'OllamaTranslator', Translator):
-            done = self.engine.dispatch({'action': 'run', 'job_id': job['id']})
-        self.assertEqual(done['status'], 'completed')
+            with self.assertRaisesRegex(ValueError, '0'):
+                self.engine.dispatch({'action': 'run', 'job_id': job['id']})
+        done = self.engine.jobs.view(self.engine.jobs.load(job['id']))
+        self.assertEqual(done['status'], 'failed')
+        self.assertEqual(done['stage'], 'synthesize')
         self.assertEqual(calls, [{}])
         self.assertEqual([(row['id'], row['start'], row['end']) for row in done['segments']], timings)
         self.assertEqual(done['segments'][0]['translation'], raw)
@@ -51,8 +54,11 @@ class AdvisoryTranslationTests(unittest.TestCase):
         artifact = json.loads(Path(done['artifacts']['translation']).read_text(encoding='utf-8'))
         self.assertEqual(artifact['segments'][0]['translation'], raw)
         self.assertTrue(artifact['segments'][0]['translation_error'])
-        for stage in ('translate', 'synthesize', 'align', 'mux'):
-            self.assertTrue(self.engine.valid_stage(self.engine.jobs.load(job['id']), stage), stage)
+        self.assertTrue(self.engine.valid_stage(self.engine.jobs.load(job['id']), 'translate'))
+        self.assertTrue(done['segments'][0]['speech_quality']['blockers'])
+        self.assertEqual(self.fixture.calls['tts'], 0)
+        for stage in ('synthesize', 'align', 'mux'):
+            self.assertFalse(self.engine.valid_stage(self.engine.jobs.load(job['id']), stage), stage)
 
     def test_warning_does_not_invalidate_saved_stage_audio_or_export(self):
         job = self.project(complete=True)

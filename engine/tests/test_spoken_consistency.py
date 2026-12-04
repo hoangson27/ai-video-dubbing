@@ -29,6 +29,42 @@ class SpokenTextTests(unittest.TestCase):
         self.assertEqual(text, 'Xin chào ٠١٢ १२३ ４５６.')
         self.assertEqual(spoken.prepare_spoken_text('Giá 10,5%.', {'pronunciations': '  \n'}), 'Giá 10,5%.')
 
+    def test_normalizes_composition_whitespace_and_wide_punctuation_for_speech_only(self):
+        raw = '  Ha\u0300o\u00a0  ơi！\r\n\r\n  Giá ３,５ kg。 '
+        self.assertEqual(self.spoken().prepare_spoken_text(raw, {}), 'Hào ơi!\nGiá 3,5 kg.')
+
+    def test_preserves_unambiguous_signed_decimals_and_does_not_flatten_powers(self):
+        self.assertEqual(self.spoken().prepare_spoken_text('Giữ ở −١٢٫٥ °C, nặng １２．５ kg. Dùng 10⁻³ và ½.', {}),
+                         'Giữ ở âm 12,5 °C, nặng 12.5 kg. Dùng 10⁻³ và ½.')
+
+    def test_percent_and_spaced_sign_preparation_preserves_ranges(self):
+        text = 'Nhiệt độ là - 10,5 °C. Giảm ５０％ rồi thêm 25﹪. Từ 5 - 10,5 kg.'
+        self.assertEqual(self.spoken().prepare_spoken_text(text, {}),
+                         'Nhiệt độ là âm 10,5 °C. Giảm 50% rồi thêm 25%. Từ 5 - 10,5 kg.')
+
+    def test_confirmed_pronunciation_folds_and_matches_mixed_script_boundaries(self):
+        profile = {'version': 1, 'terms': [
+            {'source': 'Straße', 'translation': 'Lina', 'spoken': 'Li na', 'status': 'confirmed'},
+        ]}
+        options = {'text_profile': profile}
+        self.assertEqual(self.spoken().prepare_spoken_text('Đi STRASSE hoặc gặp Lina吧.', options),
+                         'Đi Li na hoặc gặp Li na吧.')
+        options['pronunciations'] = 'Straße = Sơ tra xê\nLina = Linh'
+        self.assertEqual(self.spoken().prepare_spoken_text('Đi STRASSE hoặc gặp Lina吧.', options),
+                         'Đi Sơ tra xê hoặc gặp Linh吧.')
+
+    def test_user_pronunciation_wins_over_overlapping_confirmed_profile_term(self):
+        profile = {'version': 1, 'topic': '', 'terms': [
+            {'source': 'Acme Company', 'translation': 'Acme Company', 'spoken': 'Công ty Ác mi',
+             'status': 'confirmed', 'source_ids': []},
+            {'source': 'Linux', 'translation': 'Linux', 'spoken': 'Li núc', 'status': 'proposed', 'source_ids': []},
+        ]}
+        options = {'text_profile': profile, 'pronunciations': 'Company = Côm pa ni'}
+        self.assertEqual(self.spoken().prepare_spoken_text('Acme Company dùng Linux.', {'text_profile': profile}),
+                         'Công ty Ác mi dùng Linux.')
+        self.assertEqual(self.spoken().prepare_spoken_text('Acme Company dùng Linux.', options),
+                         'Acme Côm pa ni dùng Linux.')
+
     def test_validation_rejects_malformed_duplicate_and_oversized_rules(self):
         spoken = self.spoken()
         for raw in (None, {}, 'missing separator', '= spoken', 'John = ', 'John = A\njOHN = B', 'a' * 4001):
@@ -102,7 +138,8 @@ class SpeechConsistencyTests(unittest.TestCase):
         original = manual.read_bytes()
         item.update(audio_manual=True, spoken_text='Prior recording', spoken_text_version='prior')
         job['options']['pronunciations'] = 'Việt = Việt Nam'
-        self.engine.stage_synthesize(job)
+        with self.assertRaisesRegex(ValueError, 'xác nhận'):
+            self.engine.stage_synthesize(job)
         self.assertTrue(item['audio_manual'])
         self.assertEqual(item['audio_path'], str(manual))
         self.assertEqual(manual.read_bytes(), original)
@@ -126,9 +163,9 @@ class SpeechConsistencyTests(unittest.TestCase):
                     raise ValueError('Nội dung tạo giọng cần có chữ hoặc số')
                 tone(destination, .1)
 
-        with patch.object(providers, 'VieNeuSpeech', Speech), self.assertRaisesRegex(RuntimeError, 'chữ hoặc số'):
+        with patch.object(providers, 'VieNeuSpeech', Speech), self.assertRaisesRegex(ValueError, 'chữ hoặc số'):
             self.engine.stage_synthesize(job)
-        self.assertEqual(received, ['!!!'])
+        self.assertEqual(received, [])
         self.assertFalse(job['segments'][0].get('audio_path'))
 
 

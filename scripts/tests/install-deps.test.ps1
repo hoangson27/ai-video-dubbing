@@ -15,7 +15,7 @@ foreach ($model in @('qwen2.5:7b-cloud', 'qwen2.5:cloud', 'qwen; calc.exe')) {
     Assert-Setup $rejected 'Only supported local model names may reach the CLI.'
 }
 $choice = Assert-InstallSettings @{}
-Assert-Setup ($choice.whisper -eq 'large-v3-turbo' -and $choice.ollama -eq 'qwen2.5:3b') 'Fresh setup must select Whisper large-v3-turbo and Qwen 3B.'
+Assert-Setup ($choice.whisper -eq 'large-v3-turbo' -and $choice.ollama -eq 'hy-mt3:1.8b-q8_0') 'Fresh setup must select Whisper large-v3-turbo and Hy-MT3 Q8_0.'
 $explicitChoice = Assert-InstallSettings @{ whisper_model = 'small'; ollama_model = 'qwen2.5:7b' }
 Assert-Setup ($explicitChoice.whisper -eq 'small' -and $explicitChoice.ollama -eq 'qwen2.5:7b') 'Explicit Whisper and Qwen selections must be preserved.'
 Assert-Setup ((Assert-InstallSettings @{ ollama_model = 'example/local-translator' }).ollama -eq 'example/local-translator:latest') 'Setup must preserve valid locally installed model names.'
@@ -465,4 +465,7 @@ $result = $events[-1]
 Assert-Setup ($result.type -eq 'result' -and $result.data.ollama_path -eq (Join-Path $devRoot 'tools\ollama\ollama.exe') -and $result.data.settings_patch.python_path -eq (Join-Path $devRoot 'venv\Scripts\python.exe')) 'Dev setup must return only managed executable paths.'
 Assert-Setup (Test-Path -LiteralPath (Join-Path $devRoot 'tools\ollama\lib\ollama\fixture.dll')) 'Dev setup must retain portable Ollama libraries.'
 Assert-Setup (-not (Test-Path -LiteralPath (Join-Path $devRoot 'downloads\OllamaSetup.exe'))) 'Dev setup must not create the system installer.'
+$commands = @(Get-Content -LiteralPath (Join-Path $devRoot 'fixture-commands.jsonl') | ForEach-Object { [pscustomobject]@{arguments=(ConvertFrom-Json -InputObject $_)} })
+Assert-Setup ([bool]($commands | Where-Object { $_.arguments.Count -eq 4 -and $_.arguments[0] -eq 'create' -and $_.arguments[1] -eq 'hy-mt3:1.8b-q8_0' -and $_.arguments[2] -eq '-f' -and $_.arguments[3] -eq (Join-Path $devRoot 'models\hy-mt3\Modelfile') })) 'Fresh dev setup must import Hy-MT into the owned local daemon.'
+Assert-Setup (-not [bool]($commands | Where-Object { $_.arguments -contains 'pull' })) 'Fresh dev setup must not pull a nonexistent Hy-MT Ollama library entry.'
 Write-Output 'PASS: full dev setup overrides hostile globals, uses pinned portable ZIP and scoped profile, and starts only its owned local daemon'

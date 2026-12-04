@@ -46,7 +46,7 @@ class SystemCheckTests(unittest.TestCase):
                 (providers, "tts_cpu_weights", None),
                 (providers, "tts_cuda", "TTS CUDA unavailable"),
                 (providers, "list_tts_voices", [{"id": "voice", "label": "Voice"}]),
-                (providers, "ollama_models", [{"name": "qwen2.5:3b", "size": 10}]),
+                (providers, "ollama_models", [{"name": providers.OLLAMA_DEFAULT_MODEL, "size": 10}]),
             ):
                 patches.enter_context(patch.object(target, name, return_value=value))
             if detector_status is not None:

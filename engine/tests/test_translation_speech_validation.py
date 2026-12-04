@@ -31,7 +31,7 @@ class TranslationSpeechValidationTests(unittest.TestCase):
             return {}
 
         with patch.object(providers, 'ollama_request', side_effect=request):
-            result = providers.OllamaTranslator({}).translate(SEGMENTS, {}, lambda *_: None, on_batch=saved.append)
+            result = providers.OllamaTranslator({'ollama_model': 'qwen2.5:3b'}).translate(SEGMENTS, {}, lambda *_: None, on_batch=saved.append)
         self.assertEqual(requests, [['1', '2']])
         self.assertEqual(saved, [{'1': 'Chào Lina.', '2': '«'}])
         self.assertEqual(result, {'1': 'Chào Lina.', '2': '«'})
@@ -40,7 +40,7 @@ class TranslationSpeechValidationTests(unittest.TestCase):
     def test_existing_punctuation_and_foreign_strings_are_reused_without_requests(self):
         segments = [dict(SEGMENTS[0], translation_error='QA: cần xem lại'), SEGMENTS[1]]
         with patch.object(providers, 'ollama_request', side_effect=AssertionError('existing text must be retained')):
-            result = providers.OllamaTranslator({}).translate(
+            result = providers.OllamaTranslator({'ollama_model': 'qwen2.5:3b'}).translate(
                 segments, {}, lambda *_: None, existing={'1': '«', '2': '  robe bleue  '},
             )
         self.assertEqual(result, {'1': '«', '2': '  robe bleue  '})
@@ -57,7 +57,7 @@ class TranslationSpeechValidationTests(unittest.TestCase):
             return {}
 
         with patch.object(providers, 'ollama_request', side_effect=request):
-            result = providers.OllamaTranslator({}).translate(SEGMENTS, {}, lambda *_: None, on_batch=saved.append)
+            result = providers.OllamaTranslator({'ollama_model': 'qwen2.5:3b'}).translate(SEGMENTS, {}, lambda *_: None, on_batch=saved.append)
         self.assertEqual(requests, [['1', '2']])
         self.assertEqual(saved, [{'1': 'Chào Lina.', '2': ''}])
         self.assertEqual(result['2'], '')
@@ -65,7 +65,7 @@ class TranslationSpeechValidationTests(unittest.TestCase):
     def test_nonspoken_source_may_keep_punctuation(self):
         segments = [{'id': '1', 'start': 0.0, 'end': 1.0, 'text': '...'}]
         with patch.object(providers, 'ollama_request', side_effect=AssertionError('existing punctuation is retained')):
-            result = providers.OllamaTranslator({}).translate(segments, {}, lambda *_: None, existing={'1': '«'})
+            result = providers.OllamaTranslator({'ollama_model': 'qwen2.5:3b'}).translate(segments, {}, lambda *_: None, existing={'1': '«'})
         self.assertEqual(result, {'1': '«'})
 
     def test_unicode_letters_and_numbers_are_spoken_content(self):
@@ -74,7 +74,7 @@ class TranslationSpeechValidationTests(unittest.TestCase):
                 self.assertTrue(providers.contains_speech(text))
                 segments = [{'id': '1', 'start': 0.0, 'end': 1.0, 'text': text}]
                 with patch.object(providers, 'ollama_request', side_effect=AssertionError('existing text must resume')):
-                    result = providers.OllamaTranslator({}).translate(segments, {}, lambda *_: None, existing={'1': text})
+                    result = providers.OllamaTranslator({'ollama_model': 'qwen2.5:3b'}).translate(segments, {}, lambda *_: None, existing={'1': text})
                 self.assertEqual(result, {'1': text})
 
 

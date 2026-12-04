@@ -107,6 +107,12 @@ async function mountStudio(t, fixture = syntheticJob(), control = {}) {
           : row)
         return structuredClone(fixture)
       }
+      if (['repair_translations', 'propose_text_profile', 'update_project', 'confirm_manual_take', 'resolve_warnings', 'restore_warning_resolution'].includes(action)) {
+        assert.equal(args.job_id, fixture.id)
+        await control.beforeTextAction?.(action, args, fixture)
+        if (action === 'update_project') fixture.options = { ...fixture.options, ...args.options }
+        return structuredClone(fixture)
+      }
       if (['run', 'run_stage', 'export', 'regenerate_segment'].includes(action)) {
         assert.equal(args.job_id, fixture.id)
         return new Promise((resolve) => pending.push(() => resolve(structuredClone(fixture))))
@@ -342,6 +348,207 @@ test('the horizontal navigation opens exactly one of five available workflow ste
   assert.deepEqual(app.calls.map((call) => call.action), ['check', 'list_jobs'])
 })
 
+test('saved backend checks drive the clean counts and affected rows independently of translation drafts', async (t) => {
+  const fixture = syntheticJob()
+  const cue = fixture.segments[0]
+  cue.speech_quality = {
+    version: 1, key: 'fixture', option_key: 'fixture-options', source: cue.text, translation: cue.translation, pronunciations: '',
+    source_language: 'en', target_language: 'vi', spoken_text: 'Bản lời đọc một.', status: 'blocked',
+    blockers: [{ code: 'tts_dropped_text', message: 'Bộ tạo giọng đã bỏ phần lời.' }], warnings: [], normalizer_checked: true,
+  }
+  fixture.text_quality_summary = { processed: 36, ready: 33, blocked: 3, review: 2 }
+  const app = await mountStudio(t, fixture)
+  await app.open()
+  let translation = column(app.root, 'translation')
+  assert.match(content(translation), /33 đủ điều kiện tạo giọng/)
+  assert.match(content(translation), /3 cần sửa/)
+  assert.match(content(translation), /2 cần rà soát/)
+  assert.match(content(translation), /Bộ tạo giọng đã bỏ phần lời/)
+  assert.match(content(translation), /Bản lời đọc một\./)
+  await app.input(cueTextarea(translation), 'Sửa bản dịch.')
+  translation = column(app.root, 'translation')
+  assert.doesNotMatch(content(translation), /Bản lời đọc một\./)
+  assert.match(content(translation), /Chờ kiểm tra bản sửa/)
+})
+
+test('repair requests only chosen automatic rows and keeps drafts and choices after a failed request', async (t) => {
+  const fixture = syntheticJob()
+  fixture.segments[4].translation_manual = true
+  let release
+  const pendingRepair = new Promise((resolve) => { release = resolve })
+  const app = await mountStudio(t, fixture, { async beforeTextAction(action) {
+    assert.equal(action, 'repair_translations')
+    await pendingRepair
+    throw new Error('Model mất kết nối')
+  } })
+  await app.open()
+  const translation = column(app.root, 'translation')
+  await app.input(cueTextarea(translation), 'Giữ bản nháp đầu tiên.')
+  await app.click(byTag(translation, 'button').find((entry) => content(entry).includes('Cần kiểm tra (')))
+  const dialog = only(findAll(app.root, (entry) => entry.props.role === 'dialog'), 'review dialog')
+  const reviewRow = (id) => only(findAll(dialog, (entry) => entry.props['data-review-id'] === id), `review row ${id}`)
+  await app.click(reviewRow('cue-5'))
+  assert.equal(byTag(dialog, 'button').some((entry) => content(entry).includes('Chọn đoạn để sửa')), false)
+  await app.click(reviewRow('cue-3'))
+  await app.click(button(dialog, 'Chọn đoạn để sửa'))
+  await app.click(button(dialog, 'Sửa các đoạn đã chọn (1)'))
+  assert.deepEqual(app.calls.filter((call) => call.action === 'repair_translations'), [{ action: 'repair_translations', job_id: fixture.id, segment_ids: ['cue-3'] }])
+  assert.equal(button(dialog, 'Đang sửa các đoạn lỗi…').props['aria-busy'], true)
+  release()
+  await settle()
+  assert.match(content(dialog), /Model mất kết nối/)
+  assert.equal(disabled(button(dialog, 'Sửa các đoạn đã chọn (1)')), false)
+  await app.click(reviewRow('cue-1'))
+  assert.equal(cueTextarea(dialog).value, 'Giữ bản nháp đầu tiên.')
+})
+
+test('profile proposals require confirmation and save edited terms through project options', async (t) => {
+  const fixture = syntheticJob()
+  let release
+  const pendingProposal = new Promise((resolve) => { release = resolve })
+  const app = await mountStudio(t, fixture, { async beforeTextAction(action, _args, job) {
+    if (action !== 'propose_text_profile') return
+    await pendingProposal
+    job.text_profile_proposal = { key: 'fixture-profile', completed: 2, total: 2, profile: { version: 1, topic: 'Chủ đề gợi ý', terms: [
+      { source: 'Source', translation: 'Tên gợi ý', spoken: 'Tên gợi ý', source_ids: ['cue-1'], status: 'proposed' },
+    ] } }
+  } })
+  await app.open()
+  let video = await app.step('video')
+  await app.click(button(video, 'Gợi ý hồ sơ từ lời gốc'))
+  assert.equal(button(video, 'Đang tìm gợi ý từ lời gốc…').props['aria-busy'], true)
+  release()
+  await settle()
+  assert.match(content(video), /2\/2/)
+  assert.match(content(video), /Tên gợi ý/)
+  assert.equal(app.calls.some((call) => call.action === 'update_project'), false)
+  await app.click(button(video, 'Dùng thuật ngữ này'))
+  const spoken = only(byTag(video, 'input').filter((entry) => entry.props['aria-label'] === 'Cách đọc của Source'), 'spoken term input')
+  await app.input(spoken, 'Tên đã chỉnh')
+  await app.step('translation')
+  video = await app.step('video')
+  await app.click(button(video, 'Lưu tùy chọn'))
+  const saved = app.calls.find((call) => call.action === 'update_project')
+  assert.ok(saved, content(app.root).slice(0, 1000))
+  assert.deepEqual(saved.options.text_profile, { version: 1, topic: '', terms: [
+    { source: 'Source', translation: 'Tên gợi ý', spoken: 'Tên đã chỉnh', source_ids: ['cue-1'], status: 'confirmed' },
+  ] })
+})
+
+test('repair resume keeps the original selection after a checkpoint clears earlier blockers', async (t) => {
+  const fixture = syntheticJob()
+  fixture.translation_repair = { key: 'repair-checkpoint', ids: ['cue-1', 'cue-3'], completed_ids: ['cue-1'], done: false }
+  const app = await mountStudio(t, fixture, { beforeTextAction(action, _args, job) {
+    assert.equal(action, 'repair_translations')
+    job.translation_repair.done = true
+  } })
+  await app.open()
+  await app.click(button(column(app.root, 'translation'), 'Tiếp tục sửa các đoạn lỗi (1/2)'))
+  assert.deepEqual(app.calls.filter((call) => call.action === 'repair_translations'), [{ action: 'repair_translations', job_id: fixture.id, segment_ids: ['cue-1', 'cue-3'] }])
+})
+
+test('source review exposes both saved ASR boundary texts and their absolute time ranges', async (t) => {
+  const fixture = syntheticJob()
+  fixture.segments = [{ ...fixture.segments[0], text: '左に進む。', start: 119.2, end: 120.6,
+    asr_metadata: { boundary_alternatives: [{ chunk: 1, text: '右に進む。', start: 119.4, end: 120.8 }] } }]
+  const app = await mountStudio(t, fixture)
+  await app.open()
+  const source = await app.step('source')
+  await app.input(cueTextarea(source), 'Giữ bản nháp nguồn.')
+  const evidence = only(findAll(source, (entry) => entry.props['aria-label'] === 'Đối chiếu ranh giới nhận dạng'), 'ASR boundary evidence')
+  assert.match(content(evidence), /01:59\.200–02:00\.600.*左に進む。/s)
+  assert.match(content(evidence), /01:59\.400–02:00\.800.*右に進む。/s)
+  assert.equal(cueTextarea(source).value, 'Giữ bản nháp nguồn.')
+  assert.equal(app.calls.some((call) => call.action === 'edit_source_segment'), false)
+})
+
+test('profile bulk selection preserves confirmed terms, skips conflicts and estimates the affected cues', async (t) => {
+  const fixture = syntheticJob()
+  fixture.segments = fixture.segments.slice(0, 5)
+  fixture.segments[0].text = 'Render the title.'
+  fixture.segments[1].text = 'Render the image.'
+  fixture.segments[1].translation_manual = true
+  fixture.segments[2].text = 'Check the rendering.'
+  fixture.segments[3].text = 'Apply color.'
+  fixture.segments[4].text = 'Open canvas.'
+  const term = (source, translation, source_ids, status = 'proposed') => ({ source, translation, spoken: '', source_ids, status })
+  fixture.options.text_profile = { version: 1, topic: '', terms: [term('color', 'màu', ['cue-4'], 'confirmed')] }
+  fixture.text_profile_proposal = { key: 'profile', completed: 1, total: 1, profile: { version: 1, topic: '',
+    terms: [term('Render', 'Kết xuất', ['cue-1']), term('color', 'màu sắc', ['cue-4'])],
+    conflicts: [{ source: 'canvas', alternatives: [term('canvas', 'khung vẽ', ['cue-5']), term('canvas', 'vải bố', ['cue-5'])] }],
+  } }
+  const app = await mountStudio(t, fixture)
+  await app.open()
+  const video = await app.step('video')
+  await app.click(button(video, 'Dùng các thuật ngữ không xung đột (1)'))
+  const impact = only(findAll(video, (entry) => entry.props['aria-label'] === 'Xem trước các đoạn bị ảnh hưởng'), 'profile impact preview')
+  assert.match(content(impact), /1 đoạn có thể cần cập nhật/)
+  assert.match(content(impact), /Đoạn 1/)
+  assert.doesNotMatch(content(impact), /Đoạn (2|3|4|5)/)
+  await app.click(button(video, 'Lưu tùy chọn'))
+  const saved = app.calls.find((call) => call.action === 'update_project')
+  assert.deepEqual(saved.options.text_profile.terms.map(({ source, translation, status }) => [source, translation, status]), [
+    ['Render', 'Kết xuất', 'confirmed'], ['color', 'màu', 'confirmed'],
+  ])
+})
+
+test('profile proposal shows the request limit and blocks accepting stale draft evidence', async (t) => {
+  const fixture = syntheticJob()
+  fixture.text_profile_proposal = { key: 'profile', completed: 1, total: 2, profile: { version: 1, topic: 'Chủ đề cũ', terms: [
+    { source: 'Source', translation: 'Lời gốc', spoken: '', source_ids: ['cue-1'], status: 'proposed' },
+  ] } }
+  const app = await mountStudio(t, fixture)
+  await app.open()
+  let video = await app.step('video')
+  assert.match(content(video), /1 yêu cầu còn lại/)
+  const source = await app.step('source')
+  await app.input(cueTextarea(source), 'Nội dung nguồn đã thay đổi.')
+  video = await app.step('video')
+  assert.equal(disabled(button(video, 'Dùng thuật ngữ này')), true)
+  assert.equal(disabled(button(video, 'Dùng chủ đề này')), true)
+  assert.equal(disabled(button(video, 'Gợi ý hồ sơ từ lời gốc')), true)
+  assert.equal(app.calls.some((call) => ['update_project', 'propose_text_profile'].includes(call.action)), false)
+})
+
+test('an archived manual take can be heard and reconfirmed while automatic speech remains blocked', async (t) => {
+  const fixture = syntheticJob()
+  const cue = fixture.segments[0]
+  const archivedPath = 'fixture://manual-original.wav'
+  cue.audio_path = null
+  cue.manual_takes = [{ audio_path: archivedPath, audio_key: 'manual-original', translation: 'Bản dịch trước.' }]
+  cue.manual_take_needs_confirmation = true
+  cue.speech_quality = {
+    version: 1, key: 'fixture', source: cue.text, translation: cue.translation, pronunciations: '',
+    spoken_text: 'Lời tự động', status: 'blocked', blockers: [{ code: 'tts_dropped_text', message: 'Bộ tạo giọng làm mất lời.' }], warnings: [],
+  }
+  let release
+  const confirming = new Promise((resolve) => { release = resolve })
+  const app = await mountStudio(t, fixture, { async beforeTextAction(action, _args, project) {
+    assert.equal(action, 'confirm_manual_take')
+    await confirming
+    Object.assign(project.segments[0], { audio_manual: true, audio_path: archivedPath, manual_take_needs_confirmation: false })
+  } })
+  await app.open()
+  let voice = await app.step('voice')
+  await app.click(button(voice, 'Nghe bản thu'))
+  assert.ok(app.mediaRequests.includes(archivedPath))
+  let translation = await app.step('translation')
+  await app.input(cueTextarea(translation), 'Bản sửa đang làm.')
+  voice = await app.step('voice')
+  assert.equal(disabled(button(voice, 'Xác nhận lại bản thu')), true)
+  translation = await app.step('translation')
+  await app.input(cueTextarea(translation), cue.translation)
+  voice = await app.step('voice')
+  await app.click(button(voice, 'Xác nhận lại bản thu'))
+  assert.deepEqual(app.calls.find((call) => call.action === 'confirm_manual_take'), { action: 'confirm_manual_take', job_id: fixture.id, segment_id: 'cue-1', audio_path: archivedPath })
+  assert.equal(button(voice, 'Đang xác nhận bản thu…').props['aria-busy'], true)
+  release()
+  await settle()
+  assert.match(content(voice), /Bản thu đã xác nhận/)
+  assert.match(content(voice), /Cần sửa để tạo giọng/)
+  assert.equal(disabled(button(voice, 'Tạo lại giọng')), true)
+})
+
 test('opening a 2696-cue library project shows partial saved output and keeps the selected cue across steps', async (t) => {
   const app = await mountStudio(t)
   await app.open()
@@ -391,6 +598,111 @@ test('translation review opens warning details and filters TTS requirements with
   await app.click(button(await app.step('result'), 'Xuất lại video'))
   assert.deepEqual(app.calls.at(-1), { action: 'export', job_id: 'synthetic-2696', verify_packets: false })
   assert.equal(disabled(button(app.root, 'Tạm dừng để chỉnh sửa')), false)
+})
+
+test('automatic warning handling can be chosen before voice creation without invoking a stage directly', async (t) => {
+  const fixture = syntheticJob()
+  fixture.options.fit_speech_to_cues = true
+  fixture.segments = [{ ...fixture.segments[0], audio_path: null }]
+  fixture.stages.translate.status = 'ready'
+  fixture.stages.synthesize.status = 'pending'
+  const app = await mountStudio(t, fixture)
+  await app.open()
+  const voice = await app.step('voice')
+  const checkbox = only(byTag(voice, 'input').filter((entry) => entry.props['aria-describedby'] === 'warning-processing-note'), 'automatic warning choice')
+  assert.equal(checkbox.props.checked, true)
+  assert.ok(descendants(voice).indexOf(checkbox) < descendants(voice).indexOf(button(voice, 'Tạo giọng đọc')))
+  assert.equal(disabled(button(voice, 'Tạo giọng đọc')), false)
+  assert.match(content(voice), /Xử lý tự động cảnh báo/)
+  checkbox.checked = false; checkbox.dispatch('change'); await settle()
+  assert.equal(checkbox.props.checked, false)
+  checkbox.checked = true; checkbox.dispatch('change'); await settle()
+  assert.equal(checkbox.props.checked, true)
+  assert.deepEqual(app.calls.filter((call) => call.action === 'update_project').map((call) => call.options), [
+    { auto_resolve_warnings: false, fit_speech_to_cues: false }, { auto_resolve_warnings: true, fit_speech_to_cues: true },
+  ])
+  assert.equal(app.calls.filter((call) => call.action === 'resolve_warnings').length, 1)
+  assert.equal(app.calls.some((call) => ['run', 'run_stage', 'regenerate_segment'].includes(call.action)), false)
+  const result = await app.step('result')
+  assert.equal(byTag(result, 'input').some((entry) => entry.props['aria-describedby'] === 'warning-processing-note'), false)
+})
+
+test('warning outcomes retain unresolved reasons and undo selects a recorded run without rerunning models', async (t) => {
+  const fixture = syntheticJob()
+  fixture.options.auto_resolve_warnings = true
+  fixture.warning_resolution = { version: 'warning-resolution-v1', id: 'latest', state: 'needs_review', phase: 'complete', created: 2,
+    summary: { total: 3, fixed: 1, remaining: 2, attempted: 3, blocked: 1 }, items: [
+      { segment_id: 'cue-1', code: 'numbers', status: 'unresolved', reason: 'Còn khác số liệu nguồn.' },
+      { segment_id: 'cue-2', code: 'foreign_language', status: 'fixed', reason: 'Đã dịch lại và kiểm tra.' },
+      { segment_id: 'cue-3', code: 'source_asr', status: 'unresolved', reason: 'Nhận dạng lại vẫn chưa chắc chắn.' },
+    ] }
+  fixture.warning_resolution_history = [{ id: 'before', state: 'completed', created: 1 }, { id: 'latest', state: 'needs_review', created: 2 }]
+  const app = await mountStudio(t, fixture, { beforeTextAction(action, args, current) {
+    if (action === 'restore_warning_resolution') {
+      assert.equal(args.resolution_id, 'latest')
+      current.warning_resolution.state = 'restored'
+      current.warning_resolution_history.at(-1).restored = true
+    }
+  } })
+  await app.open()
+  const voice = await app.step('voice')
+  assert.match(content(voice), /Đã sửa: 1.*Còn lại: 2/)
+  assert.match(content(voice), /Còn khác số liệu nguồn/)
+  assert.doesNotMatch(content(voice), /Đã xử lý hết/)
+  await app.click(button(voice, 'Hoàn tác đợt xử lý'))
+  assert.deepEqual(app.calls.filter((call) => call.action === 'restore_warning_resolution'), [{ action: 'restore_warning_resolution', job_id: fixture.id, resolution_id: 'latest' }])
+  assert.equal(app.calls.some((call) => ['run', 'run_stage', 'resolve_warnings'].includes(call.action)), false)
+})
+
+test('large warning reports render a bounded page and retain the remaining items on navigation', async (t) => {
+  const fixture = syntheticJob()
+  fixture.warning_resolution = { version: 1, id: 'large', state: 'needs_review', phase: 'complete', created: 1,
+    summary: { total: 123, fixed: 0, remaining: 123, attempted: 123, blocked: 0 },
+    items: Array.from({ length: 123 }, (_, index) => ({ segment_id: `cue-${index + 1}`, code: 'source_asr', status: 'unresolved', reason: `Cần kiểm tra mục ${index + 1}.` })),
+  }
+  const app = await mountStudio(t, fixture)
+  await app.open(); await app.step('voice')
+  const card = only(findAll(app.root, (entry) => entry.props['aria-label'] === 'Kết quả xử lý cảnh báo'), 'warning result card')
+  assert.equal(findAll(card, (entry) => entry.props['data-warning-result']).length, 50)
+  assert.match(content(card), /Cần kiểm tra mục 1\./)
+  assert.doesNotMatch(content(card), /Cần kiểm tra mục 51\./)
+  await app.click(button(card, 'Trang sau'))
+  assert.equal(findAll(card, (entry) => entry.props['data-warning-result']).length, 50)
+  assert.match(content(card), /Cần kiểm tra mục 51\./)
+  await app.click(button(card, 'Trang sau'))
+  assert.equal(findAll(card, (entry) => entry.props['data-warning-result']).length, 23)
+  assert.match(content(card), /Cần kiểm tra mục 123\./)
+  assert.equal(disabled(button(card, 'Trang sau')), true)
+})
+
+test('measured timing review opens from its compact summary and only errors block publishing', async (t) => {
+  const fixture = syntheticJob()
+  fixture.segments = fixture.segments.slice(0, 2).map((cue, index) => ({ ...cue, translation: 'Bản dịch đã lưu.', translation_needs_review: false,
+    timing_quality: { status: index ? 'blocked' : 'adjusted', findings: [{ code: index ? 'timing_overflow' : 'timing_speed_adjusted', severity: index ? 'error' : 'info', phase: 'measured', blocks: index ? ['align', 'mux'] : [], segment_ids: [cue.id], key: cue.id, message: index ? 'Lời đọc chưa vừa khung.' : 'Đã tăng tốc vừa khung.', action: 'Nghe và đối chiếu.', metrics: {} }], metrics: {} },
+    duration_warning: 'Old estimate', warning: 'Old alignment',
+  }))
+  fixture.timing_quality_summary = { total: 2, measured: 2, ready: 1, adjusted: 1, blocked: 1, review: 0, pending: 0 }
+  fixture.status = 'paused'; fixture.pause_reason = 'timing_review_required'; fixture.error = null
+  fixture.stages.synthesize = { status: 'ready' }; fixture.stages.translate = { status: 'ready' }; fixture.stages.align = { status: 'paused', reason: 'timing_review_required' }
+  const app = await mountStudio(t, fixture)
+  await app.open()
+  const result = await app.step('result')
+  assert.match(content(result), /Có phương án tự căn: 1 đoạn · Cần xử lý: 1/)
+  assert.equal(disabled(button(result, 'Xuất lại video')), true)
+  assert.equal(findAll(app.root, (entry) => hasClass(entry, 'notice') && hasClass(entry, 'error')).length, 0)
+  await app.click(button(result, 'Xem đoạn cần xử lý'))
+  let dialog = only(findAll(app.root, (entry) => entry.props.role === 'dialog'), 'timing review')
+  assert.deepEqual(findAll(dialog, (entry) => entry.props['data-timing-id']).map((entry) => entry.props['data-timing-id']), ['cue-2'])
+  await app.click(button(dialog, 'Nghe đủ câu'))
+  assert.ok(app.mediaRequests.includes('fixture://cue-2.wav'))
+  assert.equal(byTag(dialog, 'audio').at(-1).props.src, 'media:fixture://cue-2.wav')
+  await app.click(button(dialog, 'Đóng'))
+  assert.equal(disabled(button(await app.step('voice'), 'Tạo lại toàn bộ giọng')), false)
+  await app.step('result')
+  await app.click(button(column(app.root, 'result'), 'Chi tiết điều chỉnh'))
+  dialog = only(findAll(app.root, (entry) => entry.props.role === 'dialog'), 'timing details')
+  assert.deepEqual(findAll(dialog, (entry) => entry.props['data-timing-id']).map((entry) => entry.props['data-timing-id']), ['cue-1'])
+  assert.deepEqual(app.calls.map((call) => call.action), ['check', 'list_jobs', 'get_job'])
 })
 
 test('editing and saving in the warning detail updates the board and retains the resolved cue detail', async (t) => {
