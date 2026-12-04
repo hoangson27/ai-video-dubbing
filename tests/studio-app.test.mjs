@@ -95,6 +95,10 @@ async function mountStudio(t, fixture = syntheticJob(), control = {}) {
         return { ready, checks: [], voices: [{ id: 'preset', label: 'Preset voice' }], hardware: { gpus: [], cuda_devices: 0 } }
       }
       if (action === 'list_jobs') return [structuredClone(fixture)]
+      if (action === 'create_project' && control.beforeCreate) {
+        await control.beforeCreate(args)
+        return structuredClone(fixture)
+      }
       if (action === 'get_job') {
         assert.equal(args.job_id, fixture.id)
         return structuredClone(fixture)
@@ -289,6 +293,7 @@ async function mountStudio(t, fixture = syntheticJob(), control = {}) {
     async click(element) { element.dispatch('click'); await settle() },
     async input(element, value) { element.value = value; element.dispatch('input'); await settle() },
     async emit(payload) { listeners.get('engine-event')({ payload: structuredClone(payload) }); await settle() },
+    async dropVideo(payload) { listeners.get('video-dropped')({ payload }); await settle() },
     async open() {
       button(root, 'Video của tôi').dispatch('click')
       await settle()
@@ -298,6 +303,27 @@ async function mountStudio(t, fixture = syntheticJob(), control = {}) {
     },
   }
 }
+
+test('video import announces subtitle detection and removal until the project opens', async (t) => {
+  const fixture = syntheticJob()
+  const { promise, resolve } = Promise.withResolvers()
+  const app = await mountStudio(t, fixture, { beforeCreate: () => promise })
+  const status = () => findAll(app.root, (entry) => entry.props['data-operation'] === 'inspect-video')
+  await app.dropVideo(fixture.source)
+  assert.ok(app.calls.some((call) => call.action === 'create_project' && call.prepare_subtitles))
+  for (const message of ['Đang dò phụ đề trên video gốc…', 'Đang xóa phụ đề gốc…']) {
+    await app.emit({ type: 'progress', stage: 'source_subtitles', progress: 0, message })
+    const feedback = only(status(), 'video import status')
+    assert.equal(feedback.props.role, 'status')
+    assert.equal(content(feedback).trim(), message)
+    const viewportStatus = only(findAll(column(app.root, 'video'), (entry) => hasClass(entry, 'source-loading')), 'source viewport status')
+    assert.match(content(viewportStatus), new RegExp(message))
+    assert.match(content(viewportStatus), /Thời gian chờ/)
+  }
+  resolve()
+  await settle()
+  assert.equal(status().length, 0)
+})
 
 test('startup waits for the outstanding system check before revealing the workspace', async (t) => {
   let finishCheck

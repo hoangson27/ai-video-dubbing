@@ -26,9 +26,24 @@ const pendingSeek = ref<number | null>(null)
 const seekNotice = ref('')
 const buffering = ref(!!props.videoUrl && !props.videoError)
 const pending = (action: string) => props.busy && props.operation?.action === action
-const preparing = computed(() => props.probing || props.mediaLoading || pending('inspect-video') || pending('prepare-proxy'))
+const importing = computed(() => pending('inspect-video'))
+const preparing = computed(() => props.probing || props.mediaLoading || importing.value || pending('prepare-proxy'))
 const loading = computed(() => !!preparing.value || (!!props.videoUrl && !props.videoError && buffering.value))
-const loadingLabel = computed(() => pending('prepare-proxy') ? 'Đang tạo bản xem trước…' : props.probing || pending('inspect-video') ? 'Đang đọc thông tin video…' : 'Đang tải video…')
+const loadingLabel = computed(() => {
+  if (importing.value) return props.operation?.label || 'Đang chuẩn bị video…'
+  if (pending('prepare-proxy')) return 'Đang tạo bản xem trước…'
+  return props.probing ? 'Đang đọc thông tin video…' : 'Đang tải video…'
+})
+const importElapsed = ref(0)
+watch(importing, (active, _previous, onCleanup) => {
+  importElapsed.value = 0
+  if (!active) return
+  const started = Date.now()
+  const timer = window.setInterval(() => {
+    importElapsed.value = Math.floor((Date.now() - started) / 1000)
+  }, 1000)
+  onCleanup(() => window.clearInterval(timer))
+}, { immediate: true })
 function videoReady() { buffering.value = false; applyPendingSeek() }
 function videoFailed() { buffering.value = false; emit('failed') }
 onMounted(applyPendingSeek)
@@ -119,7 +134,13 @@ function size(bytes: number) {
           </button>
         </template>
       </div>
-      <div v-if="loading" class="source-loading" role="status"><LoadingSpinner :size="22" /><span>{{ loadingLabel }}</span></div>
+      <div v-if="loading" class="source-loading" role="status">
+        <LoadingSpinner :size="22" />
+        <div class="source-loading-copy">
+          <strong>{{ loadingLabel }}</strong>
+          <span v-if="importing" aria-hidden="true">Thời gian chờ {{ timestamp(importElapsed, false) }}</span>
+        </div>
+      </div>
     </div>
     <p v-if="seekNotice" class="micro source-seek-notice mt-2" role="status">{{ seekNotice }}</p>
     <p v-else-if="usingProxy && !videoError" class="micro mt-2">Bản xem trước tương thích hiển thị tối đa 90 giây đầu.</p>
@@ -150,4 +171,6 @@ function size(bytes: number) {
 <style scoped>
 .viewport { position: relative; }
 .source-loading { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; gap: 9px; padding: 16px 16px 52px; color: #fff; background: #172b3a66; font-size: 12px; pointer-events: none; text-align: center; }
+.source-loading-copy { display: grid; gap: 3px; text-align: left; }
+.source-loading-copy span { color: #c8dce9; font-variant-numeric: tabular-nums; }
 </style>

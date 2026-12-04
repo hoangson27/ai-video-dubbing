@@ -479,8 +479,9 @@ async function inspectSource(path: string) {
   usingProxy.value = false
   videoError.value = false
   activity.value = 'probe'
-  operation.value = { action: 'inspect-video', label: activityLabels.probe }
+  operation.value = { action: 'inspect-video', label: 'Đang chuẩn bị video…' }
   const job = await engine(settings.value, 'create_project', { source: path, options: { ...options.value, auto_resolve_warnings: true, fit_speech_to_cues: true, text_profile: undefined }, copy_source: copySource.value, prepare_subtitles: true })
+  operation.value = { action: 'inspect-video', label: 'Đang mở video…' }
   showJob(job)
   focusColumn('video')
   await loadSourceMedia(job)
@@ -1076,6 +1077,7 @@ function duplicateProject() {
     const path = await pickVideo()
     if (!path) return
     showJob(await engine(settings.value, 'create_project', { source: path, options: { ...options.value, auto_resolve_warnings: true, fit_speech_to_cues: true, text_profile: undefined }, copy_source: copySource.value, new_project: true, prepare_subtitles: true }))
+    operation.value = { action: 'duplicate-project', target: jobId, label: 'Đang mở video…' }
     if (currentJob.value) await loadSourceMedia(currentJob.value)
     navigate('processing')
   }, { action: 'duplicate-project', target: jobId, label: 'Đang tạo dự án riêng…' })
@@ -1306,6 +1308,15 @@ function saveSettings() {
 }
 
 function onEngineEvent(payload: EngineEvent) {
+  if (payload.type === 'progress' && payload.stage === 'source_subtitles') {
+    const feedback = operation.value
+    if (feedback?.action === 'inspect-video' || feedback?.action === 'duplicate-project') {
+      operation.value = { ...feedback, label: payload.message }
+    } else if (activity.value === 'run' || activity.value === 'export') {
+      processMessage.value = payload.message
+    }
+    return
+  }
   if (payload.type === 'project') {
     if (!currentJob.value || currentJob.value.id === payload.data.id) storeJob(payload.data)
     else {

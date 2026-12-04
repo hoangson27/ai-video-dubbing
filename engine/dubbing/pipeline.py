@@ -247,6 +247,7 @@ class Engine(WarningWorkflow, TimingWorkflow, SpeechEdits, TextWorkflow, StageRu
     def prepare_source_subtitles(self, job):
         if not job.get("source_subtitles_pending") or not isinstance(self.media, Media):
             return
+        self.progress("source_subtitles", 0, "Đang dò phụ đề trên video gốc…")
         source = self.source_for(job, original=True)
         metadata = self.media.probe(source)
         job.pop("source_subtitle_warning", None)
@@ -259,6 +260,8 @@ class Engine(WarningWorkflow, TimingWorkflow, SpeechEdits, TextWorkflow, StageRu
             self.jobs.log(job, "warning", str(error))
         directory = self.jobs.directory(job["id"]) / "01-source"
         safe_tree(directory)
+        if region or metadata.get("has_subtitle_tracks"):
+            self.progress("source_subtitles", 0, "Đang xóa phụ đề gốc…")
         try:
             result = self.media.remove_source_subtitles(source, metadata, region, directory)
         except (RuntimeError, ValueError) as error:

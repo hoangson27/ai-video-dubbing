@@ -195,6 +195,28 @@ class ProtocolTests(unittest.TestCase):
 
 @unittest.skipUnless(shutil.which("ffmpeg") and shutil.which("ffprobe"), "FFmpeg/FFprobe absent")
 class MediaTests(unittest.TestCase):
+    def test_subtitle_fill_keeps_color_under_dense_strokes(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            media = Media({})
+            source = root / "dense.mp4"
+            filters = ["drawbox=x=386:y=269:w=188:h=45:color=black:t=fill"]
+            filters.extend(f"drawbox=x=390:y={y}:w=180:h=6:color=white:t=fill"
+                           for y in (273, 283, 293, 303))
+            media.ffmpeg(["-f", "lavfi", "-i", "color=0xC89C72:size=960x360:rate=10:duration=0.5",
+                          "-vf", ",".join(filters), "-c:v", "libx264", str(source)])
+            cleaned, _ = media.remove_source_subtitles(
+                source, media.probe(source), (.17, .66, .66, .27), root)
+
+            def sample(path, position):
+                return media.ffmpeg(["-i", str(path), "-vf", f"crop=2:2:{position},format=rgb24",
+                                     "-frames:v", "1", "-f", "rawvideo", "pipe:1"])
+
+            color = sample(source, "480:248")
+            reconstructed = sample(cleaned, "480:290")
+            self.assertEqual(len(reconstructed), len(color))
+            self.assertLessEqual(max(abs(a - b) for a, b in zip(color, reconstructed)), 8)
+
     def test_new_project_cleans_source_before_processing(self):
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp)
@@ -207,7 +229,12 @@ class MediaTests(unittest.TestCase):
                 "-f", "lavfi", "-i", "sine=frequency=440:duration=1",
                 "-i", str(captions), "-map", "0:v", "-map", "1:a", "-map", "2:s", "-map", "2:s",
                 "-metadata:s:s:0", "language=eng", "-metadata:s:s:1", "language=zho",
-                "-vf", "drawbox=x=40:y=96:w=80:h=8:color=white:t=fill",
+                "-vf", "drawbox=x=36:y=76:w=88:h=44:color=0x606060:t=fill,"
+                       "drawbox=x=38:y=93:w=84:h=15:color=black:t=fill,"
+                       "drawbox=x=40:y=96:w=80:h=8:color=white:t=fill,"
+                       "drawbox=x=40:y=92:w=80:h=18:color=white:t=fill:enable='gte(t,0.5)',"
+                       "drawbox=x=43:y=95:w=74:h=12:color=black:t=fill:enable='gte(t,0.5)',"
+                       "drawbox=x=26:y=96:w=8:h=8:color=0x606060:t=fill",
                 "-c:v", "libx264", "-c:a", "aac", "-c:s", "mov_text", str(source),
             ])
             original = source.read_bytes()
@@ -231,7 +258,19 @@ class MediaTests(unittest.TestCase):
                     pixel = media.ffmpeg(["-i", str(cleaned), "-vf", "crop=2:2:80:100,format=gray",
                                           "-frames:v", "1", "-f", "rawvideo", "pipe:1"])
                     self.assertEqual(len(pixel), 4)
-                    self.assertTrue(all(value < 20 if region else value > 220 for value in pixel))
+                    self.assertTrue(all(85 <= value <= 115 if region else value > 220 for value in pixel))
+                    outline = media.ffmpeg(["-i", str(cleaned), "-vf", "crop=2:2:80:104,format=gray",
+                                            "-frames:v", "1", "-f", "rawvideo", "pipe:1"])
+                    self.assertEqual(len(outline), 4)
+                    self.assertTrue(all(85 <= value <= 115 if region else value < 20 for value in outline))
+                    dark_fill = media.ffmpeg(["-ss", "0.6", "-i", str(cleaned), "-vf", "crop=2:2:80:100,format=gray",
+                                              "-frames:v", "1", "-f", "rawvideo", "pipe:1"])
+                    self.assertEqual(len(dark_fill), 4)
+                    self.assertTrue(all(85 <= value <= 115 if region else value < 20 for value in dark_fill))
+                    detail = media.ffmpeg(["-i", str(cleaned), "-vf", "crop=2:2:28:98,format=gray",
+                                           "-frames:v", "1", "-f", "rawvideo", "pipe:1"])
+                    self.assertEqual(len(detail), 4)
+                    self.assertTrue(all(85 <= value <= 115 for value in detail))
                     engine.dispatch({"action": "update_project", "job_id": project["id"],
                                      "presentation": {"subtitles": {"enabled": False}}})
                     reopened = engine.dispatch({"action": "get_job", "job_id": project["id"]})

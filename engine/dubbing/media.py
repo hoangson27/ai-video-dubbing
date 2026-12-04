@@ -208,8 +208,56 @@ class Media:
             left, top = max(2, round(width * x)), max(2, round(height * y))
             right, bottom = min(width - 2, round(width * (x + w))), min(height - 2, round(height * (y + h)))
             if right - left >= 4 and bottom - top >= 4:
-                filters = ["-vf", f"delogo=x={left}:y={top}:w={right-left}:h={bottom-top}",
-                           "-c:v:0", "libx264", "-crf", "18", "-preset", "fast", "-fps_mode", "passthrough"]
+                # Reconstruct each masked stroke from nearby pixels, without stretching
+                # the edges of the subtitle rectangle across the picture.
+                radius = max(5, min(14, round(height / 110)))
+                neighborhood = f"median=radius={radius}:radiusV={radius}:percentile=0"
+                # Close gaps left by anti-aliasing, then include dark outlines and offset shadows.
+                closing_radius = max(7, radius)
+                outline_radius = max(4, round(radius * .65))
+                dilation_radius = closing_radius + outline_radius
+                glyph_mask = (
+                    f"median=radius={dilation_radius}:radiusV={dilation_radius}:percentile=1,"
+                    f"median=radius={closing_radius}:radiusV={closing_radius}:percentile=0"
+                )
+                pixel_format = "yuv444p" if width % 2 or height % 2 else "yuv420p"
+                fill_radius = radius * 6
+                fill_sigma = radius * 2
+                fill_left, fill_top = max(0, left - fill_radius), max(0, top - fill_radius)
+                fill_right, fill_bottom = min(width, right + fill_radius), min(height, bottom + fill_radius)
+                fill_width, fill_height = fill_right - fill_left, fill_bottom - fill_top
+                # The restored background is low-frequency. Reduce only masked color and
+                # reference weights, keeping glyph detection and compositing at full size.
+                reduced = fill_width >= 640 and fill_height >= 120
+                shrink = f"scale={fill_width // 2}:{fill_height // 2}:flags=area," if reduced else ""
+                expand = f"scale={fill_width}:{fill_height}:flags=bilinear," if reduced else ""
+                sigma = fill_sigma / 2 if reduced else fill_sigma
+                graph = (
+                    "format=yuv444p,split[original][band];"
+                    f"[band]crop={fill_width}:{fill_height}:{fill_left}:{fill_top},split[fill][scan];"
+                    f"[scan]crop={right-left}:{bottom-top}:{left-fill_left}:{top-fill_top},"
+                    "format=gray,split[ink][near];"
+                    f"[near]{neighborhood}[dark];"
+                    "[ink][dark]blend=all_expr='if(gte(A,150)*gte(A-B,55),255,0)',"
+                    f"{glyph_mask},split[display_mask][exclude];"
+                    f"[display_mask]pad={width}:{height}:{left}:{top}:black,split=3[y][u][v];"
+                    "[y][u][v]mergeplanes=0x001020:yuv444p[fullmask];"
+                    # Work on full-range RGB with 16-bit weights. Quantizing the numerator
+                    # and denominator before division produces colored rings in dense masks.
+                    f"[exclude]pad={fill_width}:{fill_height}:{left-fill_left}:{top-fill_top}:black,split=3[g][b][r];"
+                    "[g][b][r]mergeplanes=0x001020:gbrp,format=gbrp16le,"
+                    "lutrgb=r='if(gte(val,32768),0,65535)':g='if(gte(val,32768),0,65535)':b='if(gte(val,32768),0,65535)',"
+                    "split[weight][normalizer];"
+                    "[fill]format=gbrp16le,split[color][zero];"
+                    "[zero]lutrgb=r=0:g=0:b=0[black];"
+                    f"[black][color][weight]maskedmerge,{shrink}gblur=sigma={sigma}:steps=3[sum];"
+                    f"[normalizer]{shrink}gblur=sigma={sigma}:steps=3[total];"
+                    f"[sum][total]blend=all_expr='clip(A*65535/max(B,1),0,65535)',{expand}format=yuv444p,"
+                    f"pad={width}:{height}:{fill_left}:{fill_top}:black[restored];"
+                    f"[original][restored][fullmask]maskedmerge,format={pixel_format}"
+                )
+                filters = ["-vf", graph,
+                           "-c:v:0", "libx264", "-crf", "18", "-preset", "veryfast", "-fps_mode", "passthrough"]
         if not filters and not metadata["has_subtitle_tracks"]:
             return None
         with tempfile.TemporaryDirectory(dir=directory) as temp:
