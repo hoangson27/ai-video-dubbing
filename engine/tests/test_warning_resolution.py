@@ -1,5 +1,4 @@
-"""Automatic repair is measured, bounded and reversible, including manual text."""
-import copy
+"""Automatic repair is measured and bounded, including manual text."""
 import json
 import unittest
 from pathlib import Path
@@ -31,10 +30,10 @@ class WarningResolutionTests(unittest.TestCase):
         self.job['segments'][0].update(translation='This is an English sentence.', translation_manual=True)
         self.engine.jobs.save(self.job)
 
-    def test_auto_repair_changes_manual_translation_with_owned_undo_and_keeps_files(self):
+    def test_auto_repair_applies_translation_without_creating_backup(self):
         self.save_problem()
-        before = copy.deepcopy(self.job)
-        old_audio = Path(before['segments'][0]['audio_path'])
+        directory = self.engine.jobs.directory(self.identity)
+        old_audio = Path(self.job['segments'][0]['audio_path'])
         old_audio_bytes = old_audio.read_bytes()
         done = self.engine.dispatch({'action': 'resolve_warnings', 'job_id': self.identity})
         self.assertEqual(done['segments'][0]['translation'], 'Việt 0')
@@ -42,14 +41,18 @@ class WarningResolutionTests(unittest.TestCase):
         self.assertEqual(done['warning_resolution']['summary']['blocked'], 0)
         self.assertGreater(done['warning_resolution']['summary']['fixed'], 0)
         self.assertEqual(old_audio.read_bytes(), old_audio_bytes)
-        history = done['warning_resolution_history'][-1]
-        restored = self.engine.dispatch({'action': 'restore_warning_resolution', 'job_id': self.identity,
-                                         'resolution_id': history['id']})
-        for field in ('text', 'translation', 'translation_manual', 'audio_path'):
-            self.assertEqual(restored['segments'][0][field], before['segments'][0][field])
         self.assertTrue(Path(done['segments'][0]['audio_path']).is_file())
-        self.assertEqual(restored['exports'], before['exports'])
-        self.assertEqual(restored['warning_resolution']['state'], 'restored')
+        self.assertEqual(done['exports'], self.job['exports'])
+        self.assertNotIn('warning_resolution_history', done)
+        self.assertNotIn('snapshot_id', done['warning_resolution'])
+        self.assertFalse(list((directory / 'logs').glob('warning-before-*.json')))
+
+    def test_synthesis_fixes_warnings_without_an_explicit_repair_request(self):
+        self.save_problem()
+        done = self.engine.dispatch({'action': 'run_stage', 'job_id': self.identity, 'stage': 'synthesize'})
+        self.assertEqual(done['segments'][0]['translation'], 'Việt 0')
+        self.assertEqual(done['stages']['synthesize']['status'], 'ready')
+        self.assertFalse(list((Path(done['directory']) / 'logs').glob('warning-before-*.json')))
 
     def test_unresolved_source_warning_stays_visible_while_other_issues_are_repaired(self):
         self.save_problem()
@@ -66,12 +69,23 @@ class WarningResolutionTests(unittest.TestCase):
                             and item['reason'] for item in remaining))
         self.assertEqual(done['warning_resolution']['state'], 'needs_review')
 
-    def test_unknown_restore_id_cannot_select_arbitrary_snapshot(self):
-        before = self.engine.jobs.load(self.identity)
-        with self.assertRaisesRegex(ValueError, 'lịch sử|đợt xử lý|khôi phục'):
+    def test_project_ignores_retired_undo_metadata(self):
+        directory = self.engine.jobs.directory(self.identity)
+        manifest = directory / 'project.json'
+        saved = json.loads(manifest.read_bytes())
+        saved['warning_resolution_history'] = [{'id': 'old-run', 'snapshot_path': '../old-backup.json'}]
+        saved['warning_resolution'] = {'state': 'restored', 'snapshot_id': 'old-run'}
+        manifest.write_text(json.dumps(saved), encoding='utf-8')
+        opened = self.engine.dispatch({'action': 'get_job', 'job_id': self.identity})
+        self.assertEqual(opened['segments'][0]['translation'], self.job['segments'][0]['translation'])
+        self.assertNotIn('warning_resolution_history', opened)
+        self.assertNotIn('snapshot_id', opened['warning_resolution'])
+        self.assertEqual(json.loads(manifest.read_bytes()), saved)
+        with self.assertRaisesRegex(ValueError, 'không hợp lệ'):
             self.engine.dispatch({'action': 'restore_warning_resolution', 'job_id': self.identity,
-                                 'resolution_id': '../../project.json'})
-        self.assertEqual(self.engine.jobs.load(self.identity)['segments'], before['segments'])
+                                  'resolution_id': 'old-run'})
+        self.engine.jobs.save(self.engine.jobs.load(self.identity))
+        self.assertNotIn('warning_resolution_history', json.loads(manifest.read_bytes()))
 
     def test_missing_helper_leaves_overflow_and_blocks_publish_without_infinite_retries(self):
         self.job['options'].update(auto_resolve_warnings=True, fit_speech_to_cues=True)

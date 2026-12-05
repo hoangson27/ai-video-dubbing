@@ -14,7 +14,6 @@ import TranscriptEditor from './components/TranscriptEditor.vue'
 import CueComparison from './components/CueComparison.vue'
 import TranslationReview from './components/TranslationReview.vue'
 import TimingReview from './components/TimingReview.vue'
-import WarningResolution from './components/WarningResolution.vue'
 import PresentationEditor from './components/PresentationEditor.vue'
 import ProjectOptions from './components/ProjectOptions.vue'
 import ProjectLibrary from './components/ProjectLibrary.vue'
@@ -232,15 +231,6 @@ function rememberSourcePosition(url: string, time: number) {
 }
 const processing = computed(() => activity.value === 'run' || activity.value === 'export')
 const allDirty = computed(() => editorDirty.value || sourceDirty.value || projectDirty.value || presentationDirty.value)
-const warningActionBlock = computed(() => {
-  const job = currentJob.value
-  if (!job || job.legacy) return 'Mở dự án để xử lý cảnh báo.'
-  if (!ready.value) return 'Kiểm tra thiết lập hệ thống trước khi xử lý.'
-  if (allDirty.value) return 'Lưu các thay đổi trước khi xử lý cảnh báo.'
-  if (!automaticWarningsEnabled(job.options)) return 'Bật Xử lý tự động cảnh báo để tiếp tục.'
-  return job.segments.length ? '' : 'Nhận dạng hoặc nhập lời gốc trước khi xử lý cảnh báo.'
-})
-const warningRestoreBlock = computed(() => allDirty.value ? 'Lưu các thay đổi trước khi hoàn tác đợt xử lý.' : '')
 const runDisabledReason = computed(() => {
   if (!currentJob.value) return 'Chọn video để bắt đầu.'
   if (busy.value) return 'Chờ tác vụ hiện tại hoàn tất.'
@@ -331,7 +321,7 @@ function isTimingPause(job: Job) {
   return job.status === 'paused' && (job.pause_reason === 'timing_review_required' || job.stages?.align?.reason === 'timing_review_required')
 }
 function stageResultMessage(job: Job) {
-  if (job.status === 'paused' && job.warning_resolution?.state === 'needs_review') return warningResultMessage(job)
+  if (job.status === 'paused' && job.pause_reason === 'warning_review_required') return 'Kiểm tra lời gốc, bản dịch và giọng đọc trước khi tiếp tục.'
   return isTimingPause(job) ? 'Cần xử lý thời gian. Mở Căn lời đọc để rà soát các đoạn cần xử lý.'
     : job.status === 'paused' ? 'Đã lưu và tạm dừng.' : 'Đã lưu kết quả bước này.'
 }
@@ -823,31 +813,15 @@ function saveAlignmentPreference(event: Event) {
     options.value.fit_speech_to_cues = updated.options.fit_speech_to_cues ?? false
     options.value.auto_resolve_warnings = automaticWarningsEnabled(updated.options)
     resultMedia.value = null
-    if (!enabled) { hint.value = 'Đã tắt xử lý tự động cảnh báo.'; return }
-    if (!updated.segments.length) {
-      hint.value = 'Đã lưu. Đang chờ lời gốc; tự xử lý cảnh báo trước khi tạo giọng và đồng bộ tiếp theo.'
-      return
-    }
-    if (allDirty.value || !ready.value) { hint.value = 'Đã lưu. Lưu các thay đổi và kiểm tra thiết lập trước khi xử lý cảnh báo.'; return }
-    await resolveWarningJob(updated)
+    if (enabled && updated.segments.length && !allDirty.value && ready.value) await resolveWarningJob(updated)
   }, { action: 'save-alignment', target: job.id, label: 'Đang lưu tùy chọn xử lý cảnh báo…' })
 }
 
-function warningResultMessage(job: Job) {
-  const report = job.warning_resolution
-  if (!report) return isTimingPause(job) ? 'Còn lỗi thời gian cần xử lý; kết quả đã được lưu.' : 'Đã lưu kết quả xử lý cảnh báo.'
-  if (job.status === 'cancelled') return 'Đã dừng xử lý cảnh báo; kết quả đã lưu được giữ lại.'
-  if (report.state === 'paused' || (job.status === 'paused' && report.state !== 'needs_review')) return 'Đã lưu và tạm dừng xử lý cảnh báo.'
-  return `Đã sửa ${report.summary.fixed} mục; còn ${report.summary.remaining} mục. Xem kết quả xử lý cảnh báo để biết lý do.`
-}
-
 async function resolveWarningJob(job: Job) {
-  operation.value = { action: 'resolve-warnings', target: job.id, label: 'Đang xử lý cảnh báo…' }
   freezePreviousTiming(job)
   progress.value = 0
   progressCue.value = null
   logs.value = []
-  processMessage.value = 'Đang kiểm tra và xử lý các nhóm cảnh báo…'
   canCancel.value = true
   cancelling.value = false
   pausing.value = false
@@ -860,39 +834,14 @@ async function resolveWarningJob(job: Job) {
     options.value = { ...updated.options }
     projectSettings.value = { ...settings.value, ...updated.settings }
     pendingProjectByJob.delete(job.id)
-    processMessage.value = warningResultMessage(updated)
-    hint.value = processMessage.value
   } catch (cause) {
     try { storeJob(await engine(settings.value, 'get_job', { job_id: job.id })) } catch { /* Preserve the original failure. */ }
     if (currentJob.value?.status !== 'cancelled') throw cause
-    hint.value = 'Đã dừng xử lý cảnh báo; kết quả đã lưu được giữ lại.'
   } finally {
     canCancel.value = false
     cancelling.value = false
     pausing.value = false
   }
-}
-
-function resolveWarnings() {
-  const job = currentJob.value
-  if (!job || busy.value || warningActionBlock.value) return
-  return perform('run', () => resolveWarningJob(job), { action: 'resolve-warnings', target: job.id, label: 'Đang xử lý cảnh báo…' })
-}
-
-function restoreWarningResolution(id: string) {
-  const job = currentJob.value
-  if (!job || job.legacy || busy.value || warningRestoreBlock.value || !job.warning_resolution_history?.some((entry) => entry.id === id && !entry.restored && entry.state !== 'restored')) return
-  return perform('project', async () => {
-    const restored = await engine(settings.value, 'restore_warning_resolution', { job_id: job.id, resolution_id: id })
-    storeJob(restored)
-    options.value = { ...restored.options }
-    projectSettings.value = { ...settings.value, ...restored.settings }
-    pendingProjectByJob.delete(job.id)
-    segmentAudio.value = null
-    groupAudio.value = null
-    resultMedia.value = null
-    hint.value = 'Đã khôi phục dữ liệu trước đợt xử lý. Các tệp âm thanh và bản xuất vẫn được giữ.'
-  }, { action: 'restore-warning-resolution', target: job.id, label: 'Đang hoàn tác đợt xử lý…' })
 }
 
 async function runSpeechAction(action: 'propose_spoken_text' | 'apply_spoken_text' | 'clear_spoken_text', segment: Segment, reapprove = false) {
@@ -1505,7 +1454,6 @@ onBeforeUnmount(() => {
           </template>
 
           <template v-else-if="activeColumn === 'source' || activeColumn === 'translation' || activeColumn === 'voice'">
-            <WarningResolution v-if="activeColumn === 'voice' && currentJob && (currentJob.warning_resolution || currentJob.warning_resolution_history?.length)" :job="currentJob" :busy="busy" :restore-block="warningRestoreBlock" :restoring="isLoading('restore-warning-resolution', currentJob.id)" @restore="restoreWarningResolution" />
             <TranscriptEditor :operation="operation" :preview-loading-id="segmentLoadingId" v-model:drafts="drafts" v-model:source-drafts="sourceDrafts" v-model:follow-enabled="followColumns" synchronized-follow :view="activeColumn" :selected-id="selectedCueId" :review-details="activeColumn === 'translation'" embedded :job="currentJob" :busy="busy" :ready="ready" :export-ready="exportReady" :dirty="allDirty" :text-options-dirty="textOptionsDirty" :processing="processing" :active-stage="stage" :progress-id="progressCue?.id" :audio="comparisonCue ? null : segmentAudio" :pausing="pausing"
               @select="selectCue" @seek="seekCue" @compare="openComparison" @open-source="openCueInVideo" @save="editSegment('save', $event)" @translate="editSegment('translate', $event)" @regenerate="editSegment('regenerate', $event)" @preview="previewSegment" @export="exportJob" @save-source="editSource" @import-audio="importArtifact('synthesize', $event.id)" @confirm-manual-take="confirmManualTake" @pause="pause" @voice-gender="setSegmentVoice" @review="openReview" @home="focusColumn('video')" @history="navigate('projects')" @audio-error="error = 'Không phát được âm thanh của đoạn này.'">
               <template v-if="activeColumn === 'voice' && currentJob?.artifacts?.dubbed" #extras>
@@ -1555,8 +1503,7 @@ onBeforeUnmount(() => {
                     aria-describedby="warning-processing-note" @change="saveAlignmentPreference" />
                   <strong>Xử lý tự động cảnh báo</strong>
                 </label>
-                <p id="warning-processing-note" class="micro">Tự kiểm tra, sửa lời gốc/bản dịch/lời đọc, tạo lại giọng và căn thời gian. Lưu lịch sử để hoàn tác; mục chưa sửa được vẫn có lý do. Bật khi đã có lời gốc sẽ bắt đầu xử lý.</p>
-                <button class="btn small" :disabled="busy || !!warningActionBlock" :title="warningActionBlock" :aria-busy="isLoading('resolve-warnings', currentJob.id)" @click="resolveWarnings"><LoadingSpinner v-if="isLoading('resolve-warnings', currentJob.id)" />{{ isLoading('resolve-warnings', currentJob.id) ? 'Đang xử lý cảnh báo…' : 'Xử lý cảnh báo ngay' }}</button>
+                <p id="warning-processing-note" class="micro">Tự kiểm tra và sửa lời gốc, bản dịch, giọng đọc và thời gian. Bật khi đã có lời gốc sẽ bắt đầu xử lý.</p>
               </div>
               <p v-if="runBlock('synthesize') && runBlock('align')" class="micro action-reason">{{ runBlock('synthesize') }}</p>
               <button class="btn primary" :disabled="!!runBlock('synthesize')" :aria-busy="isStageLoading('synthesize')" @click="runStage('synthesize', rerun('synthesize'))"><LoadingSpinner v-if="isStageLoading('synthesize')" />{{ isStageLoading('synthesize') ? 'Đang tạo giọng…' : rerun('synthesize') ? 'Tạo lại toàn bộ giọng' : 'Tạo giọng đọc' }}</button>

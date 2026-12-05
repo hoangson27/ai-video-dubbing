@@ -316,7 +316,6 @@ test('project actions and artifact picker keep the native bridge contract', asyn
     await engine(workflow.defaultSettings, 'open_project', { path: 'D:\\project' })
     await engine(workflow.defaultSettings, 'relink_source', { job_id: project.id, source: 'D:\\moved-video.mp4' })
     await engine(workflow.defaultSettings, 'resolve_warnings', { job_id: project.id })
-    await engine(workflow.defaultSettings, 'restore_warning_resolution', { job_id: project.id, resolution_id: 'owned-resolution' })
     assert.equal(calls[0][1].request.copy_source, true)
     assert.equal(calls[1][1].request.force, true)
     assert.equal(calls[2][1].request.mode, 'manual')
@@ -325,7 +324,6 @@ test('project actions and artifact picker keep the native bridge contract', asyn
     assert.equal(calls[5][1].request.path, 'D:\\project')
     assert.equal(calls[6][1].request.source, 'D:\\moved-video.mp4')
     assert.equal(calls[7][1].request.action, 'resolve_warnings')
-    assert.equal(calls[8][1].request.resolution_id, 'owned-resolution')
   } finally {
     if (previousWindow === undefined) delete globalThis.window
     else globalThis.window = previousWindow

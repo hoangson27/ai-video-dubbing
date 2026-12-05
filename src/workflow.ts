@@ -186,21 +186,6 @@ export interface Options {
   female_voice?: string
 }
 
-export interface WarningResolutionSummary { total: number; fixed: number; remaining: number; attempted: number; blocked: number }
-export interface WarningResolutionItem { segment_id?: string; code: string; status: 'pending' | 'fixed' | 'unresolved'; reason: string; action?: string }
-export interface WarningResolution {
-  version: string | number
-  id: string
-  state: 'running' | 'paused' | 'completed' | 'needs_review' | 'failed' | 'restored'
-  phase: string
-  summary: WarningResolutionSummary
-  items: WarningResolutionItem[]
-  snapshot_id?: string
-  created: number
-  finished?: number
-}
-export interface WarningResolutionHistory { id: string; state: string; created: number; summary?: WarningResolutionSummary; restored?: boolean }
-
 export function automaticWarningsEnabled(options?: Partial<Options>) {
   return options?.auto_resolve_warnings ?? options?.fit_speech_to_cues ?? false
 }
@@ -264,8 +249,6 @@ export interface Job {
   review_count?: number
   text_quality_summary?: TextQualitySummary
   timing_quality_summary?: TimingQualitySummary
-  warning_resolution?: WarningResolution | null
-  warning_resolution_history?: WarningResolutionHistory[]
   speech_groups?: SpeechGroup[]
   text_profile_proposal?: TextProfileProposal | null
   text_profile_request_count?: number

@@ -752,59 +752,44 @@ test('enabling warning processing saves then resolves once within the same cance
   await pending
   assert.equal(app.busy.value, false)
   assert.equal(app.error.value, '')
-  assert.match(app.processMessage.value, /thời gian/)
+  assert.equal(app.hint.value, '')
   assert.equal(app.currentJob.value.options.fit_speech_to_cues, true)
-})
-
-test('manual warning resolution and undo preserve unsaved drafts and reject unlisted history IDs', async () => {
-  const { app, first, calls } = appState()
-  first.options = { ...app.options.value, auto_resolve_warnings: true }
-  first.warning_resolution_history = [{ id: 'owned-run', state: 'completed', created: 1 }]
-  app.showJob(first)
-  app.options.value.style = 'Unsaved style'
-  await app.resolveWarnings()
-  await app.restoreWarningResolution('owned-run')
-  assert.deepEqual(calls, [])
-  assert.equal(app.options.value.style, 'Unsaved style')
-  app.options.value.style = first.options.style
-  await app.restoreWarningResolution('unknown-run')
-  assert.deepEqual(calls, [])
 })
 
 test('warning processing preserves pause and cancel control and finishes with saved outcome state', async () => {
   for (const control of ['pause', 'cancel']) {
     const waiting = deferred(), nativeControls = []
-    const { app, first, calls } = appState(undefined, () => waiting.promise, {
+    const { app, first, calls } = appState(undefined, (action) => action === 'update_project'
+      ? { ...first, options: { ...first.options, auto_resolve_warnings: true, fit_speech_to_cues: true } }
+      : waiting.promise, {
       pauseEngine: async () => nativeControls.push('pause'), cancelEngine: async () => nativeControls.push('cancel'),
     })
-    first.options = { ...app.options.value, auto_resolve_warnings: true }
+    first.options = { ...app.options.value, auto_resolve_warnings: false, fit_speech_to_cues: false }
     first.segments = [{ id: 'cue', start: 0, end: 1, text: 'Source', translation: 'Bản dịch' }]
     app.drafts.value = {}; app.sourceDrafts.value = {}
     app.report.value = { ready: true, checks: [], voices: [], hardware: { gpus: [] } }
     app.showJob(first)
-    const processing = app.resolveWarnings()
-    assert.deepEqual(calls, [{ action: 'resolve_warnings', job_id: first.id }])
+    const processing = app.saveAlignmentPreference({ target: { checked: true } })
+    await settled()
+    assert.deepEqual(calls.map((call) => call.action), ['update_project', 'resolve_warnings'])
     assert.equal(app.canCancel.value, true)
     await app[control]()
     assert.deepEqual(nativeControls, [control])
-    waiting.resolve({ ...first, status: control === 'pause' ? 'paused' : 'cancelled', warning_resolution: {
-      version: 1, id: 'run', state: 'paused', phase: 'translation', created: 1,
-      summary: { total: 1, fixed: 0, remaining: 1, attempted: 1, blocked: 0 }, items: [],
-    } })
+    const status = control === 'pause' ? 'paused' : 'cancelled'
+    waiting.resolve({ ...app.currentJob.value, status })
     await processing
     assert.equal(app.canCancel.value, false)
     assert.equal(app.busy.value, false)
-    assert.equal(app.currentJob.value.warning_resolution.state, 'paused')
-    assert.match(app.hint.value, /tạm dừng|Đã dừng/)
+    assert.equal(app.currentJob.value.status, status)
   }
 })
 
-test('enabling fitting before audio is ready saves the preference and explains the next synthesis', async () => {
-  const { app, calls, first } = appState(undefined, (action) => ({ ...first, options: { ...first.options, fit_speech_to_cues: true } }))
+test('enabling warning handling before source text is ready saves the preference silently', async () => {
+  const { app, calls, first } = appState(undefined, () => ({ ...first, options: { ...first.options, fit_speech_to_cues: true } }))
   app.showJob(first)
   await app.saveAlignmentPreference({ target: { checked: true } })
   assert.deepEqual(calls.map((call) => call.action), ['update_project'])
-  assert.match(app.hint.value, /chờ.*giọng|giọng.*tiếp theo/i)
+  assert.equal(app.hint.value, '')
   app.showJob(app.currentJob.value)
   await settled()
   assert.equal(calls.length, 1, 'Opening the saved preference must never schedule another alignment')

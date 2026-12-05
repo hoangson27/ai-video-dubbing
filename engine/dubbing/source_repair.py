@@ -1,7 +1,7 @@
 """Bounded, evidence-based source warning repair with stable cue IDs.
 
-The caller owns the pre-run undo snapshot. This adapter stores completed model
-evidence before cancellation can be observed and never guesses word timestamps.
+This adapter stores completed model evidence for resuming after cancellation
+and uses verified word timestamps.
 """
 import math
 import uuid
@@ -215,7 +215,7 @@ def repair_source_warnings(engine, job, issues):
                                                        engine.log, checkpoint=engine.checkpoint, detailed=True)
                     # Persist the complete response before cancellation-sensitive checkpoint/logging.
                     write_json(receipt, {'version': VERSION, 'key': key, 'window': [start, end], 'identity': identity,
-                                         'before': before, 'recognized': recognized})
+                                         'recognized': recognized})
                 finally:
                     temporary.unlink(missing_ok=True)
             engine.checkpoint()

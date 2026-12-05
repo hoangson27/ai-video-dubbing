@@ -147,7 +147,9 @@ class SourceRepairTests(unittest.TestCase):
         self.assertEqual(self.job['segments'], before)
         receipts = list((self.directory / '03-transcript').glob('source-repair-*.json'))
         self.assertEqual(len(receipts), 1)
-        self.assertEqual(json.loads(receipts[0].read_text(encoding='utf-8'))['recognized'], response)
+        receipt = json.loads(receipts[0].read_text(encoding='utf-8'))
+        self.assertEqual(receipt['recognized'], response)
+        self.assertNotIn('before', receipt)
         self.assertFalse(list((self.directory / '03-transcript').glob('.source-repair-*.part.wav')))
         marker.unlink()
         with patch.object(providers, 'transcribe', side_effect=AssertionError('Response should be reused')):

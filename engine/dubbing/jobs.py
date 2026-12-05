@@ -274,9 +274,9 @@ class Jobs:
             for unit in receipt.get('units', []):
                 if unit.get('audio_path'):
                     unit['audio_path'] = convert(unit['audio_path'])
-        for resolution in job.get('warning_resolution_history', []):
-            if resolution.get('snapshot_path'):
-                resolution['snapshot_path'] = convert(resolution['snapshot_path'])
+        job.pop('warning_resolution_history', None)
+        if isinstance(resolution := job.get('warning_resolution'), dict):
+            resolution.pop('snapshot_id', None)
         job["artifacts"] = {key: convert(value) for key, value in job.get("artifacts", {}).items()}
         for item in job.get("exports", []):
             item["path"] = convert(item["path"])

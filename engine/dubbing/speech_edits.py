@@ -274,7 +274,7 @@ class SpeechEdits:
         self.boundary()
         return job
 
-    def apply_spoken_text(self, job, request):
+    def apply_spoken_text(self, job, request, *, record_history=True):
         segment = self.find_segment(job, request.get('segment_id'))
         refresh_speech_edits(job)
         proposal_key = request.get('proposal_key')
@@ -292,7 +292,7 @@ class SpeechEdits:
                 and prior.get('context_key') == context['context_key']):
             job['status'] = 'edited'
             return job
-        if isinstance(prior, dict):
+        if record_history and isinstance(prior, dict):
             segment.setdefault('speech_edit_history', []).append(dict(prior))
         base_key = digest('speech-approval-v1', context['context_key'], text, identity)
         segment['speech_override'] = dict(text=text, base_key=base_key, input_key=context['input_key'],
@@ -307,14 +307,15 @@ class SpeechEdits:
         self.boundary()
         return job
 
-    def clear_spoken_text(self, job, request):
+    def clear_spoken_text(self, job, request, *, record_history=True):
         segment = self.find_segment(job, request.get('segment_id'))
         self.checkpoint()
         override = segment.get('speech_override')
         if not isinstance(override, dict):
             job['status'] = 'edited'
             return job
-        segment.setdefault('speech_edit_history', []).append(dict(override, cleared=time.time()))
+        if record_history:
+            segment.setdefault('speech_edit_history', []).append(dict(override, cleared=time.time()))
         segment.pop('speech_override', None)
         _retire_audio(job, segment)
         refresh_speech_edits(job)

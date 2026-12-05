@@ -35,7 +35,6 @@ type EngineActions = {
   apply_spoken_text: { args: { job_id: string; segment_id: string; text: string; proposal_key?: string }; result: Job }
   clear_spoken_text: { args: { job_id: string; segment_id: string }; result: Job }
   resolve_warnings: { args: { job_id: string }; result: Job }
-  restore_warning_resolution: { args: { job_id: string; resolution_id: string }; result: Job }
   confirm_manual_take: { args: { job_id: string; segment_id: string; audio_path?: string }; result: Job }
   regenerate_segment: { args: { job_id: string; segment_id: string }; result: Job }
   export: { args: { job_id: string; verify_packets: boolean }; result: Job }

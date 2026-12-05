@@ -1,13 +1,11 @@
-"""Bounded, reversible automatic remediation of current warning evidence."""
+"""Bounded automatic remediation of current warning evidence."""
 import copy
-import re
 import time
-import uuid
 import wave
 from pathlib import Path
 
 from . import providers
-from .jobs import digest, file_digest, read_json, safe_tree, write_json
+from .jobs import digest
 
 VERSION = 'warning-resolution-v1'
 SOURCE_CODES = {'source_asr', 'source_boundary', 'source_overlap', 'timing_no_slot'}
@@ -78,19 +76,9 @@ class WarningWorkflow:
             if current['state'] == 'paused':
                 current['state'] = 'running'
             return current
-        identity = uuid.uuid4().hex
-        directory = self.jobs.directory(job['id'])
-        snapshot = directory / 'logs' / f'warning-before-{identity}.json'
-        before = copy.deepcopy(job)
-        for field in ('warning_resolution', 'warning_resolution_history', 'cancel_path', 'pending_output', '_segment_snapshot'):
-            before.pop(field, None)
-        write_json(snapshot, {'version': VERSION, 'job': self.jobs._paths(before, directory, True)})
-        entry = dict(id=identity, created=time.time(), state='running', snapshot_path=str(snapshot),
-                     snapshot_sha256=file_digest(snapshot))
-        job.setdefault('warning_resolution_history', []).append(entry)
         issues = collect_warning_issues(job)
-        state = dict(version=VERSION, id=identity, snapshot_id=identity, state='running', phase='source',
-                     created=entry['created'], items=[dict(issue, status='pending', reason='Chờ xử lý.') for issue in issues],
+        state = dict(version=VERSION, state='running', phase='source', created=time.time(),
+                     items=[dict(issue, status='pending', reason='Chờ xử lý.') for issue in issues],
                      summary=dict(total=len(issues), fixed=0, remaining=len(issues), attempted=0,
                                   blocked=sum(bool(issue['blocks']) for issue in issues)), attempts={})
         job['warning_resolution'] = state
@@ -164,14 +152,12 @@ class WarningWorkflow:
                 if attempt:
                     try:
                         text = validate_spoken_edit(row, job['options'], override.get('text'))
-                        self.apply_spoken_text(job, {'segment_id': row['id'], 'text': text})
+                        self.apply_spoken_text(job, {'segment_id': row['id'], 'text': text}, record_history=False)
                     except (ValueError, RuntimeError, OSError) as error:
                         if self._control_error(error):
                             raise
-                        # The new authorization permits restoring speech from
-                        # the current translation, with old edits recoverable.
-                        self.clear_spoken_text(job, {'segment_id': row['id']})
-                        attempt['reason'] = f'Đã giữ lời riêng cũ trong lịch sử và dùng bản dịch hiện tại: {error}'
+                        self.clear_spoken_text(job, {'segment_id': row['id']}, record_history=False)
+                        attempt['reason'] = f'Đã dùng bản dịch hiện tại: {error}'
             if manual_take_status(row, job['options']) in ('unconfirmed', 'invalid') or (
                     row.get('audio_manual') and row.get('audio_measurement_error')):
                 clear_selected_audio(row, require_confirmation=False)
@@ -223,8 +209,6 @@ class WarningWorkflow:
                                   attempted=sum(attempt['count'] for attempt in state['attempts'].values()), blocked=blocked))
         if error:
             state['error'] = str(error)
-        entry = next(row for row in job['warning_resolution_history'] if row['id'] == state['id'])
-        entry.update(state=state['state'], summary=copy.deepcopy(state['summary']), finished=state['finished'])
         state['input_key'] = repair_input_key(job)
         self._warning_save(job)
 
@@ -273,8 +257,7 @@ class WarningWorkflow:
                         proposal = row.get('speech_proposal', {})
                         if proposal.get('status') == 'proposed':
                             self.apply_spoken_text(job, {'segment_id': row['id'], 'text': proposal['text'],
-                                                        'proposal_key': proposal['base_key']})
-                            row['speech_override']['automatic_resolution_id'] = state['id']
+                                                        'proposal_key': proposal['base_key']}, record_history=False)
                             changed = True
                         else:
                             attempt['reason'] = proposal.get('reason') or 'Chưa có lời rút gọn hợp lệ.'
@@ -301,50 +284,9 @@ class WarningWorkflow:
             if isinstance(error, (ValueError, OSError, RuntimeError, providers.OllamaHTTPError)):
                 self._warning_finalize(job, error)
                 job['pause_reason'] = 'warning_review_required'
-                raise Paused('Đã xử lý các cảnh báo có thể sửa; còn mục cần kiểm tra trong báo cáo.') from error
+                raise Paused(str(error)) from error
             state.update(state='failed', error=str(error))
             self._warning_save(job)
             raise
         finally:
             self._warning_active = False
-
-    def restore_warning_resolution(self, job, request):
-        identity = request.get('resolution_id')
-        if not isinstance(identity, str) or not re.fullmatch('[0-9a-f]{32}', identity):
-            raise ValueError('ID đợt xử lý không có trong lịch sử khôi phục.')
-        entry = next((row for row in job.get('warning_resolution_history', []) if row.get('id') == identity), None)
-        if not entry or entry.get('restored'):
-            raise ValueError('Đợt xử lý không có trong lịch sử hoặc đã được khôi phục.')
-        directory = self.jobs.directory(job['id']).resolve()
-        path = directory / 'logs' / f'warning-before-{identity}.json'
-        safe_tree(path)
-        if Path(entry.get('snapshot_path', '')).resolve() != path or not path.is_file() or file_digest(path) != entry.get('snapshot_sha256'):
-            raise ValueError('Bản lưu trước đợt xử lý không hợp lệ để khôi phục.')
-        saved = read_json(path)
-        if saved.get('version') != VERSION or saved.get('job', {}).get('id') != job['id']:
-            raise ValueError('Bản lưu không thuộc lịch sử của dự án này.')
-        before = self.jobs._paths(saved['job'], directory, False)
-        if before.get('source_sha256') != job.get('source_sha256'):
-            raise ValueError('Nguồn dự án không khớp bản lưu khôi phục.')
-        fields = ('options', 'segments', 'metadata', 'stages', 'artifacts', 'output', 'warnings', 'translation_key',
-                  'translation_identity', 'speech_groups', 'speech_group_history', 'alignment_receipt',
-                  'timing_quality_summary', 'text_profile_proposal', 'translation_repair', 'audio_revision')
-        exports = list(before.get('exports', []))
-        known = {row['path'] for row in exports}
-        exports.extend(row for row in job.get('exports', []) if row['path'] not in known)
-        for field in fields:
-            job.pop(field, None)
-            if field in before:
-                job[field] = before[field]
-        job['exports'] = exports
-        for record in job['stages'].values():
-            if record.get('status') == 'running':
-                record['status'] = 'paused'
-        job.update(status='edited', error=None, revision=job.get('revision', 0) + 1)
-        job.pop('pause_reason', None)
-        entry.update(restored=time.time(), state='restored')
-        job['warning_resolution'] = dict(version=VERSION, id=identity, snapshot_id=identity, state='restored',
-            phase='finished', created=entry['created'], finished=time.time(), items=[],
-            summary=dict(total=0, fixed=0, remaining=0, attempted=0, blocked=0))
-        self.save_event(job)
-        self.boundary()

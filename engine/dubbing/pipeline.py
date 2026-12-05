@@ -333,7 +333,7 @@ class Engine(WarningWorkflow, TimingWorkflow, SpeechEdits, TextWorkflow, StageRu
             self.save_event(job)
             if action == "create_project":
                 return self.jobs.view(job)
-        elif action in {"run", "run_stage", "get_job", "export", "edit_segment", "edit_segments", "retranslate_segment", "regenerate_segment", "update_project", "edit_source_segment", "import_artifact", "migrate_project", "relink_source", "preview_presentation", "repair_translations", "propose_text_profile", "confirm_manual_take", "propose_spoken_text", "apply_spoken_text", "clear_spoken_text", "resolve_warnings", "restore_warning_resolution"}:
+        elif action in {"run", "run_stage", "get_job", "export", "edit_segment", "edit_segments", "retranslate_segment", "regenerate_segment", "update_project", "edit_source_segment", "import_artifact", "migrate_project", "relink_source", "preview_presentation", "repair_translations", "propose_text_profile", "confirm_manual_take", "propose_spoken_text", "apply_spoken_text", "clear_spoken_text", "resolve_warnings"}:
             job = self.jobs.load(request.get("job_id"))
         else:
             raise ValueError("Thao tác Python Engine không hợp lệ.")
@@ -360,8 +360,8 @@ class Engine(WarningWorkflow, TimingWorkflow, SpeechEdits, TextWorkflow, StageRu
                 self.propose_text_profile(job)
             elif action == 'confirm_manual_take':
                 self.confirm_manual_take(job, request)
-            elif action in ('resolve_warnings', 'restore_warning_resolution'):
-                getattr(self, action)(job, request)
+            elif action == 'resolve_warnings':
+                self.resolve_warnings(job, request)
             elif action in ('propose_spoken_text', 'apply_spoken_text', 'clear_spoken_text'):
                 getattr(self, action)(job, request)
             elif action == "preview_presentation":

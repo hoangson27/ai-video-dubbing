@@ -111,7 +111,7 @@ async function mountStudio(t, fixture = syntheticJob(), control = {}) {
           : row)
         return structuredClone(fixture)
       }
-      if (['repair_translations', 'propose_text_profile', 'update_project', 'confirm_manual_take', 'resolve_warnings', 'restore_warning_resolution'].includes(action)) {
+      if (['repair_translations', 'propose_text_profile', 'update_project', 'confirm_manual_take', 'resolve_warnings'].includes(action)) {
         assert.equal(args.job_id, fixture.id)
         await control.beforeTextAction?.(action, args, fixture)
         if (action === 'update_project') fixture.options = { ...fixture.options, ...args.options }
@@ -653,7 +653,7 @@ test('automatic warning handling can be chosen before voice creation without inv
   assert.equal(byTag(result, 'input').some((entry) => entry.props['aria-describedby'] === 'warning-processing-note'), false)
 })
 
-test('warning outcomes retain unresolved reasons and undo selects a recorded run without rerunning models', async (t) => {
+test('existing warning adjustment records have no report, manual action, or undo controls', async (t) => {
   const fixture = syntheticJob()
   fixture.options.auto_resolve_warnings = true
   fixture.warning_resolution = { version: 'warning-resolution-v1', id: 'latest', state: 'needs_review', phase: 'complete', created: 2,
@@ -663,42 +663,12 @@ test('warning outcomes retain unresolved reasons and undo selects a recorded run
       { segment_id: 'cue-3', code: 'source_asr', status: 'unresolved', reason: 'Nhận dạng lại vẫn chưa chắc chắn.' },
     ] }
   fixture.warning_resolution_history = [{ id: 'before', state: 'completed', created: 1 }, { id: 'latest', state: 'needs_review', created: 2 }]
-  const app = await mountStudio(t, fixture, { beforeTextAction(action, args, current) {
-    if (action === 'restore_warning_resolution') {
-      assert.equal(args.resolution_id, 'latest')
-      current.warning_resolution.state = 'restored'
-      current.warning_resolution_history.at(-1).restored = true
-    }
-  } })
+  const app = await mountStudio(t, fixture)
   await app.open()
   const voice = await app.step('voice')
-  assert.match(content(voice), /Đã sửa: 1.*Còn lại: 2/)
-  assert.match(content(voice), /Còn khác số liệu nguồn/)
-  assert.doesNotMatch(content(voice), /Đã xử lý hết/)
-  await app.click(button(voice, 'Hoàn tác đợt xử lý'))
-  assert.deepEqual(app.calls.filter((call) => call.action === 'restore_warning_resolution'), [{ action: 'restore_warning_resolution', job_id: fixture.id, resolution_id: 'latest' }])
+  assert.match(content(voice), /Xử lý tự động cảnh báo/)
+  assert.doesNotMatch(content(voice), /Kết quả xử lý cảnh báo|Hoàn tác đợt xử lý|Xử lý cảnh báo ngay/)
   assert.equal(app.calls.some((call) => ['run', 'run_stage', 'resolve_warnings'].includes(call.action)), false)
-})
-
-test('large warning reports render a bounded page and retain the remaining items on navigation', async (t) => {
-  const fixture = syntheticJob()
-  fixture.warning_resolution = { version: 1, id: 'large', state: 'needs_review', phase: 'complete', created: 1,
-    summary: { total: 123, fixed: 0, remaining: 123, attempted: 123, blocked: 0 },
-    items: Array.from({ length: 123 }, (_, index) => ({ segment_id: `cue-${index + 1}`, code: 'source_asr', status: 'unresolved', reason: `Cần kiểm tra mục ${index + 1}.` })),
-  }
-  const app = await mountStudio(t, fixture)
-  await app.open(); await app.step('voice')
-  const card = only(findAll(app.root, (entry) => entry.props['aria-label'] === 'Kết quả xử lý cảnh báo'), 'warning result card')
-  assert.equal(findAll(card, (entry) => entry.props['data-warning-result']).length, 50)
-  assert.match(content(card), /Cần kiểm tra mục 1\./)
-  assert.doesNotMatch(content(card), /Cần kiểm tra mục 51\./)
-  await app.click(button(card, 'Trang sau'))
-  assert.equal(findAll(card, (entry) => entry.props['data-warning-result']).length, 50)
-  assert.match(content(card), /Cần kiểm tra mục 51\./)
-  await app.click(button(card, 'Trang sau'))
-  assert.equal(findAll(card, (entry) => entry.props['data-warning-result']).length, 23)
-  assert.match(content(card), /Cần kiểm tra mục 123\./)
-  assert.equal(disabled(button(card, 'Trang sau')), true)
 })
 
 test('measured timing review opens from its compact summary and only errors block publishing', async (t) => {
