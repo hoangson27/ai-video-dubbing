@@ -11,6 +11,8 @@ from pathlib import Path
 RATE = 48_000
 MAX_FIT_SPEED = 1.30
 MAX_TAIL_GAP = .75
+MAX_START_SHIFT = .35
+MAX_EXTENDED_SHIFT = .75
 TIMING_TOLERANCE = round(RATE * .02)
 TIMING_VERSION = 'speech-timing-v1'
 _MEASUREMENT_CACHE = OrderedDict()
@@ -114,6 +116,8 @@ def _seconds_metrics(metrics):
                    required_speed=metrics['audio_frames'] / capacity if capacity else None,
                    shortage_seconds=metrics['missing_frames'] / RATE,
                    used_gap_seconds=metrics['used_gap_frames'] / RATE)
+    if 'start_shift_frames' in metrics:
+        metrics['start_shift_seconds'] = metrics['start_shift_frames'] / RATE
     if 'rendered_frames' in metrics:
         metrics['rendered_seconds'] = metrics['rendered_frames'] / RATE
     return metrics
@@ -160,7 +164,8 @@ def refresh_report(report):
     for receipt in report['quality'].values():
         current = receipt['findings']
         blocked = any(item['severity'] == 'error' for item in current)
-        adjusted = any(item['code'] in ('timing_gap_used', 'timing_speed_adjusted', 'timing_grouped') for item in current)
+        adjusted = any(item['code'] in ('timing_gap_used', 'timing_speed_adjusted', 'timing_grouped', 'timing_shifted', 'timing_stretched')
+                       for item in current)
         pending = receipt['status'] in ('pending', 'stale')
         if not pending:
             receipt['status'] = 'blocked' if blocked else 'adjusted' if adjusted else 'ready'
@@ -179,6 +184,50 @@ def refresh_report(report):
     return report
 
 
+def _schedule_starts(ordered, measurements, total, max_shift):
+    """Use adjacent gaps within a bounded shift, keeping fixed anchors for uncertain cues."""
+    starts = [round(row['start'] * RATE) for row in ordered]
+    ends = [round(row['end'] * RATE) for row in ordered]
+    shift = round(max_shift * RATE)
+    tail = round(MAX_TAIL_GAP * RATE)
+    lengths, earliest, latest = [], [], []
+    previous_end = 0
+    for i, row in enumerate(ordered):
+        start, end = starts[i], ends[i]
+        measured = measurements.get(row['id'])
+        next_start = starts[i + 1] if i + 1 < len(starts) else total
+        overlap = start < previous_end or next_start < end
+        previous_end = max(previous_end, end)
+        if (_valid_measurement(measured) and measured.get('audio_key') == row.get('audio_key')
+                and 0 <= start < end <= total and not overlap):
+            minimum = math.ceil(measured['frames'] / MAX_FIT_SPEED) + TIMING_TOLERANCE
+            allowed = 0 if row.get('audio_manual') else shift
+            first = max(0, start - allowed)
+            last = min(start + allowed, min(total, end + tail) - minimum)
+            if last >= first:
+                earliest.append(first)
+                latest.append(last)
+                lengths.append(minimum)
+                continue
+        earliest.append(start)
+        latest.append(start)
+        lengths.append(0)
+    for i in range(len(starts) - 2, -1, -1):
+        bound = min(latest[i], latest[i + 1] - lengths[i])
+        if bound >= earliest[i]:
+            latest[i] = bound
+        else:
+            earliest[i] = latest[i] = starts[i]
+            lengths[i] = 0  # Leave the blocker visible while scheduling the following cues.
+    scheduled, cursor = [], 0
+    for start, first, last, minimum in zip(starts, earliest, latest, lengths):
+        placed = max(min(start, last), first, cursor) if minimum and cursor <= last else start
+        scheduled.append(placed)
+        cursor = placed + minimum if minimum and cursor <= last else placed
+    # A locked cue is never moved; use the original plan on an inconsistent schedule.
+    return scheduled if all(a <= b for a, b in zip(scheduled, scheduled[1:])) else starts
+
+
 def build_plan(segments, duration, measurements, *, options=None, fit_speech_to_cues=False):
     """Plan complete input WAVs; no filesystem, speech preparation or model work."""
     total = round(duration * RATE)
@@ -187,12 +236,37 @@ def build_plan(segments, duration, measurements, *, options=None, fit_speech_to_
     options = dict(options or {})
     options['fit_speech_to_cues'] = bool(fit_speech_to_cues or options.get('fit_speech_to_cues'))
     ordered = sorted(segments, key=lambda row: (row['start'], row['end']))
+    starts = [round(row['start'] * RATE) for row in ordered]
+    report = _build_plan(ordered, starts, total, duration, measurements, options)
+    if options.get('auto_resolve_warnings') and options['fit_speech_to_cues']:
+        baseline = blocked_cues(report)
+        remaining = baseline
+        for limit in (MAX_START_SHIFT, MAX_EXTENDED_SHIFT):
+            if not remaining:
+                break
+            schedule = _schedule_starts(ordered, measurements, total, limit)
+            if schedule == starts:
+                continue
+            candidate = _build_plan(ordered, schedule, total, duration, measurements, options)
+            candidate_blocked = blocked_cues(candidate)
+            if candidate_blocked <= baseline and len(candidate_blocked) < len(remaining):
+                report, starts, remaining = candidate, schedule, candidate_blocked
+    return report
+
+
+def blocked_cues(report):
+    return {identity for identity, quality in report['quality'].items() if quality['status'] == 'blocked'}
+
+
+def _build_plan(ordered, starts, total, duration, measurements, options):
     report = dict(version=TIMING_VERSION, quality={}, slots=[], duration_frames=total)
     for index, segment in enumerate(ordered):
         following = ordered[index + 1] if index + 1 < len(ordered) else None
         ids = list(dict.fromkeys(segment.get('segment_ids') or [segment['id']]))
-        start, end = round(segment['start'] * RATE), round(segment['end'] * RATE)
-        next_start = round(following['start'] * RATE) if following else total
+        source_start, end = round(segment['start'] * RATE), round(segment['end'] * RATE)
+        start = starts[index]
+        next_start = starts[index + 1] if following else total
+        source_next = round(following['start'] * RATE) if following else total
         original = max(0, min(total, next_start, end) - start)
         capacity = max(0, min(total, next_start, end + round(MAX_TAIL_GAP * RATE)) - start)
         measurement = measurements.get(segment['id'])
@@ -200,12 +274,15 @@ def build_plan(segments, duration, measurements, *, options=None, fit_speech_to_
         frames = measurement['frames'] if measured else 0
         speed = min(MAX_FIT_SPEED, max(1., frames / capacity)) if capacity else 1.
         predicted = math.ceil(frames / speed - 1e-9)
-        metrics = dict(measured=measured, source_start_frames=start, source_end_frames=end,
+        metrics = dict(measured=measured, source_start_frames=source_start, source_end_frames=end,
                        original_frames=original, capacity_frames=capacity, audio_frames=frames,
                        predicted_frames=predicted, speed=speed, missing_frames=max(0, predicted - capacity),
-                       used_gap_frames=max(0, min(predicted, capacity) - original), rate=RATE)
+                       used_gap_frames=max(0, min(predicted, capacity) - original), rate=RATE,
+                       start_shift_frames=start - source_start)
         _seconds_metrics(metrics)
         dependency = timing_dependency(segment, following, duration, options)
+        if start != source_start or next_start != source_next:
+            dependency = _key(dependency, 'scheduled-v1', start, next_start)
         receipt_key = _key(dependency, measurement)
         for identity in ids:
             report['quality'][identity] = dict(version=TIMING_VERSION, key=receipt_key,
@@ -215,7 +292,7 @@ def build_plan(segments, duration, measurements, *, options=None, fit_speech_to_
                     next_start_frame=next_start, capacity_frames=capacity, speed=speed,
                     predicted_frames=predicted, audio_frames=frames, measurement=copy.deepcopy(measurement), metrics=metrics)
         report['slots'].append(slot)
-        if following and next_start < end:
+        if following and source_next < end:
             add_slot_finding(report, slot, 'source_overlap', 'warning', 'Mốc nguồn trùng thời gian với đoạn kế tiếp.',
                              'review_source_boundaries')
         invalid_slot = start < 0 or start >= total or end <= start or capacity <= 0
@@ -243,12 +320,16 @@ def build_plan(segments, duration, measurements, *, options=None, fit_speech_to_
         if predicted > capacity:
             add_slot_finding(report, slot, 'timing_overflow', 'error',
                              'Lời đọc vẫn vượt khung sau các điều chỉnh cho phép; audio được giữ đủ.',
-                             'review_source_boundaries' if next_start < end else 'review_spoken_text')
+                             'review_source_boundaries' if source_next < end else 'review_spoken_text')
             if start + predicted > min(total, next_start):
                 add_slot_finding(report, slot, 'timing_collision', 'error',
                                  'Audio sẽ đè đoạn kế tiếp hoặc vượt cuối video.', 'review_source_boundaries')
         if speed > 1:
             add_slot_finding(report, slot, 'timing_speed_adjusted', 'info', f'Dự kiến tăng tốc lời đọc {speed:.3f}×.', 'listen_audio')
+        if start != source_start:
+            add_slot_finding(report, slot, 'timing_shifted', 'info',
+                             f"Lời đọc dịch mốc {abs(metrics['start_shift_seconds']):.3f} giây để dùng khoảng trống.",
+                             'listen_audio')
         if metrics['used_gap_frames']:
             add_slot_finding(report, slot, 'timing_gap_used', 'info',
                              f"Dự kiến dùng thêm {metrics['used_gap_frames'] / RATE:.3f} giây khoảng nghỉ sau đoạn.", 'listen_audio')

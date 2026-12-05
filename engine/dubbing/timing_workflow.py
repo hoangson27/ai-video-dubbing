@@ -20,7 +20,8 @@ def alignment_input_key(job):
             spoken = None
         rows.append([row['id'], row['start'], row['end'], spoken, row.get('audio_path'),
                      row.get('audio_key'), row.get('audio_measurement'), row.get('audio_measurement_error'), selected_voice(row, options)])
-    return digest('alignment-input-v1', rows, (job.get('metadata') or {}).get('duration'),
+    version = 'alignment-input-elastic-v1' if options.get('elastic_timing') else 'alignment-input-v1'
+    return digest(version, rows, (job.get('metadata') or {}).get('duration'),
                   options.get('speed'), options.get('fit_speech_to_cues', False))
 
 
@@ -121,6 +122,14 @@ class TimingWorkflow:
         if (report.get('version') != TIMING_VERSION or report.get('summary', {}).get('blocked')
                 or report.get('summary', {}).get('pending') or not receipt.get('units')):
             return False
+        if report.get('elastic_spans'):
+            from .elastic_timing import alignment_timeline
+            try:
+                timeline = alignment_timeline(report, job['metadata']['duration'])
+                if (receipt.get('dubbed_measurement') or {}).get('frames') != timeline.output_frames:
+                    return False
+            except (ValueError, TypeError, KeyError):
+                return False
         expected_ids = [row['id'] for row in job.get('segments', [])]
         covered = [identity for unit in receipt['units'] for identity in unit.get('segment_ids', [unit['id']])]
         if len(covered) != len(set(covered)) or set(covered) != set(expected_ids):
@@ -230,7 +239,7 @@ class TimingWorkflow:
                 result.append(row)
         return result
 
-    def align_speech(self, job):
+    def align_speech(self, job, *, elastic=False):
         from .alignment import AlignmentNeedsReview, align
         from .pipeline import Paused
         from .speech_timing import build_plan, measure_audio
@@ -266,12 +275,23 @@ class TimingWorkflow:
             return refresh_report(report)
         render_rows = job['segments']
         if job['options'].get('fit_speech_to_cues') and base['summary']['blocked']:
-            render_rows = self.prepare_speech_groups(job, base)
+            grouped = self.prepare_speech_groups(job, base)
+            grouped_plan = build_plan(grouped, job['metadata']['duration'],
+                                      {row['id']: row.get('audio_measurement_error') or row.get('audio_measurement')
+                                       for row in grouped}, options=job['options'])
+            new_blockers = any(quality['status'] == 'blocked' and base['quality'][identity]['status'] != 'blocked'
+                               for identity, quality in grouped_plan['quality'].items())
+            if new_blockers:
+                for group in job.get('speech_groups', []):
+                    group['selected'] = False
+            else:
+                render_rows = grouped
         directory = self.jobs.directory(job['id']) / '06-aligned'
         destination = directory / f'dubbed-{uuid.uuid4().hex[:12]}.wav'
         try:
             result = align(render_rows, job['metadata']['duration'], destination, self.media.retime, self.checkpoint,
-                           fit_speech_to_cues=job['options'].get('fit_speech_to_cues', False), options=job['options'])
+                           fit_speech_to_cues=job['options'].get('fit_speech_to_cues', False), options=job['options'],
+                           elastic=elastic)
         except AlignmentNeedsReview as error:
             rebase(error.report)
             apply_timing_report(job, error.report)

@@ -6,6 +6,7 @@ import tempfile
 from pathlib import Path
 
 from .media import NO_WINDOW, input_format, resolve_tool
+from .speech_timing import RATE
 
 
 def _run(args, directory, length, checkpoint, on_progress):
@@ -54,7 +55,7 @@ def _run(args, directory, length, checkpoint, on_progress):
                     process.wait()
 
 
-def _validate(media, output, original, width, height, length, rendered, preview):
+def _validate(media, output, original, width, height, length, rendered, preview, timeline=None):
     exported = media.probe(output)
     if (exported["width"], exported["height"]) != (width, height):
         raise RuntimeError("Kích thước video xuất không khớp với thiết lập trình bày.")
@@ -67,16 +68,34 @@ def _validate(media, output, original, width, height, length, rendered, preview)
         raise RuntimeError("Video xuất bị thiếu âm thanh hoặc sai thời lượng.")
     # A VFR excerpt has its own local cadence; its average need not equal the
     # average over the whole source. Full-span exports still retain that check.
-    if not preview and fps and abs(exported["fps"] - fps) > max(0.03, 0.005 * fps):
+    if not preview and not timeline and fps and abs(exported["fps"] - fps) > max(0.03, 0.005 * fps):
         raise RuntimeError("Tốc độ khung hình xuất khác với nguồn.")
     expected_frames = original.get("video_frames", 0) if not preview else 0
     if expected_frames and exported.get("video_frames") and exported["video_frames"] != expected_frames:
         raise RuntimeError("Số khung hình xuất khác với nguồn.")
 
 
+def _elastic_audio(timeline, filters):
+    parts = list(timeline.audio_parts())
+    inputs = ''.join(f'[source{i}]' for i in range(len(parts)))
+    filters.append(f'[source_mix]asplit={len(parts)}{inputs}' if len(parts) > 1 else '[source_mix]anull[source0]')
+    for i, (start, stop, length) in enumerate(parts):
+        speed = (stop - start) / length
+        chain = [f'atrim=start_sample={start}:end_sample={stop}', 'asetpts=PTS-STARTPTS']
+        while speed < .5:
+            chain.append('atempo=0.5')
+            speed *= 2
+        if speed < 1:
+            chain.append(f'atempo={speed:.12f}')
+        chain.extend(('apad', f'atrim=end_sample={length}'))
+        filters.append(f'[source{i}]' + ','.join(chain) + f'[part{i}]')
+    outputs = ''.join(f'[part{i}]' for i in range(len(parts)))
+    filters.append(f'{outputs}concat=n={len(parts)}:v=0:a=1[original]' if len(parts) > 1 else '[part0]anull[original]')
+
+
 def render_presentation(media, source, metadata, dubbed, destination, presentation,
                         subtitle_path=None, audio_track=None, start=0.0, duration=None,
-                        checkpoint=None, on_progress=None):
+                        checkpoint=None, on_progress=None, timeline=None):
     """Mix source-quality audio and aligned speech; optionally burn ASS or preview.
 
     ``audio_track`` is the absolute source stream index. Progress is a fraction
@@ -93,7 +112,8 @@ def render_presentation(media, source, metadata, dubbed, destination, presentati
     if not isinstance(start, (int, float)) or isinstance(start, bool) or not math.isfinite(start) or start < 0:
         raise ValueError("Thời điểm xem thử không hợp lệ.")
     preview = duration is not None
-    total = metadata["duration"]
+    source_total = metadata["duration"]
+    total = timeline.output_frames / RATE if timeline else source_total
     if start >= total or (not preview and start):
         raise ValueError("Thời điểm xem thử nằm ngoài video.")
     if preview and (not isinstance(duration, (int, float)) or isinstance(duration, bool)
@@ -102,7 +122,7 @@ def render_presentation(media, source, metadata, dubbed, destination, presentati
     length = min(duration, total - start) if preview else total
     # Seek both inputs with bounded pre-roll. Two seconds warms the resampler
     # and limiter before the audible interval; ASS still sees full video time.
-    origin = max(0.0, start - 2.0) if preview else 0.0
+    origin = max(0.0, start - 2.0) if preview and not timeline else 0.0
     remaining = total - origin
     tracks = metadata.get("audio_tracks", [])
     selected = next((track for track in tracks if track["index"] == audio_track), None) if audio_track is not None else next(iter(tracks), None)
@@ -113,7 +133,7 @@ def render_presentation(media, source, metadata, dubbed, destination, presentati
         raise ValueError("Không tìm thấy phụ đề ASS để xuất video.")
     checkpoint = checkpoint or (lambda: None)
     checkpoint()
-    rendered = preview or subtitles
+    rendered = preview or subtitles or timeline is not None
     width, height = metadata["width"], metadata["height"]
     if rendered:
         # FFmpeg autorotates decoded frames. Stream copy retains coded sizes and
@@ -143,12 +163,16 @@ def render_presentation(media, source, metadata, dubbed, destination, presentati
         if subtitles:
             shutil.copyfile(Path(subtitle_path), directory / "captions.ass")
         filters = []
-        if selected:
+        if selected and settings['audio']['original_volume']:
             stereo = "pan=stereo|c0=c0|c1=c0" if selected.get("channels") == 1 else "aformat=channel_layouts=stereo"
+            source_label = 'source_mix' if timeline else 'original'
+            source_length = source_total if timeline else remaining
             filters.append(
                 f"[0:{selected['index']}]asetpts=PTS-({origin:.9f})/TB,aresample=48000:async=1:first_pts=0,{stereo},"
-                f"volume={settings['audio']['original_volume'] / 100:.8f},apad,atrim=duration={remaining:.9f}[original]"
+                f"volume={settings['audio']['original_volume'] / 100:.8f},apad,atrim=duration={source_length:.9f}[{source_label}]"
             )
+            if timeline:
+                _elastic_audio(timeline, filters)
         else:
             filters.append(f"anullsrc=r=48000:cl=stereo,atrim=duration={remaining:.9f}[original]")
         filters.append(
@@ -162,6 +186,8 @@ def render_presentation(media, source, metadata, dubbed, destination, presentati
         )
         if rendered:
             video_filters = []
+            if timeline:
+                video_filters.append(timeline.video_filter())
             if subtitles:
                 video_filters.append("subtitles=filename=captions.ass")
             if preview:
@@ -172,15 +198,22 @@ def render_presentation(media, source, metadata, dubbed, destination, presentati
             filters.append(f"[0:{metadata['video_index']}]" + ",".join(video_filters) + "[video]")
         source_seek = ["-ss", f"{metadata['video_start'] + origin:.9f}", "-seek_timestamp", "1"] if origin else []
         dubbed_seek = ["-ss", f"{origin:.9f}"] if origin else []
+        graph = ';'.join(filters)
+        graph_args = ['-filter_complex', graph]
+        if timeline and len(graph) > 20_000:
+            (directory / 'timeline.ffgraph').write_text(graph, encoding='utf-8')
+            graph_args = ['-/filter_complex', 'timeline.ffgraph']
         args = [
             resolve_tool(media.settings, "ffmpeg"), "-hide_banner", "-v", "error", "-nostdin", "-n",
             "-copyts", *source_seek, "-itsoffset", f"{-metadata['video_start']:.9f}", *input_format(source), "-i", str(source),
             *dubbed_seek, "-protocol_whitelist", "file,pipe", "-f", "wav", "-i", str(dubbed),
-            "-filter_complex", ";".join(filters), "-map", "[video]" if rendered else f"0:{metadata['video_index']}",
+            *graph_args, "-map", "[video]" if rendered else f"0:{metadata['video_index']}",
             "-map", "[audio]", "-map_metadata", "0", "-map_chapters", "-1",
         ]
         if rendered:
             args.extend(["-c:v", "libx264", "-preset", "fast", "-crf", "22", "-pix_fmt", "yuv420p", "-fps_mode", "passthrough"])
+            if timeline:
+                args.extend(['-enc_time_base:v', '1:90000'])
         else:
             args.extend(["-c:v", "copy"])
         args.extend(["-c:a", "aac", "-b:a", "192k", "-ar", "48000", "-ac", "2",
@@ -190,7 +223,7 @@ def render_presentation(media, source, metadata, dubbed, destination, presentati
         args.append(str(output))
         _run(args, directory, length, checkpoint, on_progress)
         checkpoint()
-        _validate(media, output, metadata, width, height, length, rendered, preview)
+        _validate(media, output, metadata, width, height, length, rendered, preview, timeline)
         checkpoint()
         # Exclusive creation never replaces another file, even in a race. Avoid
         # hard links, which Windows managed workspaces may prohibit.

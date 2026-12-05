@@ -90,6 +90,34 @@ class PresentationMediaTests(unittest.TestCase):
         self.assertAlmostEqual(amplitude(samples, 440), 0.1, delta=0.004)
         self.assertAlmostEqual(amplitude(samples, 880), 0.1, delta=0.004)
 
+    def test_elastic_export_preserves_frames_and_warps_source_audio_with_subtitles(self):
+        from dubbing.alignment import align
+        from dubbing.elastic_timing import alignment_timeline
+        from dubbing.presentation import write_subtitles
+
+        speech = self.root / 'long.wav'
+        sine_wav(speech, 2.2)
+        row = {'id': 'speech', 'start': .25, 'end': .75, 'audio_path': str(speech),
+               'audio_key': 'speech-1', 'translation': 'Lời đọc tiếng Việt.'}
+        result = align([row], 2, self.dubbed, self.media.retime, lambda: None, elastic=True)
+        timeline = alignment_timeline(result.report, 2)
+        self.assertIsNotNone(timeline)
+        self.assertGreater(timeline.output_frames, 96000)
+        self.assertEqual(result.report['summary']['blocked'], 0)
+        subtitles = self.root / 'elastic.ass'
+        presentation = {'subtitles': {'enabled': True}}
+        shifted = timeline.captions([row])[0]
+        self.assertGreater(shifted['end'], row['end'])
+        write_subtitles([shifted], presentation, subtitles)
+        output = self.render(presentation=presentation, subtitle_path=subtitles, timeline=timeline)
+        metadata = self.media.probe(output)
+        self.assertEqual(metadata['video_frames'], self.metadata['video_frames'])
+        self.assertAlmostEqual(metadata['duration'], timeline.output_frames / 48000, delta=.10)
+        audio = decoded(output)
+        self.assertGreater(amplitude(audio, 440, start=.4, duration=.35), .05)
+        self.assertGreater(amplitude(audio, 880, start=.4, duration=.35), .04)
+        self.assertAlmostEqual(len(audio) / 96000, timeline.output_frames / 48000, delta=.10)
+
     def test_zero_levels_mute_each_input_and_both_preserve_duration(self):
         for original, dubbed in ((0, 90), (80, 0), (0, 0)):
             with self.subTest(original=original, dubbed=dubbed):

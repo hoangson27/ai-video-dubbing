@@ -174,7 +174,8 @@ class ProjectEdits:
         changed_overrides = {identity: label for identity, label in overrides.items()
                              if by_id[identity].get("voice_gender_override", "auto") != label}
         before_voices = {item["id"]: selected_voice(item, before_options) for item in job["segments"]}
-        optional_defaults = {'character_names': '', 'addressing': '', 'pronunciations': '', 'fit_speech_to_cues': False, 'auto_resolve_warnings': False}
+        optional_defaults = {'character_names': '', 'addressing': '', 'pronunciations': '', 'fit_speech_to_cues': False,
+                             'auto_resolve_warnings': False, 'elastic_timing': False}
         changed_options = {key for key in before_options.keys() | options.keys()
                            if before_options.get(key, optional_defaults.get(key)) != options.get(key, optional_defaults.get(key))}
         changed_settings = {key for key in settings if before_settings.get(key, self.settings.get(key)) != settings[key]}
@@ -223,7 +224,7 @@ class ProjectEdits:
                 invalidate(job, 'synthesize')
         elif changed_options & {"voice", "speed", "voice_mode", "male_voice", "female_voice", 'pronunciations'} or changed_settings & {"tts_model_path", "tts_device"}:
             invalidate(job, "synthesize")
-        elif fit_changed or "alignment" in changed_settings:
+        elif fit_changed or 'elastic_timing' in changed_options or "alignment" in changed_settings:
             invalidate(job, "align")
             if alignment_before:
                 job['artifacts']['alignment_before'] = alignment_before

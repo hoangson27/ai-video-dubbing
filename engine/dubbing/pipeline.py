@@ -71,6 +71,11 @@ def job_options(options):
     if not isinstance(automatic, bool):
         raise ValueError('Tùy chọn xử lý tự động cảnh báo không hợp lệ.')
     result['auto_resolve_warnings'] = automatic
+    elastic = options.get('elastic_timing', False)
+    if not isinstance(elastic, bool):
+        raise ValueError('Tùy chọn co giãn video không hợp lệ.')
+    if elastic:
+        result['elastic_timing'] = True
     if automatic:
         result['fit_speech_to_cues'] = True
     track = options.get("audio_track")

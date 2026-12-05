@@ -799,22 +799,24 @@ function updateProject(nextMode?: ProjectMode) {
   }, { action: nextMode ? 'save-mode' : 'save-options', target: job.id, label: nextMode ? 'Đang đổi chế độ…' : 'Đang lưu tùy chọn…' })
 }
 
-function saveAlignmentPreference(event: Event) {
+function saveAlignmentPreference(event: Event, elastic = false) {
   const input = event.target as HTMLInputElement
   const enabled = input.checked
   const job = currentJob.value
-  input.checked = automaticWarningsEnabled(job?.options)
+  input.checked = elastic ? !!job?.options.elastic_timing : automaticWarningsEnabled(job?.options)
   if (!job || job.legacy || enabled === input.checked) return
-  return perform('run', async () => {
+  return perform(elastic ? 'project' : 'run', async () => {
     const updated = await engine(settings.value, 'update_project', {
-      job_id: job.id, options: { auto_resolve_warnings: enabled, fit_speech_to_cues: enabled },
+      job_id: job.id, options: elastic ? { elastic_timing: enabled }
+        : { auto_resolve_warnings: enabled, fit_speech_to_cues: enabled },
     })
     storeJob(updated)
     options.value.fit_speech_to_cues = updated.options.fit_speech_to_cues ?? false
     options.value.auto_resolve_warnings = automaticWarningsEnabled(updated.options)
     resultMedia.value = null
-    if (enabled && updated.segments.length && !allDirty.value && ready.value) await resolveWarningJob(updated)
-  }, { action: 'save-alignment', target: job.id, label: 'Đang lưu tùy chọn xử lý cảnh báo…' })
+    if (elastic) options.value.elastic_timing = updated.options.elastic_timing
+    else if (enabled && updated.segments.length && !allDirty.value && ready.value) await resolveWarningJob(updated)
+  }, { action: 'save-alignment', target: job.id, label: 'Đang lưu tùy chọn đồng bộ…' })
 }
 
 async function resolveWarningJob(job: Job) {
@@ -1503,7 +1505,13 @@ onBeforeUnmount(() => {
                     aria-describedby="warning-processing-note" @change="saveAlignmentPreference" />
                   <strong>Xử lý tự động cảnh báo</strong>
                 </label>
-                <p id="warning-processing-note" class="micro">Tự kiểm tra và sửa lời gốc, bản dịch, giọng đọc và thời gian. Bật khi đã có lời gốc sẽ bắt đầu xử lý.</p>
+                <p id="warning-processing-note" class="micro">Tự sửa mốc nhận dạng, căn lời vào khoảng trống và dùng model dịch của dự án để rút gọn lời đọc khi cần.</p>
+                <label class="checkbox-field">
+                  <input type="checkbox" :checked="!!currentJob.options.elastic_timing" :disabled="busy"
+                    aria-describedby="elastic-timing-note" @change="saveAlignmentPreference($event, true)" />
+                  <strong>Co giãn video khi lời đọc vượt khung</strong>
+                </label>
+                <p id="elastic-timing-note" class="micro">Làm chậm phần hình cần thêm thời gian và đồng bộ lại âm thanh, phụ đề. Bản xuất có thể dài hơn video nguồn.</p>
               </div>
               <p v-if="runBlock('synthesize') && runBlock('align')" class="micro action-reason">{{ runBlock('synthesize') }}</p>
               <button class="btn primary" :disabled="!!runBlock('synthesize')" :aria-busy="isStageLoading('synthesize')" @click="runStage('synthesize', rerun('synthesize'))"><LoadingSpinner v-if="isStageLoading('synthesize')" />{{ isStageLoading('synthesize') ? 'Đang tạo giọng…' : rerun('synthesize') ? 'Tạo lại toàn bộ giọng' : 'Tạo giọng đọc' }}</button>

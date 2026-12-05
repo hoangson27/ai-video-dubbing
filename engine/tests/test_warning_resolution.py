@@ -47,8 +47,14 @@ class WarningResolutionTests(unittest.TestCase):
         self.assertNotIn('snapshot_id', done['warning_resolution'])
         self.assertFalse(list((directory / 'logs').glob('warning-before-*.json')))
 
-    def test_synthesis_fixes_warnings_without_an_explicit_repair_request(self):
+    def test_synthesis_retries_warnings_after_an_older_run_without_an_explicit_repair_request(self):
         self.save_problem()
+        segment_id = self.job['segments'][0]['id']
+        self.job['warning_resolution'] = {
+            'version': 'warning-resolution-v1', 'state': 'paused',
+            'attempts': {f'translation:{segment_id}': {'count': 1, 'reason': ''}},
+        }
+        self.engine.jobs.save(self.job)
         done = self.engine.dispatch({'action': 'run_stage', 'job_id': self.identity, 'stage': 'synthesize'})
         self.assertEqual(done['segments'][0]['translation'], 'Việt 0')
         self.assertEqual(done['stages']['synthesize']['status'], 'ready')
@@ -106,6 +112,36 @@ class WarningResolutionTests(unittest.TestCase):
                             for item in done['warning_resolution']['items']))
         with self.assertRaises(ValueError):
             self.engine.stage_mux(self.engine.jobs.load(self.identity))
+
+    def test_automatic_fit_measures_configured_hy_mt_candidate_before_replacing_voice(self):
+        model = 'hy-mt3:1.8b-q8_0'
+        self.job['options'].update(auto_resolve_warnings=True, fit_speech_to_cues=True, source_language='vi')
+        row = self.job['segments'][0]
+        text = 'Chúng ta sẽ bắt đầu vào buổi sáng.'
+        row.update(text=text, translation=text)
+        row['audio_key'] = self.engine.segment_audio_key(row, self.job['options'], self.engine.tts_key())
+        tone(Path(row['audio_path']), 1.8)
+        self.engine.measure_segment_audio(row)
+        self.engine.jobs.save(self.job)
+        requests = []
+
+        def ollama(endpoint, payload=None, **kwargs):
+            if endpoint == '/api/tags':
+                return {'models': [{'model': model, 'digest': 'test', 'size': 100}]}
+            requests.append(payload)
+            return {'done': True, 'done_reason': 'stop', 'message': {'content': 'Ta bắt đầu buổi sáng.'}}
+
+        with patch.object(providers, 'translation_identity', return_value={'model': model}), \
+             patch.object(providers, 'ollama_request', side_effect=ollama):
+            done = self.engine.dispatch({'action': 'resolve_warnings', 'job_id': self.identity})
+        self.assertEqual(done['stages']['align']['status'], 'ready')
+        fitted = done['segments'][0]
+        self.assertEqual(requests[0]['model'], model)
+        self.assertNotIn('format', requests[0])
+        self.assertIn('For timed dubbing', requests[0]['messages'][0]['content'])
+        self.assertEqual(fitted['translation'], text)
+        self.assertEqual(fitted['spoken_text'], 'Ta bắt đầu buổi sáng.')
+        self.assertLess(fitted['audio_measurement']['frames'], row['audio_measurement']['frames'])
 
     def test_open_and_list_do_not_schedule_repairs_or_rewrite_history(self):
         self.save_problem()

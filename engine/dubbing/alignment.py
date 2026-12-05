@@ -3,6 +3,7 @@ import tempfile
 import wave
 from pathlib import Path
 
+from .elastic_timing import ElasticTimeline
 from .speech_timing import (RATE, MAX_FIT_SPEED, MAX_TAIL_GAP, TIMING_TOLERANCE,
                             add_slot_finding, build_plan, measure_audio, record_rendered_slot, refresh_report)
 BLOCK = 16_384
@@ -75,7 +76,7 @@ class AlignmentResult(dict):
 
 
 def align(segments: list[dict], duration: float, destination: Path, retime, checkpoint, *,
-          fit_speech_to_cues: bool = False, options=None) -> AlignmentResult:
+          fit_speech_to_cues: bool = False, options=None, elastic=False) -> AlignmentResult:
     """Measure and render complete WAVs, publishing only a verified full plan."""
     destination = Path(destination)
     measurements = {}
@@ -92,12 +93,14 @@ def align(segments: list[dict], duration: float, destination: Path, retime, chec
         except (OSError, KeyError, TypeError, ValueError, wave.Error, EOFError) as error:
             measurements[segment['id']] = dict(code='audio_invalid', error=str(error))
     report = build_plan(segments, duration, measurements, options=options, fit_speech_to_cues=fit_speech_to_cues)
-    if report['summary']['blocked'] or report['summary']['pending']:
+    stretchable = {'timing_overflow', 'timing_collision'}
+    errors = {finding['code'] for finding in report['findings'] if finding['severity'] == 'error'}
+    if report['summary']['pending'] or errors and (not elastic or not errors <= stretchable):
         raise AlignmentNeedsReview(report)
     by_id = {row['id']: row for row in segments}
     with tempfile.TemporaryDirectory(prefix='.alignment-', dir=destination.parent) as directory:
         directory = Path(directory)
-        sources = {}
+        sources, extensions = {}, []
         for index, slot in enumerate(report['slots']):
             checkpoint()
             source = Path(by_id[slot['id']]['audio_path'])
@@ -123,32 +126,51 @@ def align(segments: list[dict], duration: float, destination: Path, retime, chec
                                      'regenerate_audio', phase='aligned')
                     continue
             record_rendered_slot(report, slot, measurement)
+            if elastic:
+                for identity in slot['segment_ids']:
+                    quality = report['quality'][identity]
+                    quality['findings'] = [finding for finding in quality['findings'] if finding['code'] not in stretchable]
             if measurement['frames'] > slot['capacity_frames']:
                 metrics = dict(slot['metrics'], rendered_frames=measurement['frames'],
                                missing_frames=measurement['frames'] - slot['capacity_frames'])
-                add_slot_finding(report, slot, 'timing_overflow', 'error',
-                                 'Audio thực tế sau căn vẫn vượt khung; không cắt lời đọc.',
-                                 'review_spoken_text', phase='aligned', metrics=metrics)
-                if slot['start_frame'] + measurement['frames'] > min(report['duration_frames'], slot['next_start_frame']):
-                    add_slot_finding(report, slot, 'timing_collision', 'error',
-                                     'Audio thực tế sẽ đè đoạn kế tiếp hoặc vượt cuối video.',
-                                     'review_source_boundaries', phase='aligned', metrics=metrics)
+                if elastic:
+                    start, capacity = slot['start_frame'], slot['capacity_frames']
+                    added = metrics['missing_frames']
+                    extensions.append((start, start + capacity, added))
+                    slot['capacity_frames'] += added
+                    slot['metrics'].update(capacity_frames=capacity + added, stretch_seconds=added / RATE)
+                    record_rendered_slot(report, slot, measurement)
+                    add_slot_finding(report, slot, 'timing_stretched', 'info',
+                                     f'Hình được co giãn thêm {added / RATE:.3f} giây để giữ đủ lời đọc.',
+                                     'listen_audio', phase='aligned')
+                else:
+                    add_slot_finding(report, slot, 'timing_overflow', 'error',
+                                     'Audio thực tế sau căn vẫn vượt khung; không cắt lời đọc.',
+                                     'review_spoken_text', phase='aligned', metrics=metrics)
+                    if slot['start_frame'] + measurement['frames'] > min(report['duration_frames'], slot['next_start_frame']):
+                        add_slot_finding(report, slot, 'timing_collision', 'error',
+                                         'Audio thực tế sẽ đè đoạn kế tiếp hoặc vượt cuối video.',
+                                         'review_source_boundaries', phase='aligned', metrics=metrics)
             sources[slot['id']] = source
         refresh_report(report)
         if report['summary']['blocked']:
             raise AlignmentNeedsReview(report)
+        timeline = ElasticTimeline(report['duration_frames'], extensions)
+        if extensions:
+            report['elastic_spans'] = timeline.spans
         temporary = directory / 'dubbed.wav'
         cursor = 0
         with wave.open(str(temporary), 'wb') as output:
             output.setparams((1, 2, RATE, 0, 'NONE', 'not compressed'))
             for slot in report['slots']:
                 checkpoint()
-                write_silence(output, slot['start_frame'] - cursor, checkpoint)
+                start = timeline.at(slot['start_frame'])
+                write_silence(output, start - cursor, checkpoint)
                 write_normalized(output, sources[slot['id']], slot['rendered_frames'], checkpoint)
-                cursor = slot['start_frame'] + slot['rendered_frames']
-            write_silence(output, report['duration_frames'] - cursor, checkpoint)
+                cursor = start + slot['rendered_frames']
+            write_silence(output, timeline.output_frames - cursor, checkpoint)
         report['output_measurement'] = measure_audio(temporary)
-        if report['output_measurement']['frames'] != report['duration_frames']:
+        if report['output_measurement']['frames'] != timeline.output_frames:
             raise ValueError('Audio đồng bộ không đủ thời lượng video.')
         checkpoint()
         temporary.replace(destination)

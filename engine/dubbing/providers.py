@@ -13,6 +13,7 @@ import unicodedata
 from abc import ABC, abstractmethod
 from functools import lru_cache
 from importlib import metadata
+from numbers import Real
 from pathlib import Path
 from typing import Callable
 
@@ -200,6 +201,12 @@ def _cuda_unavailable(exc: Exception) -> bool:
     ))
 
 
+def _whisper_number(value):
+    if isinstance(value, Real) and not isinstance(value, bool) and math.isfinite(value):
+        return float(value)
+    return None
+
+
 def transcribe(
     wav: Path, settings: dict, source_language: str, data_dir: Path, emit: Emit,
     *, checkpoint_path=None, checkpoint=None, on_partial=None, detailed=False,
@@ -248,22 +255,22 @@ def transcribe(
         for segment in segments:
             if detailed and checkpoint is not None:
                 checkpoint()
-            start, end = segment.start, segment.end
+            start, end = _whisper_number(segment.start), _whisper_number(segment.end)
             text = segment.text.strip()
-            if text and math.isfinite(start) and math.isfinite(end) and 0 <= start < end:
+            if text and start is not None and end is not None and 0 <= start < end:
                 row = {"id": str(len(result) + 1), "start": start, "end": end, "text": text}
                 if detailed:
                     evidence = {'language': info.language}
                     for name, owner in (('avg_logprob', segment), ('no_speech_prob', segment),
                                         ('compression_ratio', segment), ('language_probability', info)):
-                        value = getattr(owner, name, None)
-                        if type(value) in (float, int) and math.isfinite(value):
+                        value = _whisper_number(getattr(owner, name, None))
+                        if value is not None:
                             evidence[name] = value
                     row['asr_metadata'] = evidence
                     row['words'] = [{
                         'word': word.word if isinstance(word.word, str) else '',
-                        **{name: value if type(value := getattr(word, name, None)) in (int, float)
-                           and math.isfinite(value) else None for name in ('start', 'end', 'probability')},
+                        **{name: _whisper_number(getattr(word, name, None))
+                           for name in ('start', 'end', 'probability')},
                     } for word in (getattr(segment, 'words', None) or [])]
                 result.append(row)
         return result

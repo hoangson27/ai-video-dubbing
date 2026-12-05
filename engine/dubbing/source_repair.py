@@ -6,13 +6,15 @@ and uses verified word timestamps.
 import math
 import uuid
 import wave
+from difflib import SequenceMatcher
+from itertools import combinations
 from pathlib import Path
 
 from . import providers
 from .asr_chunks import _boundary_tokens
 from .jobs import digest, fingerprint, read_json, safe_tree, write_json
 
-VERSION = 'source-repair-v1'
+VERSION = 'source-repair-v2'
 _CODES = frozenset(('source_asr', 'source_boundary', 'source_overlap', 'timing_no_slot'))
 _PADDING = .30
 _MAX_WINDOW = 20.
@@ -79,6 +81,17 @@ def _crop(source, params, start, end, destination, checkpoint):
             remaining -= count
 
 
+def _validated_metadata(row):
+    metadata = row.get('asr_metadata') or {}
+    if (any(not _number(metadata.get(key)) for key in
+            ('avg_logprob', 'no_speech_prob', 'compression_ratio', 'language_probability'))
+            or metadata['avg_logprob'] < -.65 or not 0 <= metadata['no_speech_prob'] <= .35
+            or not 0 < metadata['compression_ratio'] <= 2.0
+            or not .75 <= metadata['language_probability'] <= 1):
+        raise ValueError('Nhận dạng lại vẫn chưa đủ chắc chắn để tự sửa lời nguồn.')
+    return metadata
+
+
 def _validated_words(recognized, length):
     if not isinstance(recognized, list) or not recognized:
         raise ValueError('Không nhận dạng được lời nguồn đủ chắc chắn.')
@@ -86,13 +99,7 @@ def _validated_words(recognized, length):
     for row in recognized:
         if not isinstance(row, dict):
             raise ValueError('Kết quả nhận dạng chi tiết không hợp lệ.')
-        metadata = row.get('asr_metadata') or {}
-        if (any(not _number(metadata.get(key)) for key in
-                ('avg_logprob', 'no_speech_prob', 'compression_ratio', 'language_probability'))
-                or metadata['avg_logprob'] < -.65 or not 0 <= metadata['no_speech_prob'] <= .35
-                or not 0 < metadata['compression_ratio'] <= 2.0
-                or not .75 <= metadata['language_probability'] <= 1):
-            raise ValueError('Nhận dạng lại vẫn chưa đủ chắc chắn để tự sửa lời nguồn.')
+        metadata = _validated_metadata(row)
         row_words = row.get('words')
         if not isinstance(row_words, list) or not row_words:
             raise ValueError('Thiếu mốc từng từ để kiểm chứng lời nguồn.')
@@ -147,6 +154,79 @@ def _mapping(members, recognized, words, offset, lower, upper):
                        'asr_metadata': dict(first['metadata'])})
         previous_end = end
     return result
+
+
+def _resegment_boundary(members, recognized, start, lower, upper):
+    """Use independent whole-window recognition for overlapping Whisper chunk alternatives."""
+    protected = ('source_manual', 'translation_manual', 'audio_manual', 'manual_takes',
+                 'speech_override', 'speech_edit_history')
+    cues = {(row['start'], row['end'], row['text']) for row in members}
+    if (not isinstance(recognized, list) or not 0 < len(recognized) <= len(members) or len(members) < 2
+            or any(any(row.get(key) for key in protected) or row.get('voice_gender_override', 'auto') != 'auto'
+                   for row in members)):
+        return []
+    linked = [{(alt.get('start'), alt.get('end'), alt.get('text'))
+               for alt in (row.get('asr_metadata') or {}).get('boundary_alternatives', [])
+               if isinstance(alt, dict) and _number(alt.get('start')) and _number(alt.get('end'))
+               and isinstance(alt.get('text'), str)} for row in members]
+    if any(not alternatives.intersection(cues - {(row['start'], row['end'], row['text'])})
+           for row, alternatives in zip(members, linked)):
+        return []
+    source_tokens = [_boundary_tokens(row['text']) for row in members]
+    proposed, previous_end = [], lower
+    for row in recognized:
+        if (not isinstance(row, dict) or not isinstance(row.get('text'), str)
+                or not all(_number(row.get(field)) for field in ('start', 'end'))):
+            return []
+        metadata = _validated_metadata(row)
+        begins, ends = start + row['start'], start + row['end']
+        if not previous_end <= begins < ends <= upper or not _boundary_tokens(row['text']):
+            return []
+        proposed.append(dict(text=row['text'].strip(), start=begins, end=ends, asr_metadata=dict(metadata)))
+        previous_end = ends
+    if (abs(proposed[0]['start'] - members[0]['start']) > .6
+            or abs(proposed[-1]['end'] - max(row['end'] for row in members)) > .6):
+        return []
+    new_tokens = [_boundary_tokens(row['text']) for row in proposed]
+    joined = [token for tokens in new_tokens for token in tokens]
+    covered, old_matches = set(), 0
+    for tokens in source_tokens:
+        for match in SequenceMatcher(None, tokens, joined, autojunk=False).get_matching_blocks():
+            old_matches += match.size
+            covered.update(range(match.b, match.b + match.size))
+    if (old_matches < .80 * sum(map(len, source_tokens)) or len(covered) < .80 * len(joined)):
+        return []
+    # Preserve the IDs best supported by both time and text, in source order.
+    def score(indices):
+        return sum(
+            SequenceMatcher(None, source_tokens[i], tokens, autojunk=False).ratio()
+            + max(0., min(old['end'], new['end']) - max(old['start'], new['start']))
+            / (max(old['end'], new['end']) - min(old['start'], new['start']))
+            for i, old, new, tokens in zip(indices, (members[i] for i in indices), proposed, new_tokens))
+    keep = max(combinations(range(len(members)), len(proposed)), key=score)
+    for index, row in zip(keep, proposed):
+        row['id'] = members[index]['id']
+    return proposed
+
+
+def _commit_boundary(engine, job, identities, replacement):
+    from .stages import invalidate, write_segments
+    translation = engine.effective_translation_identity(job, resolve_model=False)
+    keep_translation = job.get('translation_key') == engine.translation_signature(job, translation)
+    rows = sorted([row for row in job['segments'] if row['id'] not in identities] + replacement,
+                  key=lambda row: (row['start'], row['end']))
+    directory = engine.jobs.directory(job['id']) / '03-transcript'
+    path = directory / f'transcript-{uuid.uuid4().hex[:12]}.json'
+    record = job['stages']['transcribe']
+    write_segments(path, rows, record['key'])
+    job.update(segments=rows, text_profile_proposal=None, translation_repair=None)
+    job['artifacts']['transcript'] = str(path)
+    record.update(completed=len(rows), total=len(rows))
+    invalidate(job, 'translate')
+    if keep_translation:
+        job['translation_key'] = engine.translation_signature(job, translation)
+    engine.save_event(job)
+    engine.boundary()
 
 
 def repair_source_warnings(engine, job, issues):
@@ -219,11 +299,24 @@ def repair_source_warnings(engine, job, issues):
                 finally:
                     temporary.unlink(missing_ok=True)
             engine.checkpoint()
-            words = _validated_words(recognized, end - start)
-            if ((start > 0 and words[0]['start'] < .02)
-                    or (end < duration and end - start - words[-1]['end'] < .02)):
-                raise ValueError('Lời nhận dạng chạm biên cửa sổ cắt; chưa chứng minh giữ đủ nội dung nguồn.')
-            plans = _mapping(members, recognized, words, start, lower, upper)
+            resegmented = False
+            try:
+                words = _validated_words(recognized, end - start)
+                if ((start > 0 and words[0]['start'] < .02)
+                        or (end < duration and end - start - words[-1]['end'] < .02)):
+                    raise ValueError('Lời nhận dạng chạm biên cửa sổ cắt; chưa chứng minh giữ đủ nội dung nguồn.')
+                plans = _mapping(members, recognized, words, start, lower, upper)
+            except ValueError:
+                replacement = _resegment_boundary(members, recognized, start, lower, upper)
+                if not replacement:
+                    raise
+                for row in replacement:
+                    row['asr_metadata']['source_repair'] = {
+                        'version': VERSION, 'key': key, 'receipt': f'03-transcript/{receipt.name}',
+                    }
+                _commit_boundary(engine, job, identities, replacement)
+                plans = []
+                resegmented = True
             for plan in plans:
                 row = next(row for row in members if row['id'] == plan['segment_id'])
                 engine.edit_source(job, plan)
@@ -234,7 +327,9 @@ def repair_source_warnings(engine, job, issues):
                 engine.save_event(job)
                 engine.boundary()
             for index in selected:
-                outcomes[index].update(status='fixed', reason='Đã kiểm tra lại bằng âm thanh nguồn, độ chắc chắn và mốc từng từ.')
+                reason = ('Đã chia lại cụm nhận dạng trùng bằng mốc câu từ cửa sổ âm thanh liên tục.' if resegmented
+                          else 'Đã kiểm tra lại bằng âm thanh nguồn, độ chắc chắn và mốc từng từ.')
+                outcomes[index].update(status='fixed', reason=reason)
         except (Cancelled, Paused):
             raise
         except (OSError, ValueError, RuntimeError, ImportError, wave.Error, EOFError, KeyError, TypeError) as error:

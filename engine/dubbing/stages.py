@@ -117,7 +117,7 @@ class StageRunner:
             rules = options.get('pronunciations', '').strip()
             return digest('speech-pronunciation-v1', base, rules, SPOKEN_TEXT_VERSION) if rules else base
         if stage == "align":
-            version = 'align-complete-speech-v1'
+            version = 'align-elastic-v1' if options.get('elastic_timing') else 'align-complete-speech-v1'
             return digest(version, [(item["id"], item["start"], item["end"], item.get("audio_key"), item.get("audio_path")) for item in job["segments"]], job["metadata"]["duration"], self.settings.get("alignment"), bool(options.get('fit_speech_to_cues')))
         return digest("mux-v3", records["align"].get("key"), self.settings.get("output_format", "auto"),
                       job.get("source_sha256", job["fingerprint"]), presentation_key(job.get("presentation")),
@@ -250,9 +250,13 @@ class StageRunner:
         if stage not in STAGES:
             raise ValueError("Bước xử lý không hợp lệ.")
         self.boundary()
-        if stage in ('synthesize', 'align'):
+        from .warning_resolution import automatic_warnings
+        automatic_align = stage == 'align' and automatic_warnings(job['options'])
+        if stage == 'translate':
+            self.prepare_warning_inputs(job, source_only=True)
+        if stage == 'synthesize':
             self.prepare_warning_inputs(job)
-        if stage in ('synthesize', 'align', 'mux'):
+        if stage in ('synthesize', 'align', 'mux') and not automatic_align:
             try:
                 self.preflight_speech(job)
             except ValueError as error:
@@ -264,7 +268,8 @@ class StageRunner:
             return
         prerequisites = {"probe": (), "extract": ("probe",), "transcribe": ("extract",),
                          "translate": ("transcribe",), "synthesize": ("translate",),
-                         "align": ("probe", "synthesize"), "mux": ("probe", "translate", "align")}
+                         "align": ("probe",) if automatic_align else ("probe", "synthesize"),
+                         "mux": ("probe", "translate", "align")}
         for prerequisite in prerequisites[stage]:
             if not self.valid_stage(job, prerequisite):
                 raise ValueError(f"Cần chạy bước {prerequisite} trước bước {stage}.")
@@ -658,7 +663,7 @@ class StageRunner:
         if automatic_warnings(job['options']) and not getattr(self, '_warning_active', False):
             self.resolve_warnings(job, {'_automatic': True})
         else:
-            self.align_speech(job)
+            self.align_speech(job, elastic=job['options'].get('elastic_timing', False))
 
     def stage_mux(self, job, verify_packets=False, **_):
         self.preflight_speech(job)
@@ -675,6 +680,8 @@ class StageRunner:
                                "stages": {name: record.get("key") for name, record in job["stages"].items()}})
 
     def publish(self, job, source, metadata, dubbed, verify_packets):
+        from .elastic_timing import alignment_timeline
+
         self.preflight_timing(job)
         if Path(dubbed).resolve() != Path(job['artifacts']['dubbed']).resolve():
             raise ValueError('Audio xuất chưa được xác minh theo bản đồng bộ hiện tại.')
@@ -683,6 +690,9 @@ class StageRunner:
         output_dir.mkdir(parents=True, exist_ok=True)
         errors = []
         presentation = normalize_presentation(job.get("presentation"))
+        timeline = alignment_timeline(job['alignment_receipt']['report'], metadata['duration'])
+        segments = timeline.captions(job['segments']) if timeline else job['segments']
+        stem = f"{Path(job['source']).stem[:55]} - co gian" if timeline else source.stem[:70]
         configured = self.settings.get("output_format", "auto")
         suffixes = ("." + configured,) if configured in ("mp4", "mkv") else (".mp4", ".mkv")
         for suffix in suffixes:
@@ -693,11 +703,12 @@ class StageRunner:
             job["pending_output"] = str(temporary)
             self.jobs.save(job)
             try:
-                write_subtitles(job.get('segments', []), presentation, captions_ass, captions_srt)
+                write_subtitles(segments, presentation, captions_ass, captions_srt)
                 try:
                     self.media.mux(source, metadata, dubbed, temporary, presentation=presentation,
                                    subtitle_path=captions_ass, audio_track=job.get('options', {}).get('audio_track'),
                                    checkpoint=self.checkpoint,
+                                   **({'timeline': timeline} if timeline else {}),
                                    on_progress=lambda value: self.progress('mux', 94 + 5 * value, 'Đang xuất video.'))
                 except RuntimeError as error:
                     self.checkpoint()
@@ -705,15 +716,15 @@ class StageRunner:
                     if suffix == ".mp4":
                         self.log("warning", "Không xuất được MP4 với cấu hình hiện tại. Đang thử MKV.")
                     continue
-                if verify_packets and not presentation['subtitles']['enabled']:
+                if verify_packets and not timeline and not presentation['subtitles']['enabled']:
                     self.log("info" if self.media.packet_digest(source) == self.media.packet_digest(temporary) else "warning", "Đã kiểm tra SHA-256 payload video.")
                 self.source_for(job)
                 self.checkpoint()
                 revision = len(job.get("exports", [])) + 1
-                output = output_dir / f"{source.stem[:70]} - VI - v{revision:03}{suffix}"
+                output = output_dir / f"{stem} - VI - v{revision:03}{suffix}"
                 while any(path.exists() for path in (output, output.with_suffix('.ass'), output.with_suffix('.srt'))):
                     revision += 1
-                    output = output_dir / f"{source.stem[:70]} - VI - v{revision:03}{suffix}"
+                    output = output_dir / f"{stem} - VI - v{revision:03}{suffix}"
                 moved = []
                 try:
                     for candidate, target in ((captions_ass, output.with_suffix('.ass')),

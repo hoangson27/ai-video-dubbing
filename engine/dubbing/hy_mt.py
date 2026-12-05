@@ -11,7 +11,8 @@ def uses_direct_translation(name):
     return leaf.startswith(('hy-mt3:', 'hy-mt3-', 'hy-mt3_', 'hy-mt3.'))
 
 
-def payload(model, mode, cue, options, repeat_penalty, *, repair_issue=None, context=()):
+def payload(model, mode, cue, options, repeat_penalty, *, repair_issue=None, context=(), spoken_budget=None,
+            tight_dubbing=False):
     profile = translation_profile(options)
     text_profile = profile.pop('text_profile', None)
     instructions = [
@@ -43,6 +44,11 @@ def payload(model, mode, cue, options, repeat_penalty, *, repair_issue=None, con
             instructions.append('Reference the following translations:\n' + '\n'.join(terms))
     if repair_issue:
         instructions.append('Required correction: ' + repair_issue[:240])
+    if spoken_budget is not None:
+        instructions.append(
+            f'For timed dubbing, aim for no more than {spoken_budget} Vietnamese space-separated words. '
+            'Use brief spoken phrasing. Remove hesitation and redundant wording while keeping every distinct meaning. '
+            'If the budget would change the meaning, preserve the meaning.')
     if context:
         # Context is opt-in for an explicit single-cue retranslation. Fresh
         # translation keeps each cue independent, as in the verified recipe.
@@ -53,6 +59,9 @@ def payload(model, mode, cue, options, repeat_penalty, *, repair_issue=None, con
     # verified plain translation recipe, or it translates the instructions too.
     directive = ('Translate the following text into Vietnamese. Note that you should only output '
                  'the translated result without any additional explanation:\n\n')
+    if spoken_budget is not None and tight_dubbing:
+        directive = (f'Translate the following text into Vietnamese in at most {spoken_budget} words, '
+                     'using brief spoken phrasing and keeping all facts. Only output the Vietnamese translation:\n\n')
     if context:
         directive = ('Please translate the following text into Vietnamese, taking the provided background information '
                      'into consideration. Only translate [Source Text], without repeating the background or explaining.\n\n[Source Text]\n')
@@ -64,7 +73,7 @@ def payload(model, mode, cue, options, repeat_penalty, *, repair_issue=None, con
     context_length = next((size for size in (2048, 4096, 8192) if size >= required), None)
     if context_length is None:
         raise ValueError(f"Đoạn {cue['id']} hoặc hồ sơ quá dài cho giới hạn model Hy-MT. Hãy chia đoạn hoặc rút gọn hồ sơ.")
-    runtime = {'temperature': .7, 'top_p': .6, 'top_k': 20, 'repeat_penalty': repeat_penalty,
+    runtime = {'temperature': 0 if spoken_budget is not None else .7, 'top_p': .6, 'top_k': 20, 'repeat_penalty': repeat_penalty,
                'num_ctx': context_length, 'num_predict': output_tokens, 'seed': 20261204}
     if mode == 'cpu':
         runtime['num_gpu'] = 0

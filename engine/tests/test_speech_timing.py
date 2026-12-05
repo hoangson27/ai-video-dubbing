@@ -37,6 +37,26 @@ class SpeechTimingTests(unittest.TestCase):
         self.assertEqual(report['summary']['review'], 1)
         self.assertEqual([finding['code'] for finding in report['findings']], ['source_overlap'])
 
+    def test_automatic_plan_can_borrow_real_gap_before_a_cue(self):
+        timing = self.module()
+        settings = {'fit_speech_to_cues': True, 'auto_resolve_warnings': True}
+        measured = {'a': self.measurement(.75), 'b': self.measurement(.1)}
+        for start in (.6, .8):
+            with self.subTest(start=start):
+                segments = [{'id': 'a', 'start': start, 'end': 1.0, 'audio_key': 'audio'},
+                            {'id': 'b', 'start': 1.0, 'end': 1.4, 'audio_key': 'audio', 'audio_manual': True}]
+                baseline = timing.build_plan(segments, 2, measured)
+                planned = timing.build_plan(segments, 2, measured, options=settings)
+                first, next_slot = planned['slots']
+                self.assertEqual(baseline['summary']['blocked'], 1)
+                self.assertEqual(planned['summary']['blocked'], 0)
+                distance = start - first['start_frame'] / timing.RATE
+                self.assertGreater(distance, 0)
+                self.assertEqual(distance > timing.MAX_START_SHIFT, start == .8)
+                self.assertEqual(next_slot['start_frame'], timing.RATE)
+                self.assertLessEqual(first['start_frame'] + first['predicted_frames'], next_slot['start_frame'])
+                self.assertEqual(segments[0]['start'], start)
+
     def test_ties_containment_and_end_bounds_retain_all_ids(self):
         timing = self.module()
         segments = [{'id': 'outer', 'start': .1, 'end': .9}, {'id': 'inner', 'start': .1, 'end': .2},

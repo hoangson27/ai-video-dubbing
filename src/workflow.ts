@@ -174,6 +174,7 @@ export interface Options {
   speed: number
   fit_speech_to_cues?: boolean
   auto_resolve_warnings?: boolean
+  elastic_timing?: boolean
   style: string
   glossary: string
   character_names?: string
@@ -382,12 +383,14 @@ export function migrateSettings(saved: Partial<Settings>, version = 1): Settings
 
 export function stageBlock(job: Job | null, stage: StageId, force = false) {
   if (!job) return 'Chọn video để tạo hoặc mở dự án.'
-  const timing = automaticWarningsEnabled(job.options) && (stage === 'synthesize' || stage === 'align') ? '' : timingStageBlock(job, stage)
+  const automatic = automaticWarningsEnabled(job.options)
+  const timing = automatic && (stage === 'synthesize' || stage === 'align') ? '' : timingStageBlock(job, stage)
   if (timing) return timing
   if (!force && job.stages?.[stage]?.status === 'ready') return ''
   const dependencies: Record<StageId, StageId[]> = {
     probe: [], extract: ['probe'], transcribe: ['extract'], translate: ['transcribe'],
-    synthesize: ['translate'], align: ['probe', 'synthesize'], mux: ['probe', 'align'],
+    synthesize: ['translate'], align: automatic && job.segments.length ? ['probe'] : ['probe', 'synthesize'],
+    mux: ['probe', 'align'],
   }
   for (const prerequisite of dependencies[stage]) {
     if (job.stages?.[prerequisite]?.status !== 'ready') return `Hoàn tất bước ${stages.find((item) => item.id === prerequisite)!.label} trước.`
@@ -433,6 +436,7 @@ export function projectOptionsChanged(draft: Options, saved: Options) {
     character_names: value.character_names?.trim() ?? '', addressing: value.addressing?.trim() ?? '', pronunciations: value.pronunciations?.trim() ?? '',
     fit_speech_to_cues: value.fit_speech_to_cues ?? false,
     auto_resolve_warnings: automaticWarningsEnabled(value),
+    elastic_timing: value.elastic_timing ?? false,
     text_profile: textProfileIdentity(value.text_profile),
   })
   const left = normalize(draft), right = normalize(saved)

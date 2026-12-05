@@ -313,12 +313,12 @@ class Media:
 
     def mux(self, source: Path, original: dict, audio: Path, destination: Path, *,
             presentation=None, subtitle_path=None, audio_track=None, start=0.0, duration=None,
-            checkpoint=None, on_progress=None):
+            checkpoint=None, on_progress=None, timeline=None):
         if presentation is not None:
             from .presentation_media import render_presentation
             return render_presentation(self, source, original, audio, destination, presentation,
                                        subtitle_path=subtitle_path, audio_track=audio_track,
-                                       start=start, duration=duration, checkpoint=checkpoint,
+                                       start=start, duration=duration, checkpoint=checkpoint, timeline=timeline,
                                        on_progress=on_progress)
         if destination.resolve() == source.resolve() or destination.exists():
             raise ValueError("Đường dẫn xuất trùng tệp đã tồn tại.")

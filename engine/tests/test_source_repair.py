@@ -8,6 +8,8 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 
+import numpy as np
+
 from dubbing import providers
 from dubbing.pipeline import Cancelled
 import test_projects
@@ -164,6 +166,24 @@ class SourceRepairTests(unittest.TestCase):
 
 
 class DetailedASRTests(unittest.TestCase):
+    def test_boundary_resegmentation_requires_corroboration_and_preserves_manual_cues(self):
+        from dubbing.source_repair import _resegment_boundary
+        members = [
+            {'id': '1', 'start': 1., 'end': 1.8, 'text': 'Add the sugar'},
+            {'id': '2', 'start': 1.1, 'end': 2.4, 'text': 'Add the sugar then stir it'},
+            {'id': '3', 'start': 1.8, 'end': 2.4, 'text': 'then stir it'},
+        ]
+        for row, alternate in zip(members, (members[1], members[0], members[1])):
+            row['asr_metadata'] = {'boundary_alternatives': [
+                {key: alternate[key] for key in ('start', 'end', 'text')},
+            ]}
+        result = recognized('Add the sugar then stir it', [('Add the sugar then stir it', .1, 1.4)])
+        self.assertEqual(_resegment_boundary(members, result, 1., 0., 3.)[0]['id'], '2')
+        unrelated = recognized('Pour water into the pot', [('Pour water into the pot', .1, 1.4)])
+        self.assertFalse(_resegment_boundary(members, unrelated, 1., 0., 3.))
+        members[0]['translation_manual'] = True
+        self.assertFalse(_resegment_boundary(members, result, 1., 0., 3.))
+
     def test_detailed_recognition_uses_installed_model_and_exposes_confidence_and_word_timing(self):
         self.assertIn('detailed', inspect.signature(providers.transcribe).parameters)
         captured = {'recognize': []}
@@ -175,7 +195,8 @@ class DetailedASRTests(unittest.TestCase):
                 captured['recognize'].append(kwargs)
                 return iter([SimpleNamespace(start=.1, end=.4, text='  こんにちは。 ', avg_logprob=-.2,
                     no_speech_prob=.01, compression_ratio=1., words=[SimpleNamespace(
-                        word='こんにちは。', start=.1, end=.4, probability=.97)])]), SimpleNamespace(
+                        word='こんにちは。', start=np.float64(.1), end=np.float64(.4),
+                        probability=np.float32(.96875))])]), SimpleNamespace(
                             language='ja', language_probability=.99)
         with patch.dict(sys.modules, {'faster_whisper': SimpleNamespace(WhisperModel=Model)}), \
              patch.object(providers, 'whisper_weights', return_value=Path('installed-small')), \
@@ -185,7 +206,9 @@ class DetailedASRTests(unittest.TestCase):
         self.assertTrue(captured['model']['local_files_only'])
         self.assertTrue(captured['recognize'][0]['word_timestamps'])
         self.assertNotIn('word_timestamps', captured['recognize'][1])
-        self.assertEqual(result[0]['words'][0], {'word': 'こんにちは。', 'start': .1, 'end': .4, 'probability': .97})
+        word = result[0]['words'][0]
+        self.assertEqual(word, {'word': 'こんにちは。', 'start': .1, 'end': .4, 'probability': .96875})
+        self.assertTrue(all(type(word[key]) is float for key in ('start', 'end', 'probability')))
         self.assertEqual(result[0]['asr_metadata']['language_probability'], .99)
         self.assertEqual(plain, [{'id': '1', 'start': .1, 'end': .4, 'text': 'こんにちは。'}])
 

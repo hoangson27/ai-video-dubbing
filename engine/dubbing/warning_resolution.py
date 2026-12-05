@@ -1,13 +1,15 @@
 """Bounded automatic remediation of current warning evidence."""
 import copy
+import tempfile
 import time
+import uuid
 import wave
 from pathlib import Path
 
 from . import providers
 from .jobs import digest
 
-VERSION = 'warning-resolution-v1'
+VERSION = 'warning-resolution-v3'
 SOURCE_CODES = {'source_asr', 'source_boundary', 'source_overlap', 'timing_no_slot'}
 TEXT_CODES = {'missing_translation', 'missing_spoken_text', 'stale_translation', 'foreign_script',
               'foreign_language', 'source_echo', 'translation_generation', 'translation_review',
@@ -71,7 +73,8 @@ class WarningWorkflow:
 
     def _begin_warning_resolution(self, job, *, explicit=False):
         current = job.get('warning_resolution')
-        if (not explicit and isinstance(current, dict) and current.get('input_key') == repair_input_key(job)
+        if (not explicit and isinstance(current, dict) and current.get('version') == VERSION
+                and current.get('input_key') == repair_input_key(job)
                 and current.get('state') not in ('restored', 'failed')):
             if current['state'] == 'paused':
                 current['state'] = 'running'
@@ -115,19 +118,22 @@ class WarningWorkflow:
             except (OSError, ValueError, wave.Error, EOFError) as error:
                 row['audio_measurement_error'] = {'code': 'audio_invalid', 'error': str(error)}
 
-    def _repair_warning_inputs(self, job):
+    def _repair_warning_source(self, job, issues):
         from .source_repair import repair_source_warnings
-        from .manual_audio import clear_selected_audio, manual_take_status
-        from .speech_edits import refresh_speech_edits, validate_spoken_edit
-        from .stages import invalidate
         state = job['warning_resolution']
-        issues = collect_warning_issues(job)
         source = [issue for issue in issues if issue['code'] in SOURCE_CODES
                   and self._warning_attempt(job, 'source', f"{issue['segment_id']}:{issue['code']}")]
         if source:
             for outcome in repair_source_warnings(self, job, source):
                 state.setdefault('outcomes', {})[f"{outcome['segment_id']}:{outcome['code']}"] = outcome
             self._warning_save(job)
+
+    def _repair_warning_inputs(self, job):
+        from .manual_audio import clear_selected_audio, manual_take_status
+        from .speech_edits import refresh_speech_edits, validate_spoken_edit
+        from .stages import invalidate
+        state = job['warning_resolution']
+        self._repair_warning_source(job, collect_warning_issues(job))
         # One translation attempt per cue handles all its translation findings.
         ids = list(dict.fromkeys(issue['segment_id'] for issue in collect_warning_issues(job)
                                  if issue['code'] in TEXT_CODES))
@@ -164,11 +170,13 @@ class WarningWorkflow:
                 invalidate(job, 'synthesize')
         self._warning_save(job)
 
-    def prepare_warning_inputs(self, job):
-        """Automatic pipeline hook before TTS; never used by read operations."""
+    def prepare_warning_inputs(self, job, *, source_only=False):
+        """Repair source before translation and validate all inputs before TTS."""
         if getattr(self, '_warning_active', False) or not automatic_warnings(job.get('options', {})):
             return
         issues = collect_warning_issues(job)
+        if source_only:
+            issues = [issue for issue in issues if issue['code'] in SOURCE_CODES]
         if not issues:
             return
         state = self._begin_warning_resolution(job)
@@ -176,7 +184,10 @@ class WarningWorkflow:
             return
         self._warning_active = True
         try:
-            self._repair_warning_inputs(job)
+            if source_only:
+                self._repair_warning_source(job, issues)
+            else:
+                self._repair_warning_inputs(job)
         except Exception as error:
             state['state'] = 'paused' if self._control_error(error) else 'failed'
             self._warning_save(job)
@@ -212,9 +223,86 @@ class WarningWorkflow:
         state['input_key'] = repair_input_key(job)
         self._warning_save(job)
 
+    def _fit_warning_speech(self, job):
+        from .speech_edits import refresh_speech_edits
+        from .speech_timing import MAX_FIT_SPEED, TIMING_TOLERANCE, blocked_cues, build_plan, measure_audio
+        from .spoken import spoken_input
+        from .voice_options import selected_voice
+
+        changed = retry = False
+        speech = None
+        signature = self.tts_key()
+        directory = self.jobs.directory(job['id']) / '05-voice'
+        measurements = {cue['id']: cue.get('audio_measurement_error') or cue.get('audio_measurement')
+                        for cue in job['segments']}
+        duration = job['metadata']['duration']
+        published_blockers = {cue['id'] for cue in job['segments']
+                              if (cue.get('timing_quality') or {}).get('status') == 'blocked'}
+        for row in job['segments']:
+            findings = (row.get('timing_quality') or {}).get('findings', [])
+            overflow = next((finding for finding in findings if finding['code'] == 'timing_overflow'), None)
+            if (not overflow or row.get('audio_manual')
+                    or any(finding['code'] in ('source_overlap', 'timing_no_slot') for finding in findings)):
+                continue
+            metrics = overflow['metrics']
+            current = spoken_input(row, job['options'])
+            words = len(current.split())
+            fit_frames = max(0, int(metrics['capacity_frames'] * MAX_FIT_SPEED) - TIMING_TOLERANCE)
+            if words <= 1 or not fit_frames or not metrics['audio_frames']:
+                continue
+            attempt = self._warning_attempt(job, 'shorten', row['id'], limit=2)
+            if not attempt:
+                continue
+            try:
+                target = max(1, min(words - 1, int(words * fit_frames / metrics['audio_frames'] * .9 ** attempt['count'])))
+                refresh_speech_edits(job)
+                self.propose_spoken_text(job, {'segment_id': row['id'], 'spoken_budget': target,
+                                               'tight_dubbing': attempt['count'] > 1})
+                proposal = row.get('speech_proposal', {})
+                if proposal.get('status') == 'proposed':
+                    if speech is None:
+                        speech = providers.VieNeuSpeech(self.settings, self.data_dir, self.log)
+                    with tempfile.TemporaryDirectory(prefix='.timing-candidate-', dir=directory) as staging:
+                        trial = Path(staging) / 'candidate.wav'
+                        options = dict(job['options'], voice=selected_voice(row, job['options']))
+                        self.speech_file(speech, proposal['text'], options, signature, trial)
+                        measurement = measure_audio(trial)
+                        candidate = dict(measurement, audio_key=row.get('audio_key'))
+                        resolves = measurement['frames'] <= fit_frames
+                        if not resolves:
+                            plan = build_plan(job['segments'], duration, measurements | {row['id']: candidate},
+                                              options=job['options'])
+                            blockers = blocked_cues(plan)
+                            resolves = row['id'] not in blockers and blockers <= published_blockers
+                        if resolves:
+                            output = directory / f"voice-{uuid.uuid4().hex}.wav"
+                            trial.replace(output)
+                            try:
+                                self.apply_spoken_text(job, {'segment_id': row['id'], 'text': proposal['text'],
+                                                            'proposal_key': proposal['base_key']}, record_history=False,
+                                                       prepared_audio=(output, measurement, signature))
+                            finally:
+                                if row.get('audio_path') != str(output):
+                                    output.unlink(missing_ok=True)
+                            measurements[row['id']] = row['audio_measurement']
+                            changed = True
+                        else:
+                            attempt['reason'] = 'Lời đọc rút gọn vẫn vượt khung sau khi đo âm thanh.'
+                            proposal.update(status='rejected', reason=attempt['reason'])
+                            retry |= attempt['count'] < 2
+                else:
+                    attempt['reason'] = proposal.get('reason') or 'Chưa có lời rút gọn hợp lệ.'
+                    retry |= proposal.get('status') == 'rejected' and attempt['count'] < 2
+            except (ValueError, RuntimeError, OSError, providers.OllamaHTTPError) as error:
+                if self._control_error(error):
+                    raise
+                attempt['reason'] = str(error)
+            self._warning_save(job)
+            self.boundary()
+        return changed, retry
+
     def resolve_warnings(self, job, request):
         from .pipeline import Paused
-        from .speech_edits import refresh_speech_edits
         if not automatic_warnings(job.get('options', {})):
             raise ValueError('Hãy bật Xử lý tự động cảnh báo trước khi chạy.')
         if not job.get('segments') or not job.get('metadata'):
@@ -228,49 +316,32 @@ class WarningWorkflow:
             self.preflight_speech(job)
             self.stage_synthesize(job)
             job['stages']['synthesize'].update(status='ready', key=self.stage_key(job, 'synthesize'), error=None)
+            needs_alignment = True
             for round_number in range(3):
                 state['phase'] = 'timing'
-                try:
-                    self.align_speech(job)
-                    job['stages']['align'].update(status='ready', key=self.stage_key(job, 'align'), error=None)
-                    last_error = None
-                    break
-                except Paused as error:
-                    if job.get('pause_reason') != 'timing_review_required':
-                        raise
-                    last_error = error
+                if needs_alignment:
+                    job['stage'] = 'align'
+                    try:
+                        self.align_speech(job)
+                        job['stages']['align'].update(status='ready', key=self.stage_key(job, 'align'), error=None)
+                        last_error = None
+                        break
+                    except Paused as error:
+                        if job.get('pause_reason') != 'timing_review_required':
+                            raise
+                        last_error = error
                 if round_number == 2:
                     break
-                changed = False
-                for row in job['segments']:
-                    findings = (row.get('timing_quality') or {}).get('findings', [])
-                    if not any(finding['code'] == 'timing_overflow' for finding in findings):
-                        continue
-                    if any(finding['code'] in ('source_overlap', 'timing_no_slot') for finding in findings):
-                        continue  # Source adapter already attempted these; no extreme shortening.
-                    attempt = self._warning_attempt(job, 'shorten', row['id'], limit=2)
-                    if not attempt:
-                        continue
-                    try:
-                        refresh_speech_edits(job)
-                        self.propose_spoken_text(job, {'segment_id': row['id'], 'automatic': True})
-                        proposal = row.get('speech_proposal', {})
-                        if proposal.get('status') == 'proposed':
-                            self.apply_spoken_text(job, {'segment_id': row['id'], 'text': proposal['text'],
-                                                        'proposal_key': proposal['base_key']}, record_history=False)
-                            changed = True
-                        else:
-                            attempt['reason'] = proposal.get('reason') or 'Chưa có lời rút gọn hợp lệ.'
-                    except (ValueError, RuntimeError, OSError, providers.OllamaHTTPError) as error:
-                        if self._control_error(error):
-                            raise
-                        attempt['reason'] = str(error)
-                    self._warning_save(job)
-                    self.boundary()
-                if not changed:
+                needs_alignment, retry = self._fit_warning_speech(job)
+                if not needs_alignment and not retry:
                     break
-                self.stage_synthesize(job)
-                job['stages']['synthesize'].update(status='ready', key=self.stage_key(job, 'synthesize'))
+                if needs_alignment:
+                    self.stage_synthesize(job)
+                    job['stages']['synthesize'].update(status='ready', key=self.stage_key(job, 'synthesize'))
+            if last_error and job['options'].get('elastic_timing'):
+                self.align_speech(job, elastic=True)
+                job['stages']['align'].update(status='ready', key=self.stage_key(job, 'align'), error=None)
+                last_error = None
             self._warning_finalize(job, last_error)
             if last_error:
                 raise last_error

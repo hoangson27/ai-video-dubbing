@@ -16,14 +16,17 @@ test('old projects use the Vietnamese target without becoming dirty', () => {
   assert.equal(workflow.projectOptionsChanged({ ...old, fit_speech_to_cues: true, auto_resolve_warnings: false }, { ...old, fit_speech_to_cues: true }), true)
 })
 
-test('automatic repair can enter alignment while publication and prerequisites stay blocked', () => {
+test('automatic alignment can rebuild missing speech but requires a probed video', () => {
   const job = { options: { auto_resolve_warnings: true }, stages: { probe: { status: 'ready' }, synthesize: { status: 'ready' } }, segments: [
     { id: 'cue', timing_quality: { status: 'blocked', findings: [{ severity: 'error', blocks: ['align', 'mux'], code: 'timing_overflow' }] } },
   ] }
   assert.equal(workflow.stageBlock(job, 'align'), '')
   assert.match(workflow.stageBlock(job, 'mux'), /thời gian/)
   job.stages.synthesize.status = 'pending'
-  assert.match(workflow.stageBlock(job, 'align'), /Tạo giọng/)
+  assert.equal(workflow.stageBlock(job, 'align'), '')
+  job.stages.probe.status = 'pending'
+  assert.match(workflow.stageBlock(job, 'align'), /video/i)
+  job.stages.probe.status = 'ready'
   job.options.auto_resolve_warnings = false
   assert.match(workflow.stageBlock(job, 'align'), /thời gian/)
 })
