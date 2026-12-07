@@ -79,4 +79,8 @@ Phase 2B bắt đầu bằng trace audio measurement, full planner trong project
 
 Giữ full planner và WAV validation. Dùng cache giới hạn theo request cho preview và assessment text trong full project view. Hai selector độc lập là `AIVD_ALIGNMENT_PLAN_REUSE` và `AIVD_PROJECT_SPEECH_VIEW_REUSE`. [Điều kiện rollout](PHASE_2B_IMPLEMENTATION_REPORT.md) · [ADR](ALIGNMENT_MEASUREMENT_REUSE_DESIGN.md)
 
-Phase 2C có thể bắt đầu bằng đo lại lượt dựng full project view, encode event, đọc lại path và thực thi stage trên trace còn lại. Chỉ mở thay đổi pipeline sau khi phân loại input và chứng minh lợi ích. [Benchmark Phase 2B](PHASE_2B_BENCHMARK_RESULTS.md)
+Phase 2C tạm hoãn vì trace chưa xác nhận stage execution dư thừa đáng kể. Full project view, manifest và payload IPC còn lại đưa vào phạm vi thiết kế Phase 4. [Benchmark Phase 2B](PHASE_2B_BENCHMARK_RESULTS.md)
+
+## Phase 3A — Benchmark NVENC
+
+Đo ứng viên H.264 trên cùng graph của renderer, với libx264 fast/CRF22 làm A. Giữ stream copy cho audio-only và sidecar phù hợp. Tích hợp encoder và fallback thuộc quyết định riêng của Phase 5 sau cổng chất lượng, sync, tài nguyên và tương thích binary. [Audit](PHASE_3A_REPORT.md) · [Kết quả](PHASE_3A_BENCHMARK_RESULTS.md) · [Thiết kế](NVENC_ENCODING_STRATEGY.md)

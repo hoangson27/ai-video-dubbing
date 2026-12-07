@@ -60,3 +60,9 @@ Source preparation có mẫu 691,6 s từ timestamp của file, tách khỏi đ�
 | Cache warning collection/candidate | **KEEP** workflow và full reference. |
 
 Hai selector bật cùng nhau cho median 55,934 → 39,435 s trên 1.300 cue. D0 4,542 → 4,369 s, dưới ngưỡng 10%. Rollback chạy lại reference trên cùng project bằng hai selector `0`. Bằng chứng hiệu năng thuộc các request đã đo. Phase 2C cần bằng chứng mới về pipeline execution hoặc phép dựng view còn lặp, và quyết định Phase 3 theo phạm vi đã phê duyệt riêng. [Benchmark Phase 2B](PHASE_2B_BENCHMARK_RESULTS.md) · [ADR](ALIGNMENT_MEASUREMENT_REUSE_DESIGN.md) · [Hồi quy](PHASE_2B_REGRESSION_REPORT.md)
+
+## Phase 3A — H.264 NVENC
+
+**CONDITIONAL GO để xem xét opt-in ở Phase 5.** Bundled FFmpeg 9.0.2 đã encode thật trên RTX 3050. P3 CQ28 trên D0 1080×1920, hard subtitles và elastic, giảm median 130,978 → 68,334 giây qua ba cặp với size tăng 2,01%. VMAF giảm 0,266 trên 33 frame đo, đủ cổng chốt trước, và toàn bộ PTS cùng decoded audio hash khớp A/B. Fixture VFR xoay đạt quality gate với CQ26. [Benchmark](PHASE_3A_BENCHMARK_RESULTS.md)
+
+Ưu tiên stream copy khi container và video stream tương thích. Đường render có thể thử NVENC cho nhóm đã đạt benchmark sau probe binary/driver, quality và resource handoff. Duy trì libx264 cho cấu hình ngoài nhóm hoặc fallback đã phân loại. 4K và NVENC khi Hy-MT còn resident **NOT_RUN**. Phase 3A bàn giao thiết kế, chưa xây encoder policy production. [Chiến lược và fallback](NVENC_ENCODING_STRATEGY.md)

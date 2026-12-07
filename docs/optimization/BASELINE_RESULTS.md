@@ -190,3 +190,7 @@ Phép đo mới dùng cùng runtime Phase 1C, thêm trace con cho append và ser
 ## Baseline bổ sung Phase 2B
 
 Với voice journal Phase 2A bật, gate xác nhận D0 có 15/16 preview planner lặp và synthetic 1.300 có 132/133 lặp. 128/256 lời gọi measurement D0 là lần quét PCM cần thiết, 128 còn lại là LRU hit có kiểm file identity. Profile use-case theo call site tách preview, warning collection, alignment/trial và encode event. [Baseline Phase 2B](PHASE_2B_BENCHMARK_RESULTS.md)
+
+## Baseline bổ sung Phase 3A
+
+Đã xác minh FFmpeg dev/bundled 9.0.2 chạy NVENC thật trên RTX 3050 và decode đầy đủ H.264. Baseline production là libx264 fast/CRF22 cho đường render. Đối chứng W0 giữ packet copy. Workload D0 xuất từ prepared video, 128 cue, bốn elastic spans, giữ nguyên filter, audio và caption. [Capability và benchmark](PHASE_3A_BENCHMARK_RESULTS.md)

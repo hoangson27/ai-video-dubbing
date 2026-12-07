@@ -103,3 +103,9 @@ Trace vẫn là `version: 1`. `align.full_plan` đo actual planner execution c�
 | `view.speech_cache_key/copy`, `view.speech_cache_entries_peak` | Key và copy assessment, cùng số entry theo cue lớn nhất. [Speech memo](../../engine/dubbing/projection_reuse.py#L45) |
 
 Harness có lớp đo bổ sung `view.speech_projection` và `profile.*`. Trace chi tiết planner trong scratch gồm call site, digest của input/output, số cue, duration, revision và ordinal candidate. Chỉ lưu digest và metadata phép đo của fixture. Tên nhóm measurement trong profiler phân biệt hit, lần đi vào nhánh scan và lỗi stat. [Profiler](../../scripts/benchmark-phase2b.py#L25)
+
+## Số đo riêng của harness Phase 3A
+
+Production giữ schema trace v1. JSON benchmark lưu `config`, argv FFmpeg chạy thật, hash graph/ASS, `wall_s`, `ffmpeg_s`, `progress`, `exit_code`, peak working set FFmpeg và CPU time của child. Cột GPU mẫu là VRAM used/free, GPU utilization, encoder utilization và decoder utilization của thiết bị. Python peak và span validate vẫn lấy trace v1. GPU/RAM sampled peak có thể bỏ lỡ đỉnh ngắn. [Sampler](../../scripts/benchmark-phase3a.py#L115) · [Process timing](../../scripts/benchmark-phase3a.py#L136)
+
+Harness thay argv ở process boundary. Với NVENC, tên span production có thể vẫn mang `libx264`, là nhánh encoder của code production trước hook. Phân nhóm kết quả A/B theo `config` và argv đã thực thi. `ffmpeg_s` đo toàn child process dài, gồm decode, graph, audio, encode và mux. Graph-null và raw-frame throughput là các lượt chẩn đoán độc lập. [Benchmark và phương pháp](PHASE_3A_BENCHMARK_RESULTS.md)
