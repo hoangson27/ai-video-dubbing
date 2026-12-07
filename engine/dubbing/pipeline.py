@@ -6,7 +6,7 @@ import wave
 from contextlib import contextmanager
 from pathlib import Path
 
-from . import providers
+from . import perf_trace, providers
 from .jobs import FOLDERS, STAGES, Jobs, digest, file_digest, fingerprint, safe_tree
 from .media import Media, validate_video
 from .project_edits import ProjectEdits
@@ -97,6 +97,10 @@ class Engine(WarningWorkflow, TimingWorkflow, SpeechEdits, TextWorkflow, StageRu
         self.pause_path = Path(pause_path) if pause_path else None
         self.send = send
         self.job = None
+        self._whisper_session = None
+        self._translation_session = None
+        self._translation_process_guard = None
+        self._vieneu_session = None
         self.processing_timer = None
         self.speech_cache = self.data_dir / "cache" / "speech"
         self.transcript_cache = self.data_dir / "cache" / "transcripts"
@@ -104,6 +108,66 @@ class Engine(WarningWorkflow, TimingWorkflow, SpeechEdits, TextWorkflow, StageRu
     def checkpoint(self):
         if self.cancel_path and self.cancel_path.is_file():
             raise Cancelled("Đã hủy tác vụ.")
+
+    def whisper_for_inference(self):
+        if self.job is None or os.environ.get('AIVD_WHISPER_SESSION_REUSE') == '0':
+            return None
+        if self._whisper_session is None:
+            self._whisper_session = providers.WhisperSession()
+        return self._whisper_session
+
+    def close_whisper_session(self):
+        session, self._whisper_session = self._whisper_session, None
+        if session is not None:
+            session.close()
+
+    @contextmanager
+    def translation_scope(self, job, *, repair_group=False):
+        from .hy_mt import uses_direct_translation
+        from .ollama_session import TranslationSession
+
+        model = self.settings.get('ollama_model') or providers.OLLAMA_DEFAULT_MODEL
+        if isinstance(model, str):
+            model = model.strip()
+            if ':' not in model:
+                model += ':latest'
+        if (self._translation_session is not None or
+                (repair_group and os.environ.get('AIVD_HYMT_SESSION_REUSE') != '1') or
+                not isinstance(model, str) or not uses_direct_translation(model)):
+            yield
+            return
+        session = TranslationSession(self.settings, job['options'], exclusive_guard=self._translation_process_guard)
+        self._translation_session = session
+        try:
+            yield
+        finally:
+            self._translation_session = None
+            session.close()
+
+    def translation_provider(self):
+        translator = providers.OllamaTranslator(self.settings)
+        if self._translation_session is not None:
+            translator.session = self._translation_session
+        return translator
+
+    def speech_provider(self, signature):
+        if (self.job is None or os.environ.get('AIVD_VIENEU_SESSION_REUSE') != '1'
+                or providers.device_mode(self.settings, 'tts') != 'cpu'):
+            self.close_vieneu_session()
+            return super().speech_provider(signature)
+        if self._vieneu_session is None:
+            from .vieneu_session import VieNeuCpuSession
+            self._vieneu_session = VieNeuCpuSession(self.settings, self.data_dir, self.log)
+        return self._vieneu_session.borrow(signature)
+
+    def close_vieneu_session(self):
+        session, self._vieneu_session = self._vieneu_session, None
+        if session is not None:
+            session.close()
+
+    def stage_mux(self, job, verify_packets=False, **kwargs):
+        self.close_vieneu_session()
+        return super().stage_mux(job, verify_packets=verify_packets, **kwargs)
 
     def boundary(self):
         self.checkpoint()
@@ -135,6 +199,8 @@ class Engine(WarningWorkflow, TimingWorkflow, SpeechEdits, TextWorkflow, StageRu
 
     @contextmanager
     def working(self, job, *, prepare_source=False, timed=False, save_started=True):
+        from . import projection_reuse
+
         self.jobs.recover(job)
         global_settings = self.settings
         self.settings = dict(global_settings, **job.get("settings", {}))
@@ -149,6 +215,7 @@ class Engine(WarningWorkflow, TimingWorkflow, SpeechEdits, TextWorkflow, StageRu
         self.job = job
         self.processing_timer = RunTimer(job) if timed else None
         failure = None
+        projection_token = projection_reuse.begin(job.get('id'))
         try:
             if timed:
                 self.save_event(job)
@@ -172,6 +239,8 @@ class Engine(WarningWorkflow, TimingWorkflow, SpeechEdits, TextWorkflow, StageRu
         finally:
             try:
                 try:
+                    self.close_vieneu_session()
+                    self.close_whisper_session()
                     self.jobs.clean(job)
                 except Exception as error:
                     if failure is None:
@@ -187,6 +256,7 @@ class Engine(WarningWorkflow, TimingWorkflow, SpeechEdits, TextWorkflow, StageRu
                         if failure is None:
                             raise
             finally:
+                projection_reuse.end(projection_token)
                 self.settings = global_settings
                 if isinstance(self.media, Media):
                     self.media.settings = global_settings
@@ -249,6 +319,7 @@ class Engine(WarningWorkflow, TimingWorkflow, SpeechEdits, TextWorkflow, StageRu
         prepared = job.get("artifacts", {}).get("subtitle_clean_source")
         return self.path(prepared) if prepared and not original else source
 
+    @perf_trace.timed("source.prepare")
     def prepare_source_subtitles(self, job):
         if not job.get("source_subtitles_pending") or not isinstance(self.media, Media):
             return

@@ -13,7 +13,7 @@ REAL_IDENTITY = providers.translation_identity
 
 MODEL_NAME = 'hy-mt3:1.8b-q8_0'
 MODEL = {'name': MODEL_NAME, 'model': MODEL_NAME, 'size': 1908528448,
-         'digest': 'verified-hy', 'details': {'family': 'hunyuan-dense', 'quantization_level': 'Q8_0'}}
+         'digest': 'a' * 64, 'details': {'family': 'hunyuan-dense', 'quantization_level': 'Q8_0'}}
 
 
 def cue(identity, text):
@@ -209,6 +209,10 @@ class HyMTProjectTests(unittest.TestCase):
         def request(endpoint, payload=None, **_):
             if endpoint == '/api/tags':
                 return {'models': [MODEL]}
+            if endpoint == '/api/version':
+                return {'version': '0.40.16'}
+            if endpoint == '/api/ps':
+                return {'models': [dict(MODEL, size_vram=1_000_000)]}
             if endpoint == '/api/chat':
                 requests.append(copy.deepcopy(payload))
                 if len(requests) == 1:

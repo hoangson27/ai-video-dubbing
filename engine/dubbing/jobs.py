@@ -11,6 +11,7 @@ import uuid
 from contextlib import contextmanager
 from pathlib import Path
 
+from . import perf_trace
 from .presentation import normalize_presentation
 from .review_summary import review_count
 
@@ -21,13 +22,21 @@ VOICE_FIELDS = frozenset(('audio_path', 'audio_key', 'audio_manual', 'voice_used
                           'manual_take_revision', 'manual_take_pending', 'manual_takes', 'audio_measurement', 'audio_duration_frames', 'audio_measurement_error'))
 
 
+def _voice_fields(segment):
+    return {key: segment[key] for key in VOICE_FIELDS if key in segment}
+
+
 def read_json(path):
     return json.loads(path.read_text(encoding="utf-8"))
 
 
+@perf_trace.timed("store.json_write")
 def write_json(path, data):
     path = Path(path)
-    contents = json.dumps(data, ensure_ascii=False, indent=2, allow_nan=False)
+    with perf_trace.span("store.json_encode"):
+        contents = json.dumps(data, ensure_ascii=False, indent=2, allow_nan=False)
+    if perf_trace.current() is not None:
+        perf_trace.count("store.json_bytes_attempted", len(contents.encode("utf-8")))
     path.parent.mkdir(parents=True, exist_ok=True)
     temporary = None
     complete = False
@@ -45,13 +54,15 @@ def write_json(path, data):
             except OSError as error:
                 if os.name != "nt" or getattr(error, "winerror", None) not in (5, 32, 33):
                     raise
+                perf_trace.count('store.manifest_sharing_denial')
                 if attempt == len(delays):
                     raise PermissionError(
                         f"Không lưu được dữ liệu vào {path}. Tệp đang bị khóa hoặc Windows từ chối quyền ghi. "
                         f"Đã giữ bản lưu mới tại {temporary}. "
                         "Hãy đóng ứng dụng đang giữ tệp hoặc kiểm tra quyền thư mục rồi thử lại."
                     ) from error
-                time.sleep(delays[attempt])
+                with perf_trace.span('store.manifest_sharing_wait'):
+                    time.sleep(delays[attempt])
     finally:
         if temporary is not None and not complete:
             try:
@@ -282,6 +293,7 @@ class Jobs:
             item["path"] = convert(item["path"])
         return job
 
+    @perf_trace.timed("store.manifest_save")
     def save(self, job):
         job["updated"] = time.time()
         directory = self.directory(job["id"])
@@ -299,46 +311,105 @@ class Jobs:
         except OSError:
             pass  # An old locked journal cannot replay over the new generation.
 
+    @perf_trace.timed("store.voice_journal_append")
     def save_segment_progress(self, job, segment):
         """Durably append one cue; full snapshots are amortized over 50 cues."""
         if not job.get('_segment_snapshot'):
             self.save(job)
         directory = self.directory(job['id'])
-        fields = {key: segment[key] for key in VOICE_FIELDS if key in segment}
+        fields = _voice_fields(segment)
         stored = self._paths({'segments': [dict(fields, id=segment['id'])]}, directory, True)['segments'][0]
         stored.pop('id')
         record = {'version': 1, 'job_id': job['id'], 'revision': job.get('revision', 0),
                   'snapshot': job['_segment_snapshot'], 'segment_id': segment['id'], 'fields': stored,
                   'progress': {key: job.get('stages', {}).get('synthesize', {}).get(key, 0)
                                for key in ('completed', 'total')}}
-        encoded = (json.dumps(record, ensure_ascii=False, allow_nan=False) + '\n').encode('utf-8')
+        with perf_trace.span('store.voice_journal_encode'):
+            encoded = (json.dumps(record, ensure_ascii=False, allow_nan=False) + '\n').encode('utf-8')
         if len(encoded) > 128 * 1024:
             raise ValueError('Checkpoint giọng đọc vượt giới hạn.')
         path = directory / '05-voice' / 'segment-progress.jsonl'
         safe_tree(path)
         path.parent.mkdir(parents=True, exist_ok=True)
-        with path.open('a+b') as stream:
+        perf_trace.count('store.voice_journal_bytes_attempted', len(encoded))
+        with perf_trace.span('store.voice_journal_open'):
+            stream = path.open('a+b')
+        with stream:
             # A killed append may leave an incomplete UTF-8/JSON tail. Repair it
             # only here under the mutation lock, never while loading/listing.
-            stream.seek(0, os.SEEK_END)
-            size = stream.tell()
-            if size:
-                stream.seek(max(0, size - 128 * 1024))
-                tail = stream.read()
-                if not tail.endswith(b'\n'):
-                    last = tail.rfind(b'\n')
-                    if last < 0 and size > len(tail):
-                        raise ValueError('Nhật ký giọng đọc bị hỏng.')
-                    stream.truncate(size - len(tail) + last + 1)
-            stream.seek(0, os.SEEK_END)
-            stream.write(encoded)
-            stream.flush()
-            os.fsync(stream.fileno())
+            with perf_trace.span('store.voice_journal_write'):
+                stream.seek(0, os.SEEK_END)
+                size = stream.tell()
+                if size:
+                    stream.seek(max(0, size - 128 * 1024))
+                    tail = stream.read()
+                    if not tail.endswith(b'\n'):
+                        last = tail.rfind(b'\n')
+                        if last < 0 and size > len(tail):
+                            raise ValueError('Nhật ký giọng đọc bị hỏng.')
+                        stream.truncate(size - len(tail) + last + 1)
+                stream.seek(0, os.SEEK_END)
+                written = stream.write(encoded)
+            perf_trace.count('store.voice_journal_bytes_written', written)
+            with perf_trace.span('store.voice_journal_flush'):
+                stream.flush()
+            with perf_trace.span('store.voice_journal_fsync'):
+                os.fsync(stream.fileno())
+        perf_trace.count('store.voice_journal_committed')
         count = self._voice_writes.get(job['id'], 0) + 1
         self._voice_writes[job['id']] = count
         if count >= 50:
-            self.save(job)
+            with perf_trace.span('store.voice_journal_compact'):
+                self.save(job)
 
+    @perf_trace.timed('store.voice_validation_snapshot')
+    def voice_validation_snapshot(self, job):
+        """Read a complete generation without any journal to supersede its voice state."""
+        generation = job.get('_segment_snapshot')
+        if not generation or not self.is_project(job):
+            return None
+        directory = self.directory(job['id'])
+        journal = directory / '05-voice' / 'segment-progress.jsonl'
+        try:
+            safe_tree(journal)
+            try:
+                journal.stat()
+            except FileNotFoundError:
+                pass
+            else:
+                return None
+            saved = read_json(directory / 'project.json')
+            revision = job.get('revision', 0)
+            if (saved['id'] != job['id'] or saved['_segment_snapshot'] != generation
+                    or saved.get('revision', 0) != revision or not self.is_project(saved)):
+                return None
+            progress = saved['stages']['synthesize']
+            rows = saved['segments']
+            cue_ids = [row['id'] for row in rows]
+            if (type(progress['completed']) is not int or type(progress['total']) is not int
+                    or progress['completed'] != progress['total'] or progress['total'] != len(cue_ids)
+                    or cue_ids != [row['id'] for row in job['segments']] or len(set(cue_ids)) != len(cue_ids)):
+                return None
+            voices = {'segments': [dict(_voice_fields(row), id=row['id']) for row in rows]}
+            return (generation, revision, self._paths(voices, directory, False)['segments'])
+        except (OSError, ValueError, KeyError, TypeError, AttributeError):
+            return None  # No proven snapshot. Keep the ordinary journal path.
+
+    @staticmethod
+    @perf_trace.timed('store.voice_checkpoint_compare')
+    def voice_checkpoint_matches(snapshot, job, index, segment):
+        generation, revision, rows = snapshot
+        if (generation != job.get('_segment_snapshot') or revision != job.get('revision', 0)
+                or len(rows) != len(job['segments'])):
+            return False
+        try:
+            # JSON comparison distinguishes false from 0 and retains field presence.
+            return (json.dumps(rows[index], sort_keys=True, allow_nan=False)
+                    == json.dumps(dict(_voice_fields(segment), id=segment['id']), sort_keys=True, allow_nan=False))
+        except (TypeError, ValueError):
+            return False
+
+    @perf_trace.timed('store.voice_journal_replay')
     def _replay_voice(self, job, directory):
         path = directory / '05-voice' / 'segment-progress.jsonl'
         safe_tree(path)
@@ -483,6 +554,7 @@ class Jobs:
         with path.open("a", encoding="utf-8") as log:
             log.write(f"[{level}] {message}\n")
 
+    @perf_trace.timed("store.project_view")
     def view(self, job, include_segments=True):
         if not include_segments and (job.get('segments') or 'segment_count' not in job or 'review_count' not in job):
             job = self._summary(job)
@@ -510,7 +582,7 @@ class Jobs:
             from .text_workflow import assess_rows, quality_summary
             from .timing_workflow import project_timing_view
             project_timing_view(public)
-            assessments = assess_rows(public)
+            assessments = assess_rows(public, project_view=True)
             for row, assessment in zip(public.get('segments', []), assessments):
                 row['speech_quality'] = assessment
                 from .manual_audio import manual_take_status

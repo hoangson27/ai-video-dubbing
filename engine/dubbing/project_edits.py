@@ -16,11 +16,43 @@ from .presentation import normalize_presentation
 from .consistency import duration_warning
 
 
+TRANSLATION_REVIEW = 'Giữ bản dịch, lời đọc hoặc bản thu đã chọn. Hãy rà soát và chọn thay thế từng đoạn nếu cần.'
+STALE_REPAIR = 'Đoạn hoặc dữ liệu đầu vào đã thay đổi trong lúc xử lý. Hãy rà soát và thử lại.'
+
+
+def protected_translation(row):
+    from .speech_edits import AUTO_PROMPT_VERSION
+
+    override = row.get('speech_override') or {}
+    return (row.get('translation_manual') or row.get('audio_manual') or row.get('manual_take_pending')
+            or bool(override and (override.get('identity') or {}).get('prompt_version') != AUTO_PROMPT_VERSION))
+
+
+def protected_source(row):
+    return row.get('source_manual') or protected_translation(row)
+
+
+def translation_repair_key(job, row):
+    fields = ('id', 'text', 'start', 'end', 'translation', 'translation_manual', 'translation_stale',
+              'translation_generation_issue', 'translation_error', 'translation_needs_review',
+              'source_manual', 'speech_override', 'audio_manual', 'manual_take_pending',
+              'manual_take_revision', 'audio_path', 'audio_key')
+    return digest(job['id'], job['options'], job.get('settings'), {field: row.get(field) for field in fields})
+
+
 class ProjectEdits:
-    def reconcile_translation(self, job, *, identity=None):
+    def translation_repair_target(self, job, cue_id, revision, key, *, automatic):
+        row = self.find_segment(job, cue_id)
+        if job.get('revision', 0) != revision or translation_repair_key(job, row) != key:
+            raise ValueError(STALE_REPAIR)
+        if automatic and protected_translation(row):
+            raise ValueError(TRANSLATION_REVIEW)
+        return row
+
+    def reconcile_translation(self, job, *, identity=None, automatic=False):
         """A partial edit cannot bless old automatic results under a new model/context."""
         if job.get("translation_key") and job["translation_key"] != (self.translation_signature(job, identity) if identity is not None else self.stage_key(job, "translate")):
-            invalidate(job, "translate", translations=True)
+            invalidate(job, "translate", translations=True, preserve_protected=automatic)
 
     @staticmethod
     def validate_wav(path, duration=None, *, source_audio=False):
@@ -86,24 +118,29 @@ class ProjectEdits:
             result.append({"id": lines[0].strip(), "start": seconds(match[1]), "end": seconds(match[2]), "text": "\n".join(lines[2:]).strip()})
         return result
 
-    def edit_source(self, job, request):
+    def edit_source(self, job, request, *, automatic=False):
         from .consistency import sentence_context
         item = self.find_segment(job, request.get("segment_id"))
+        if automatic and protected_source(item):
+            raise ValueError('Giữ đoạn nguồn có nội dung hoặc giọng đã duyệt. Hãy rà soát cảnh báo.')
         changed = self.validate_segments([dict(item, text=request.get("text"), start=request.get("start"), end=request.get("end"))], job["metadata"]["duration"])[0]
         text_changed = item["text"] != changed["text"]
         timing_changed = (item["start"], item["end"]) != (changed["start"], changed["end"])
         if not text_changed and not timing_changed:
             return
         identity = self.effective_translation_identity(job, resolve_model=False)
-        self.reconcile_translation(job, identity=identity)
+        self.reconcile_translation(job, identity=identity, automatic=automatic)
         related = {row_id for group in sentence_context(job['segments'], [item['id']]) for row_id in group['ids']}
         if item.get('audio_manual') and not item.get('manual_take_revision'):
             from .manual_audio import clear_selected_audio
             clear_selected_audio(item)
         previous_duration = item['end'] - item['start']
-        item.update(text=changed["text"], start=changed["start"], end=changed["end"], source_manual=True)
+        item.update(text=changed["text"], start=changed["start"], end=changed["end"])
+        if not automatic:
+            item['source_manual'] = True
         item['duration_warning'] = duration_warning(item, previous_duration if timing_changed else None)
-        item.setdefault("edits", []).append({"kind": "source", "created": time.time(), "revision": job.get("revision", 0) + 1})
+        item.setdefault("edits", []).append({"kind": "source_repair" if automatic else "source",
+                                             "created": time.time(), "revision": job.get("revision", 0) + 1})
         if text_changed:
             item.pop('asr_warning', None)
             related.update(row_id for group in sentence_context(job['segments'], [item['id']]) for row_id in group['ids'])
@@ -112,7 +149,7 @@ class ProjectEdits:
             for segment in job["segments"]:
                 if segment['id'] in related:
                     segment['translation_needs_review'] = True
-                    if not segment.get('translation_manual'):
+                    if not segment.get('translation_manual') and not (automatic and protected_translation(segment)):
                         segment['translation_stale'] = True
             job['text_profile_proposal'] = None
             job['translation_repair'] = None
@@ -336,13 +373,21 @@ class ProjectEdits:
         # The context manager commits and publishes the batch once at its boundary.
         self.boundary()
 
-    def segment_action(self, job, request):
+    def segment_action(self, job, request, *, automatic=False):
+        if request['action'] == 'retranslate_segment':
+            with self.translation_scope(job):
+                return self._segment_action(job, request, automatic=automatic)
+        return self._segment_action(job, request, automatic=automatic)
+
+    def _segment_action(self, job, request, *, automatic):
         action = request["action"]
+        item = self.find_segment(job, request.get("segment_id"))
+        if automatic and protected_translation(item):
+            raise ValueError(TRANSLATION_REVIEW)
         # Manual edits preserve the saved weight receipt when the configuration
         # matches. Processing verifies actual weights later; saving needs no daemon.
         identity = self.effective_translation_identity(job, resolve_model=False) if action == 'edit_segment' else None
-        self.reconcile_translation(job, identity=identity)
-        item = self.find_segment(job, request.get("segment_id"))
+        self.reconcile_translation(job, identity=identity, automatic=automatic)
         if action == "regenerate_segment":
             if not item.get("translation") or item.get("translation_stale"):
                 raise ValueError("Đoạn chưa có bản dịch hợp lệ.")
@@ -351,7 +396,7 @@ class ProjectEdits:
             archive_manual_take(item)
             signature = self.tts_key()
             self.ensure_voice_assignments(job, target_id=item["id"])
-            speech = providers.VieNeuSpeech(self.settings, self.data_dir, self.log)
+            speech = self.speech_provider(signature)
             output = self.jobs.directory(job["id"]) / "05-voice" / f"take-{uuid.uuid4().hex}.wav"
             voice = selected_voice(item, job["options"])
             self.speech_file(speech, item["translation"], dict(job["options"], voice=voice), signature, output, segment=item)
@@ -365,6 +410,8 @@ class ProjectEdits:
         else:
             generation_issue = None
             if action == "retranslate_segment":
+                cue_id = item['id']
+                revision, key = job.get('revision', 0), translation_repair_key(job, item)
                 existing = {row['id']: row['translation'] for row in job['segments']
                             if row['id'] != item['id'] and isinstance(row.get('translation'), str)
                             and not row.get('translation_stale')}
@@ -373,14 +420,16 @@ class ProjectEdits:
 
                 def accepted(batch):
                     nonlocal saved
-                    self.persist_response_records(job, batch)
-                    if saved or item['id'] not in batch:
+                    if saved or cue_id not in batch:
+                        self.persist_response_records(job, batch)
                         return
-                    text = batch[item['id']]
+                    row = self.translation_repair_target(job, cue_id, revision, key, automatic=automatic)
+                    text = batch[cue_id]
                     if not isinstance(text, str):
                         raise ValueError('Nội dung bản dịch không hợp lệ.')
-                    self.apply_translation_edit(job, item, text, action, getattr(batch, 'issues', {}).get(item['id']))
-                    item['translation_prompt_version'] = providers.translation_prompt_version(self.settings)
+                    self.persist_response_records(job, batch)
+                    self.apply_translation_edit(job, row, text, action, getattr(batch, 'issues', {}).get(cue_id))
+                    row['translation_prompt_version'] = providers.translation_prompt_version(self.settings)
                     invalidate(job, 'synthesize')
                     self.finish_translation_edits(job, identity)
                     self.persist_translation(job)
@@ -388,7 +437,7 @@ class ProjectEdits:
                     self.save_event(job)
                     self.boundary()
 
-                result = providers.OllamaTranslator(self.settings).translate(job["segments"], job["options"], self.log,
+                result = self.translation_provider().translate(job["segments"], job["options"], self.log,
                                                                              target_id=item["id"], existing=existing,
                                                                              on_batch=accepted)
                 accepted(result)

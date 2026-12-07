@@ -61,6 +61,7 @@ class SourceRepairTests(unittest.TestCase):
         self.assertEqual((row['id'], row['text'], row['start'], row['end']), ('0', 'Correct source.', .05, .35))
         self.assertFalse(row.get('asr_warning'))
         self.assertEqual(row['asr_metadata']['avg_logprob'], -.2)
+        self.assertFalse(row.get('source_manual'))
         self.assertTrue(row.get('translation_stale'))
         self.assertEqual(neighbor['text'], untouched['text'])
         self.assertEqual((neighbor['start'], neighbor['end']), (untouched['start'], untouched['end']))
@@ -114,6 +115,75 @@ class SourceRepairTests(unittest.TestCase):
                     outcomes = self.repair([{'segment_id': first['id'], 'code': 'source_overlap'}])
                 self.assertEqual(outcomes[0]['status'], 'unresolved')
                 self.assertEqual(self.job['segments'], before)
+
+    def test_automatic_overlap_with_manual_middle_keeps_group_and_repairs_independent_cue(self):
+        self.job['segments'] = [dict(id=cue_id, text=text, start=start, end=end, asr_warning='Uncertain')
+                                for cue_id, text, start, end in [('left', 'Left.', 0., .24),
+                                    ('manual', 'Manual.', .2, .4), ('right', 'Right.', .35, .5),
+                                    ('separate', 'Separate.', .65, 1.)]]
+        self.job['segments'][1].update(source_manual=True, translation_manual=True, translation='Bản đã duyệt.')
+        self.job['translation_key'] = self.engine.stage_key(self.job, 'translate')
+        before = copy.deepcopy(self.job['segments'][:3])
+        response = recognized('Corrected.', [('Corrected.', .17, .42)])
+        with patch.object(providers, 'transcribe', return_value=response) as model:
+            outcomes = self.repair([dict(segment_id=cue_id, code=code) for cue_id, code in
+                                    [('left', 'source_overlap'), ('separate', 'source_asr')]])
+        self.assertEqual([item['status'] for item in outcomes], ['unresolved', 'fixed'], outcomes)
+        self.assertEqual(self.job['segments'][:3], before)
+        self.assertEqual(self.job['segments'][3]['text'], 'Corrected.')
+        model.assert_called_once()
+
+    def test_resegment_commits_corroborated_boundary_with_supported_id(self):
+        first, second = self.job['segments']
+        first.update(text='Add sugar', start=.05, end=.6)
+        second.update(text='Add sugar and stir', start=.1, end=.85)
+        for row, other in [(first, second), (second, first)]:
+            row['asr_metadata'] = {'boundary_alternatives': [
+                {field: other[field] for field in ('text', 'start', 'end')},
+            ]}
+        response = recognized('Add sugar and stir', [('Add sugar and stir', .08, .81)])
+        with patch.object(providers, 'transcribe', return_value=response):
+            outcomes = self.repair([dict(segment_id=second['id'], code='source_overlap')])
+        self.assertEqual(outcomes[0]['status'], 'fixed')
+        saved = self.engine.jobs.load(self.job['id'])
+        self.assertEqual([(row['id'], row['text']) for row in saved['segments']], [(second['id'], second['text'])])
+        self.assertIn('source_repair', saved['segments'][0]['asr_metadata'])
+
+    def test_responses_for_old_source_revision_are_not_applied_or_reused_on_new_input(self):
+        row = self.job['segments'][0]
+        row['asr_warning'] = 'Uncertain source'
+        issue = dict(segment_id=row['id'], code='source_asr')
+        response = recognized('First result.', [('First', .05, .2), (' result.', .21, .35)])
+
+        def late(*args, **kwargs):
+            row['text'] = 'Updated source.'
+            self.job['revision'] += 1
+            return response
+
+        with patch.object(providers, 'transcribe', side_effect=late):
+            self.assertEqual(self.repair([issue])[0]['status'], 'unresolved')
+        self.assertEqual(row['text'], 'Updated source.')
+        self.assertTrue(row['asr_warning'])
+        with patch.object(providers, 'transcribe', return_value=recognized('New result.', [('New', .05, .2),
+                                                                                         (' result.', .21, .35)])) as model:
+            self.assertEqual(self.repair([issue])[0]['status'], 'fixed')
+        model.assert_called_once()
+        self.assertEqual(row['text'], 'New result.')
+
+    def test_confirmed_take_protects_source_even_without_manual_text(self):
+        from dubbing.manual_audio import manual_take_status, select_manual_take
+        from dubbing.spoken import spoken_input
+
+        row = self.job['segments'][0]
+        self.engine.stage_synthesize(self.job)
+        select_manual_take(row, self.job['options'], Path(row['audio_path']), spoken_input(row, self.job['options']))
+        self.assertEqual(manual_take_status(row, self.job['options']), 'confirmed')
+        row['asr_warning'] = 'Uncertain source'
+        before = copy.deepcopy(row)
+        with patch.object(providers, 'transcribe') as model:
+            self.assertEqual(self.repair([dict(segment_id=row['id'], code='source_asr')])[0]['status'], 'unresolved')
+        model.assert_not_called()
+        self.assertEqual(row, before)
 
     def test_missing_probability_or_word_coverage_cannot_bless_a_source_repair(self):
         row = self.job['segments'][0]

@@ -118,6 +118,24 @@ class PresentationMediaTests(unittest.TestCase):
         self.assertGreater(amplitude(audio, 880, start=.4, duration=.35), .04)
         self.assertAlmostEqual(len(audio) / 96000, timeline.output_frames / 48000, delta=.10)
 
+    def test_elastic_export_accepts_a_ten_millisecond_original_audio_span(self):
+        from dubbing.elastic_timing import ElasticTimeline
+
+        timeline = ElasticTimeline(96000, [(48000, 48480, 58920)])
+        duration = timeline.output_frames / 48000
+        sine_wav(self.dubbed, duration)
+
+        output = self.render(timeline=timeline)
+
+        metadata = self.media.probe(output)
+        audio = decoded(output)
+        self.assertEqual(metadata['video_frames'], self.metadata['video_frames'])
+        self.assertAlmostEqual(metadata['duration'], duration, delta=.05)
+        self.assertAlmostEqual(len(audio) / 96000, duration, delta=.03)
+        self.assertAlmostEqual(amplitude(audio, 440, start=.3, duration=.3), .1, delta=.005)
+        self.assertAlmostEqual(amplitude(audio, 660, channel=1, start=2.55, duration=.3), .1, delta=.005)
+        self.assertAlmostEqual(amplitude(audio, 880, start=1.5, duration=.3), .1, delta=.005)
+
     def test_zero_levels_mute_each_input_and_both_preserve_duration(self):
         for original, dubbed in ((0, 90), (80, 0), (0, 0)):
             with self.subTest(original=original, dubbed=dubbed):

@@ -2,15 +2,21 @@
 import json
 import uuid
 
-from . import providers
+from . import perf_trace, providers
 from .jobs import digest, write_json
 
 
-def assess_rows(job, *, check_normalizer=False):
+def assess_rows(job, *, check_normalizer=False, project_view=False):
     from .speech_quality import assess_text
 
-    return [assess_text(row, job.get('options', {}), check_normalizer=check_normalizer)
-            for row in job.get('segments', [])]
+    rows = job.get('segments', [])
+    options = job.get('options') or {}
+    if project_view and not check_normalizer:
+        from . import projection_reuse
+        scope = projection_reuse.current(job.get('id'))
+        if scope is not None and scope.speech is not None:
+            return projection_reuse.speech_rows(rows, options, assess_text, providers.vieneu_normalizer_version(), scope.speech)
+    return [assess_text(row, options, check_normalizer=check_normalizer) for row in rows]
 
 
 def quality_summary(assessments):
@@ -23,6 +29,7 @@ def quality_summary(assessments):
 
 
 class TextWorkflow:
+    @perf_trace.timed("tts.preflight")
     def preflight_speech(self, job, *, segment_ids=None, use_manual_take=True):
         from .speech_quality import assess_text
         from .speech_edits import refresh_speech_edits
@@ -49,6 +56,7 @@ class TextWorkflow:
         self._text_response_capture = {'job_id': job['id'], 'seen': set(), 'responses': [], 'path': None,
                                        'previous': job.get('artifacts', {}).get('translation_responses'), 'bytes': 0}
 
+    @perf_trace.timed("translation.persist_responses")
     def persist_response_records(self, job, batch):
         records = getattr(batch, 'receipts', None)
         if not records:
@@ -78,6 +86,11 @@ class TextWorkflow:
             job['artifacts']['translation_responses'] = str(capture['path'])
 
     def repair_translations(self, job, request):
+        with self.translation_scope(job):
+            return self._repair_translations(job, request)
+
+    def _repair_translations(self, job, request):
+        from .project_edits import TRANSLATION_REVIEW, protected_translation, translation_repair_key
         from .speech_quality import assess_text
         from .stages import invalidate
 
@@ -88,25 +101,25 @@ class TextWorkflow:
             if isinstance(previous, dict) and not previous.get('done') and isinstance(previous.get('ids'), list):
                 requested = previous['ids']
             else:
-                requested = [row['id'] for row in job['segments'] if not row.get('translation_manual')
+                requested = [row['id'] for row in job['segments'] if not protected_translation(row)
                              and assess_text(row, job['options'])['status'] == 'blocked']
         if (not isinstance(requested, list) or any(not isinstance(key, str) or key not in by_id for key in requested)
                 or len(set(requested)) != len(requested)):
             raise ValueError('Danh sách đoạn cần sửa bị trùng hoặc không tồn tại.')
-        if any(by_id[key].get('translation_manual') for key in requested):
-            raise ValueError('Bản dịch sửa tay được giữ nguyên. Dùng Dịch lại từng đoạn để thay thế có chủ đích.')
+        if any(protected_translation(by_id[key]) for key in requested):
+            raise ValueError(TRANSLATION_REVIEW)
         if not requested:
             job['status'] = 'ready'
             return
         requested = [row['id'] for row in job['segments'] if row['id'] in set(requested)]
         identity = self.effective_translation_identity(job)
-        self.reconcile_translation(job, identity=identity)
+        self.reconcile_translation(job, identity=identity, automatic=True)
         from .consistency import translation_profile
         dependencies = {name: job['options'].get(name, '') for name in ('style', 'glossary', 'target_language')}
         dependencies['profile'] = translation_profile(job['options'])
         key = digest('selected-repair-v1', requested, [(key, by_id[key]['text']) for key in requested],
                      [(row['id'], row['text']) for row in job['segments']], dependencies,
-                     providers.translation_identity(self.settings))
+                     self.current_translation_identity())
         state = job.get('translation_repair')
         if isinstance(state, dict) and not state.get('done') and state.get('key') != key:
             state.update(done=True, invalidated=True)
@@ -123,32 +136,37 @@ class TextWorkflow:
         reasons = {key: '; '.join(item['message'] for item in assess_text(by_id[key], job['options'])['blockers'])
                    for key in pending}
         invalidate(job, 'synthesize')
+        revision = job.get('revision', 0)
+        inputs = {cue_id: translation_repair_key(job, by_id[cue_id]) for cue_id in pending}
         self.start_response_capture(job)
 
         def accepted(batch):
             if not isinstance(batch, dict):
                 raise ValueError('Nhóm bản dịch sửa không hợp lệ.')
-            self.persist_response_records(job, batch)
             issues = getattr(batch, 'issues', {})
-            saved = []
+            candidates = []
             for cue_id, text in batch.items():
                 if cue_id not in pending or cue_id in state['completed_ids']:
                     continue
                 if not isinstance(text, str):
                     raise ValueError('Nội dung bản dịch sửa không hợp lệ.')
-                self.apply_translation_edit(job, by_id[cue_id], text, 'retranslate_segment', issues.get(cue_id))
-                by_id[cue_id]['translation_prompt_version'] = providers.translation_prompt_version(self.settings)
-                state['completed_ids'].append(cue_id)
-                saved.append(cue_id)
-            if saved:
+                row = self.translation_repair_target(job, cue_id, revision, inputs[cue_id], automatic=True)
+                candidates.append((row, text))
+            self.persist_response_records(job, batch)
+            for row, text in candidates:
+                self.apply_translation_edit(job, row, text, 'retranslate_segment', issues.get(row['id']))
+                row['translation_prompt_version'] = providers.translation_prompt_version(self.settings)
+                state['completed_ids'].append(row['id'])
+            if candidates:
                 self.finish_translation_edits(job, identity)
                 self.persist_translation(job)
                 self.save_event(job)
                 self.progress('translate', 38 + 12 * len(state['completed_ids']) / len(requested),
-                              f"Đã xử lý {len(state['completed_ids'])}/{len(requested)} đoạn cần sửa.", segment_id=saved[-1])
+                              f"Đã xử lý {len(state['completed_ids'])}/{len(requested)} đoạn cần sửa.",
+                              segment_id=candidates[-1][0]['id'])
                 self.boundary()
 
-        result = providers.OllamaTranslator(self.settings).translate(
+        result = self.translation_provider().translate(
             job['segments'], job['options'], self.log, existing=existing, on_batch=accepted, repair_issues=reasons)
         accepted(result)
         if pending - set(state['completed_ids']):

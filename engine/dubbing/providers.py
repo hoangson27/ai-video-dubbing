@@ -11,12 +11,15 @@ import sys
 import time
 import unicodedata
 from abc import ABC, abstractmethod
+from contextlib import contextmanager, nullcontext
 from functools import lru_cache
 from importlib import metadata
 from numbers import Real
 from pathlib import Path
 from typing import Callable
 
+from . import perf_trace
+from .asr_chunks import ASRChunks, closing_segments
 from .profile import is_dev_mode, ollama_endpoint
 from .hy_mt import DEFAULT_MODEL as HY_MT_DEFAULT_MODEL, PROMPT_VERSION as HY_MT_PROMPT_VERSION, uses_direct_translation
 
@@ -123,6 +126,7 @@ def _validate_hf_whisper_download(directory: Path) -> None:
         raise WhisperIntegrityError(f"Whisper model.bin không khớp SHA256, có thể tải thiếu hoặc hỏng: {binary}. Bấm Thiết lập tự động để tải lại.")
 
 
+@perf_trace.timed("asr.weights_check")
 def whisper_weights(settings: dict, data_dir: Path) -> Path:
     directory = whisper_model_path(settings, data_dir)
     require_files(directory, WHISPER_FILES)
@@ -207,37 +211,144 @@ def _whisper_number(value):
     return None
 
 
+class WhisperSession:
+    """One lazy model for an ASR phase. Its owner closes it at the stage boundary."""
+
+    def __init__(self):
+        self._model = None
+        self._identity = None
+        self._closed = False
+        self._busy = False
+        self._used = False
+        self.fallback_identity = None
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *_):
+        self.close()
+
+    @contextmanager
+    def borrow(self):
+        if self._closed or self._busy:
+            raise RuntimeError('Phiên Whisper đã đóng hoặc đang nhận dạng.')
+        self._busy = True
+        try:
+            yield
+        finally:
+            self._busy = False
+            if self._closed:
+                self._finish_close()
+
+    def close(self):
+        if self._closed:
+            return
+        self._closed = True
+        if not self._busy:
+            self._finish_close()
+
+    def _finish_close(self):
+        self.release_model()
+        if self._used:
+            perf_trace.count('asr.session_close')
+
+    def release_model(self):
+        model, self._model = self._model, None
+        self._identity = None
+        if model is None:
+            return
+        with perf_trace.span('asr.model_release'):
+            try:
+                # faster-whisper 1.2.1 wraps a CTranslate2 Whisper instance.
+                backend = getattr(model, 'model', None)
+                unload = getattr(backend, 'unload_model', None)
+                if unload is not None:
+                    unload()
+            except Exception:
+                # Keep the inference/control error intact and still drop the reference.
+                perf_trace.count('asr.model_release_error')
+            finally:
+                del model
+        perf_trace.mark('asr.last_model_release_end')
+
+    def model_for(self, identity, weights, device, compute_type, emit, checkpoint):
+        if self._closed:
+            raise RuntimeError('Phiên Whisper đã đóng.')
+        if checkpoint is not None:
+            checkpoint()
+        if self._identity == identity:
+            perf_trace.count('asr.session_reuse')
+            return self._model
+        self.release_model()
+        from faster_whisper import WhisperModel
+
+        emit('info', f'faster-whisper · {weights.name} · {device.upper()} · {compute_type}')
+        perf_trace.mark('asr.last_model_load_start')
+        perf_trace.count('asr.model_constructor')
+        with perf_trace.span('asr.model_load'):
+            try:
+                self._model = WhisperModel(str(weights), device=device, compute_type=compute_type, local_files_only=True)
+            except Exception:
+                perf_trace.count('asr.model_load_failed')
+                raise
+        self._identity = identity
+        self._used = True
+        perf_trace.count(f'asr.backend.{device}.{compute_type}')
+        if checkpoint is not None:
+            checkpoint()
+        return self._model
+
+
+@perf_trace.timed("asr.provider")
 def transcribe(
     wav: Path, settings: dict, source_language: str, data_dir: Path, emit: Emit,
-    *, checkpoint_path=None, checkpoint=None, on_partial=None, detailed=False,
+    *, checkpoint_path=None, checkpoint=None, on_partial=None, detailed=False, session=None,
 ) -> list[dict]:
+    with (WhisperSession() if session is None else nullcontext(session)) as active, active.borrow():
+        return _transcribe(active, wav, settings, source_language, data_dir, emit,
+                           checkpoint_path, checkpoint, on_partial, detailed)
+
+
+def _transcribe(session, wav, settings, source_language, data_dir, emit,
+                checkpoint_path, checkpoint, on_partial, detailed):
     if detailed and checkpoint_path is not None:
         raise ValueError('Nhận dạng chi tiết cửa sổ nguồn không dùng checkpoint toàn video.')
     mode = device_mode(settings, "asr")
     weights = whisper_weights(settings, data_dir)
     configure_offline(settings, data_dir)
+    model_files = (*WHISPER_FILES, 'vocabulary.json', 'vocabulary.txt')
     chunks = None
     if checkpoint_path is not None:
-        from .asr_chunks import ASRChunks
         if checkpoint is not None:
             checkpoint()
-        chunks = ASRChunks(wav, weights, (*WHISPER_FILES, 'vocabulary.json', 'vocabulary.txt'),
+        chunks = ASRChunks(wav, weights, model_files,
                            [source_language, mode, WHISPER_VERSION, CT2_VERSION], checkpoint_path, checkpoint, on_partial)
         if chunks.complete:
+            perf_trace.count('asr.checkpoint_hit')
             return chunks.result()
+        if chunks.chunks:
+            perf_trace.count('asr.checkpoint_resume')
+
+    files = (*model_files, '.cache/huggingface/download/model.bin.metadata')
+    identity = (weights.resolve(), data_dir.resolve(), mode, WHISPER_VERSION, CT2_VERSION,
+                tuple((name, _file_identity(weights / name)) for name in files if (weights / name).is_file()))
 
     def recognize(device: str) -> list[dict]:
-        from faster_whisper import WhisperModel
         compute_type = "float16" if device == "cuda" else "int8"
         if device == "cuda" and weights.name in ("large-v3-turbo", "turbo"):
             import ctranslate2
             if "int8_float16" in ctranslate2.get_supported_compute_types("cuda"):
                 compute_type = "int8_float16"
-        emit("info", f"faster-whisper · {weights.name} · {device.upper()} · {compute_type}")
-        model = WhisperModel(
-            str(weights), device=device,
-            compute_type=compute_type, local_files_only=True,
-        )
+        try:
+            model = session.model_for((identity, device, compute_type), weights, device, compute_type, emit, checkpoint)
+            perf_trace.count(f'asr.effective.{device}.{compute_type}')
+            return recognize_with(model)
+        except BaseException:
+            # The iterator in recognize_with/ASRChunks has already unwound.
+            session.release_model()
+            raise
+
+    def recognize_with(model):
         language = None if source_language == "auto" else source_language
         if language is not None:
             supported = getattr(model, "supported_languages", None)
@@ -249,45 +360,56 @@ def transcribe(
         if chunks is not None:
             return chunks.run(model, language, emit)
         recognition = {'word_timestamps': True} if detailed else {}
-        segments, info = model.transcribe(str(wav), language=language, vad_filter=True, **recognition)
-        emit("info", f"Ngôn ngữ nhận dạng: {info.language} ({info.language_probability:.0%}).")
+        with perf_trace.span("asr.prepare_and_decode"):
+            segments, info = model.transcribe(str(wav), language=language, vad_filter=True, **recognition)
         result = []
-        for segment in segments:
-            if detailed and checkpoint is not None:
-                checkpoint()
-            start, end = _whisper_number(segment.start), _whisper_number(segment.end)
-            text = segment.text.strip()
-            if text and start is not None and end is not None and 0 <= start < end:
-                row = {"id": str(len(result) + 1), "start": start, "end": end, "text": text}
-                if detailed:
-                    evidence = {'language': info.language}
-                    for name, owner in (('avg_logprob', segment), ('no_speech_prob', segment),
-                                        ('compression_ratio', segment), ('language_probability', info)):
-                        value = _whisper_number(getattr(owner, name, None))
-                        if value is not None:
-                            evidence[name] = value
-                    row['asr_metadata'] = evidence
-                    row['words'] = [{
-                        'word': word.word if isinstance(word.word, str) else '',
-                        **{name: _whisper_number(getattr(word, name, None))
-                           for name in ('start', 'end', 'probability')},
-                    } for word in (getattr(segment, 'words', None) or [])]
-                result.append(row)
+        with closing_segments(segments):
+            emit("info", f"Ngôn ngữ nhận dạng: {info.language} ({info.language_probability:.0%}).")
+            with perf_trace.span("asr.inference_and_segments"):
+                for segment in segments:
+                    if detailed and checkpoint is not None:
+                        checkpoint()
+                    start, end = _whisper_number(segment.start), _whisper_number(segment.end)
+                    text = segment.text.strip()
+                    if text and start is not None and end is not None and 0 <= start < end:
+                        row = {"id": str(len(result) + 1), "start": start, "end": end, "text": text}
+                        if detailed:
+                            evidence = {'language': info.language}
+                            for name, owner in (('avg_logprob', segment), ('no_speech_prob', segment),
+                                                ('compression_ratio', segment), ('language_probability', info)):
+                                value = _whisper_number(getattr(owner, name, None))
+                                if value is not None:
+                                    evidence[name] = value
+                            row['asr_metadata'] = evidence
+                            row['words'] = [{
+                                'word': word.word if isinstance(word.word, str) else '',
+                                **{name: _whisper_number(getattr(word, name, None))
+                                   for name in ('start', 'end', 'probability')},
+                            } for word in (getattr(segment, 'words', None) or [])]
+                        result.append(row)
         return result
 
-    if mode != "cpu":
+    if mode != "cpu" and session.fallback_identity != identity:
         count, reason = whisper_cuda(data_dir)
         if count and not reason:
             try:
-                return recognize("cuda")
+                try:
+                    return recognize("cuda")
+                finally:
+                    perf_trace.mark("asr.cuda_call_end")
             except (OSError, RuntimeError, ValueError) as exc:
                 if mode == "gpu" or not _cuda_unavailable(exc):
                     raise
                 reason = str(exc)
         if mode == "gpu":
             raise RuntimeError(reason or "Whisper không tìm thấy CUDA.")
+        session.fallback_identity = identity
+        perf_trace.count('asr.cuda_fallback')
         emit("warning", f"Whisper chuyển sang CPU. {reason}")
-    return recognize("cpu")
+    try:
+        return recognize("cpu")
+    finally:
+        perf_trace.mark("asr.cpu_call_end")
 
 
 class OllamaUnavailable(RuntimeError):
@@ -367,13 +489,37 @@ def _complete_translation_prefix(content, requested_ids):
 
 
 def ollama_request(endpoint: str, payload: dict | None = None, *, timeout: float = 4, settings: dict | None = None) -> dict:
+    metric = {"/api/chat": "chat_http", "/api/tags": "metadata", "/api/ps": "residency",
+              "/api/generate": "generate_http"}.get(endpoint, "other_http")
+    with perf_trace.span("translation." + metric):
+        result = _ollama_request(endpoint, payload, timeout=timeout, settings=settings)
+    if perf_trace.current() is not None:
+        if endpoint == "/api/chat":
+            for name in ("load_duration", "prompt_eval_duration", "eval_duration", "total_duration",
+                         "prompt_eval_count", "eval_count"):
+                value = result.get(name)
+                if type(value) is int and value >= 0:
+                    perf_trace.count("ollama." + name, value)
+        elif endpoint == "/api/ps":
+            models = result.get("models")
+            if isinstance(models, list):
+                perf_trace.count("ollama.resident_models_observed", len(models))
+                perf_trace.count("ollama.resident_vram_bytes_observed", sum(
+                    model["size_vram"] for model in models if isinstance(model, dict)
+                    and type(model.get("size_vram")) is int and model["size_vram"] >= 0
+                ))
+    return result
+
+
+def _ollama_request(endpoint: str, payload: dict | None, *, timeout: float, settings: dict | None) -> dict:
     """Use the local socket directly so proxies and redirects cannot forward transcript data."""
     host, port = ollama_endpoint(settings)
     if is_dev_mode(settings or {}) and (settings or {}).get("ollama_owned") is not True:
         raise OllamaUnavailable("Ollama local 127.0.0.1:11435 chưa được ứng dụng xác minh quyền sở hữu. Hãy chạy thiết lập dev.")
     connection = http.client.HTTPConnection(host, port, timeout=timeout)
     try:
-        body = json.dumps(payload, ensure_ascii=False).encode("utf-8") if payload is not None else None
+        with perf_trace.span("translation.http_json_encode"):
+            body = json.dumps(payload, ensure_ascii=False).encode("utf-8") if payload is not None else None
         connection.request("POST" if body is not None else "GET", endpoint, body, {"Content-Type": "application/json"})
         with connection.getresponse() as response:
             maximum = 4 * 1024 * 1024
@@ -389,7 +535,8 @@ def ollama_request(endpoint: str, payload: dict | None = None, *, timeout: float
     finally:
         connection.close()
     try:
-        result = json.loads(raw)
+        with perf_trace.span("translation.http_json_decode"):
+            result = json.loads(raw)
     except (ValueError, UnicodeError) as exc:
         raise RuntimeError("Ollama trả về phản hồi JSON không hợp lệ.") from exc
     if not isinstance(result, dict):
@@ -556,6 +703,7 @@ class TranslationProvider(ABC):
 class OllamaTranslator(TranslationProvider):
     def __init__(self, settings: dict):
         self.settings = settings
+        self.session = None
 
     def translate(
         self, segments: list[dict], options: dict, emit: Emit, target_id: str | None = None,
@@ -588,9 +736,13 @@ class OllamaTranslator(TranslationProvider):
         total = len(requested)
         emit("info", f"Dịch {len(translations)}/{total} đoạn · dùng lại {len(translations)} đoạn đã lưu.")
         pending = [item for item in segments if item["id"] in requested and item["id"] not in translations]
+        perf_trace.count('translation.cached_cues', total-len(pending))
+        perf_trace.count('translation.pending_cues', len(pending))
         if not pending:
             return translations
-        name = local_ollama_model(self.settings, ollama_models(self.settings))
+        identity = self.session.identity() if self.session is not None else None
+        name = (identity['model'] if self.session is not None and self.session.verified
+                else local_ollama_model(self.settings, ollama_models(self.settings)))
         batch_limit = 1 if uses_direct_translation(name) else 8
 
         def commit(values):
@@ -637,35 +789,28 @@ class OllamaTranslator(TranslationProvider):
             return context
 
         start = 0
-        try:
-            while start < len(pending):
-                stop = start + 1
-                chars = len(pending[start]["text"])
-                while stop < len(pending) and stop - start < batch_limit and chars + len(pending[stop]["text"]) <= 1800:
-                    # Avoid turning distant missing IDs into an unbounded context window.
-                    if positions[pending[stop]["id"]] != positions[pending[stop - 1]["id"]] + 1:
-                        break
-                    # ASR supplies language evidence; avoid mixing known language
-                    # changes into one model group without restricting its codes.
-                    if source_language(pending[stop]) != source_language(pending[start]):
-                        break
-                    chars += len(pending[stop]["text"])
-                    stop += 1
-                batch = pending[start:stop]
-                context = context_for(batch) if batch_limit != 1 or target_id is not None else []
-                self._batch(name, mode, batch, context, options, repair_issues or {}, emit, commit)
-                emit("info", f"Dịch {len(translations)}/{total} đoạn.")
-                start = stop
-            if mode == "gpu":
-                models = ollama_request("/api/ps", settings=self.settings).get("models") or []
-                if not any((item.get("name") or item.get("model")) == name and item.get("size_vram", 0) > 0 for item in models):
-                    raise RuntimeError("Ollama không xác nhận model chạy trên GPU. Kiểm tra driver và VRAM.")
-        finally:
-            # Release Ollama's VRAM before Whisper/VieNeu need to allocate their own weights.
-            try:
-                ollama_request("/api/generate", {"model": name, "keep_alive": 0, "stream": False}, settings=self.settings)
-            except RuntimeError:
-                emit("warning", "Không giải phóng ngay được model Ollama.")
+        while start < len(pending):
+            stop = start + 1
+            chars = len(pending[start]["text"])
+            while stop < len(pending) and stop - start < batch_limit and chars + len(pending[stop]["text"]) <= 1800:
+                # Avoid turning distant missing IDs into an unbounded context window.
+                if positions[pending[stop]["id"]] != positions[pending[stop - 1]["id"]] + 1:
+                    break
+                # ASR supplies language evidence; avoid mixing known language
+                # changes into one model group without restricting its codes.
+                if source_language(pending[stop]) != source_language(pending[start]):
+                    break
+                chars += len(pending[stop]["text"])
+                stop += 1
+            batch = pending[start:stop]
+            context = context_for(batch) if batch_limit != 1 or target_id is not None else []
+            self._batch(name, mode, batch, context, options, repair_issues or {}, emit, commit)
+            emit("info", f"Dịch {len(translations)}/{total} đoạn.")
+            start = stop
+        if mode == "gpu" and (self.session is None or not self.session.verified):
+            models = ollama_request("/api/ps", settings=self.settings).get("models") or []
+            if not any((item.get("name") or item.get("model")) == name and item.get("size_vram", 0) > 0 for item in models):
+                raise RuntimeError("Ollama không xác nhận model chạy trên GPU. Kiểm tra driver và VRAM.")
         return translations
 
     @staticmethod
@@ -692,15 +837,24 @@ class OllamaTranslator(TranslationProvider):
                                      repair_issue=repair_issues.get(ids[0]), context=context)
         else:
             payload = self._payload(name, mode, batch, context, options, repair_issues)
+        if self.session is not None:
+            payload = self.session.before_chat(payload)
         started = time.perf_counter()
         try:
             reply = ollama_request('/api/chat', payload, timeout=180, settings=self.settings)
         except RuntimeError as exc:
+            if self.session is not None:
+                self.session.request_failed(uncertain=not isinstance(exc, OllamaHTTPError))
+            from .pipeline import Cancelled, Paused
+            if isinstance(exc, (Cancelled, Paused)):
+                raise
             reason = 'không kết nối được Ollama' if isinstance(exc, OllamaUnavailable) else 'lỗi runtime Ollama'
             diagnostic = exc.detail if isinstance(exc, OllamaHTTPError) else str(exc)
             if any(marker in diagnostic.lower() for marker in ('out of memory', 'not enough memory', 'requires more system memory')):
                 reason = 'không đủ bộ nhớ'
             elif isinstance(exc, OllamaHTTPError) and exc.status == 500 and 'token repeat limit reached' in diagnostic.lower():
+                if self.session is not None:
+                    self.session.verify_response()
                 issue = 'Model dịch bị lặp token, Ollama đã dừng tạo nội dung; hãy kiểm tra và sửa bản dịch.'
                 receipt = {'ids': ids, 'request': payload, 'response': {'status': exc.status, 'detail': exc.detail}}
                 commit(TranslationBatch({identity: '' for identity in ids}, issues=dict.fromkeys(ids, issue),
@@ -713,6 +867,8 @@ class OllamaTranslator(TranslationProvider):
                                'Các đoạn đã lưu được giữ nguyên; có thể tiếp tục khi Ollama hoạt động lại.') from exc
         if reply.get('remote_model') or reply.get('remote_host'):
             raise OllamaModelIncompatible('Backend cloud không được hỗ trợ.')
+        if self.session is not None:
+            self.session.verify_response(reply)
         content = reply.get('message', {}).get('content') if isinstance(reply.get('message'), dict) else None
         malformed = False
         issue = None
@@ -974,6 +1130,13 @@ class VieNeuSpeech:
         self.device = ""
         configure_offline(settings, data_dir)
 
+    def close(self):
+        instance, self.tts = self.tts, None
+        self.device = ""
+        if instance is not None:
+            instance.close()
+
+    @perf_trace.timed("tts.load_cpu")
     def _load_cpu(self):
         from vieneu import Vieneu
         tts_cpu_weights(self.directory)
@@ -984,6 +1147,7 @@ class VieNeuSpeech:
         )
         self.device = "cpu"
 
+    @perf_trace.timed("tts.initialize")
     def _load(self):
         if self.mode != "cpu":
             try:
@@ -1010,10 +1174,12 @@ class VieNeuSpeech:
             self.emit("warning", f"VieNeu-TTS chuyển sang CPU. {reason}")
         self._load_cpu()
 
+    @perf_trace.timed("tts.provider_request")
     def synthesize(self, text: str, voice: str, destination: Path) -> None:
         if not contains_speech(text):
             raise ValueError('Nội dung tạo giọng cần có chữ hoặc số; hãy chỉnh sửa hoặc dịch lại đoạn này.')
-        text, chunks, dropped = vieneu_text_preflight(text)
+        with perf_trace.span("tts.text_preprocess"):
+            text, chunks, dropped = vieneu_text_preflight(text)
         if not chunks or not any(contains_speech(chunk) for chunk in chunks):
             raise ValueError('Nội dung tạo giọng sau chuẩn hóa VieNeu-TTS bị trống; hãy chỉnh sửa hoặc dịch lại đoạn này.')
         if dropped:
@@ -1023,7 +1189,8 @@ class VieNeuSpeech:
         if self.tts is None:
             self._load()
         try:
-            samples = self.tts.infer(text, voice=voice or None, apply_watermark=False)
+            with perf_trace.span("tts.inference"):
+                samples = self.tts.infer(text, voice=voice or None, apply_watermark=False)
         except (OSError, RuntimeError, ValueError) as exc:
             if self.mode != "auto" or self.device != "cuda" or not _cuda_unavailable(exc):
                 raise
@@ -1031,11 +1198,16 @@ class VieNeuSpeech:
             self.tts = None
         if self.tts is None:
             self._load_cpu()
-            samples = self.tts.infer(text, voice=voice or None, apply_watermark=False)
+            with perf_trace.span("tts.inference"):
+                samples = self.tts.infer(text, voice=voice or None, apply_watermark=False)
         waveform = np.asarray(samples)
         numeric = waveform.dtype.kind in 'fiu'
         nonfinite = int(waveform.size - np.count_nonzero(np.isfinite(waveform))) if numeric else waveform.size
         if waveform.ndim != 1 or not waveform.size or not numeric or nonfinite:
             raise RuntimeError('VieNeu-TTS trả về sóng âm trống hoặc không hợp lệ. '
                                f'(shape={waveform.shape}, size={waveform.size}, nonfinite={nonfinite}, device={self.device})')
-        sf.write(str(destination), waveform, self.tts.sample_rate, format="WAV", subtype="PCM_16")
+        with perf_trace.span("tts.wav_write"):
+            sf.write(str(destination), waveform, self.tts.sample_rate, format="WAV", subtype="PCM_16")
+        perf_trace.count("tts.generated_wav")
+        perf_trace.count("tts.generated_frames", int(waveform.size))
+        perf_trace.count(f"tts.backend.{self.device}")

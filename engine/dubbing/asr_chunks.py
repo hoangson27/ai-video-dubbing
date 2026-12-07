@@ -4,8 +4,10 @@ import tempfile
 import unicodedata
 import wave
 from collections import Counter
+from contextlib import contextmanager
 from pathlib import Path
 
+from . import perf_trace
 from .jobs import digest, fingerprint, read_json, safe_tree, write_json
 
 CORE_SECONDS = 120
@@ -13,6 +15,23 @@ OVERLAP_SECONDS = 2
 MIN_TIMING_OVERLAP = .6
 MAX_SPLIT_GAP_SECONDS = .5
 BOUNDARY_WARNING = 'Lời nhận dạng ở ranh giới hai khối có thể trùng; nghe lại để kiểm tra.'
+
+
+@contextmanager
+def closing_segments(segments):
+    close = getattr(segments, 'close', None)
+    failed = True
+    try:
+        yield segments
+        failed = False
+    finally:
+        if close is not None:
+            try:
+                close()
+            except Exception:
+                perf_trace.count('asr.iterator_close_error')
+                if not failed:
+                    raise
 
 
 def _boundary_tokens(text):
@@ -178,43 +197,47 @@ class ASRChunks:
             window_end = min(self.duration, core_end + OVERLAP_SECONDS)
             temporary = None
             try:
-                with tempfile.NamedTemporaryFile(dir=self.path.parent, prefix='.asr-', suffix='.part.wav', delete=False) as file:
-                    temporary = Path(file.name)
-                with wave.open(str(self.wav), 'rb') as source, wave.open(str(temporary), 'wb') as target:
-                    target.setparams(self.params)
-                    first = round(window_start * self.params.framerate)
-                    source.setpos(first)
-                    remaining = round(window_end * self.params.framerate) - first
-                    while remaining:
-                        self.checkpoint()
-                        count = min(remaining, 65_536)
-                        data = source.readframes(count)
-                        if len(data) != count * self.params.nchannels * self.params.sampwidth:
-                            raise ValueError('Âm thanh nguồn bị thiếu dữ liệu.')
-                        target.writeframesraw(data)
-                        remaining -= count
-                decoded, info = model.transcribe(str(temporary), language=language, vad_filter=True)
-                emit('info', f'Nhận dạng khối {index + 1}/{self.total} · {info.language} ({info.language_probability:.0%}).')
+                with perf_trace.span("asr.temp_audio_io"):
+                    with tempfile.NamedTemporaryFile(dir=self.path.parent, prefix='.asr-', suffix='.part.wav', delete=False) as file:
+                        temporary = Path(file.name)
+                    with wave.open(str(self.wav), 'rb') as source, wave.open(str(temporary), 'wb') as target:
+                        target.setparams(self.params)
+                        first = round(window_start * self.params.framerate)
+                        source.setpos(first)
+                        remaining = round(window_end * self.params.framerate) - first
+                        while remaining:
+                            self.checkpoint()
+                            count = min(remaining, 65_536)
+                            data = source.readframes(count)
+                            if len(data) != count * self.params.nchannels * self.params.sampwidth:
+                                raise ValueError('Âm thanh nguồn bị thiếu dữ liệu.')
+                            target.writeframesraw(data)
+                            remaining -= count
+                with perf_trace.span("asr.prepare_and_decode"):
+                    decoded, info = model.transcribe(str(temporary), language=language, vad_filter=True)
                 rows = []
-                for cue in decoded:
-                    self.checkpoint()
-                    start, end = window_start + cue.start, min(self.duration, window_start + cue.end)
-                    text = cue.text.strip()
-                    if (not text or not math.isfinite(start) or not math.isfinite(end)
-                            or not 0 <= start < end):
-                        continue
-                    metadata = {'language': info.language}
-                    for key in ('avg_logprob', 'no_speech_prob', 'compression_ratio'):
-                        value = getattr(cue, key, None)
-                        if isinstance(value, (float, int)) and math.isfinite(value):
-                            metadata[key] = value
-                    probability = getattr(info, 'language_probability', None)
-                    if isinstance(probability, (float, int)) and math.isfinite(probability):
-                        metadata['language_probability'] = probability
-                    uncertain = (metadata.get('avg_logprob', 0) < -1 or metadata.get('no_speech_prob', 0) > .6
-                                 or metadata.get('compression_ratio', 0) > 2.4 or metadata.get('language_probability', 1) < .5)
-                    rows.append({'start': start, 'end': end, 'text': text, 'asr_metadata': metadata,
-                                 'asr_warning': 'Nhận dạng chưa chắc chắn; nghe lại lời gốc để kiểm tra.' if uncertain else None})
+                with closing_segments(decoded):
+                    emit('info', f'Nhận dạng khối {index + 1}/{self.total} · {info.language} ({info.language_probability:.0%}).')
+                    with perf_trace.span("asr.inference_and_segments"):
+                        for cue in decoded:
+                            self.checkpoint()
+                            start, end = window_start + cue.start, min(self.duration, window_start + cue.end)
+                            text = cue.text.strip()
+                            if (not text or not math.isfinite(start) or not math.isfinite(end)
+                                    or not 0 <= start < end):
+                                continue
+                            metadata = {'language': info.language}
+                            for key in ('avg_logprob', 'no_speech_prob', 'compression_ratio'):
+                                value = getattr(cue, key, None)
+                                if isinstance(value, (float, int)) and math.isfinite(value):
+                                    metadata[key] = value
+                            probability = getattr(info, 'language_probability', None)
+                            if isinstance(probability, (float, int)) and math.isfinite(probability):
+                                metadata['language_probability'] = probability
+                            uncertain = (metadata.get('avg_logprob', 0) < -1 or metadata.get('no_speech_prob', 0) > .6
+                                         or metadata.get('compression_ratio', 0) > 2.4 or metadata.get('language_probability', 1) < .5)
+                            rows.append({'start': start, 'end': end, 'text': text, 'asr_metadata': metadata,
+                                         'asr_warning': 'Nhận dạng chưa chắc chắn; nghe lại lời gốc để kiểm tra.' if uncertain else None})
                 self.checkpoint()
                 candidate = self.chunks + [rows]
                 write_json(self.path, {'version': 1, 'key': self.key, 'chunks': candidate})

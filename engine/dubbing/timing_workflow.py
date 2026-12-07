@@ -4,7 +4,7 @@ import uuid
 import wave
 from pathlib import Path
 
-from . import providers
+from . import perf_trace, providers
 from .jobs import digest, read_json, write_json
 from .voice_options import selected_voice
 
@@ -88,6 +88,7 @@ def project_timing_view(job):
 
 class TimingWorkflow:
     @staticmethod
+    @perf_trace.timed("tts.cache_validation")
     def audio_cache_valid(path, key):
         from .speech_timing import measure_audio
         path = Path(path)
@@ -199,7 +200,7 @@ class TimingWorkflow:
                 raw, part = output.with_suffix('.raw.part.wav'), output.with_suffix('.part.wav')
                 try:
                     if speech is None:
-                        speech = providers.VieNeuSpeech(self.settings, self.data_dir, self.log)
+                        speech = self.speech_provider(signature)
                     speech.synthesize(text, voice, raw)
                     self.checkpoint()
                     self.media.retime(raw, part, job['options']['speed'])
@@ -239,6 +240,7 @@ class TimingWorkflow:
                 result.append(row)
         return result
 
+    @perf_trace.timed("align.pass")
     def align_speech(self, job, *, elastic=False):
         from .alignment import AlignmentNeedsReview, align
         from .pipeline import Paused

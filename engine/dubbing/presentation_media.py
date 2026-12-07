@@ -5,8 +5,12 @@ import subprocess
 import tempfile
 from pathlib import Path
 
+from . import perf_trace
 from .media import NO_WINDOW, input_format, resolve_tool
 from .speech_timing import RATE
+
+# FFmpeg's atempo rounds RATE / 24 up to a power-of-two window.
+_ATEMPO_WINDOW = 1 << (RATE // 24 - 1).bit_length()
 
 
 def _run(args, directory, length, checkpoint, on_progress):
@@ -55,6 +59,7 @@ def _run(args, directory, length, checkpoint, on_progress):
                     process.wait()
 
 
+@perf_trace.timed("export.validate")
 def _validate(media, output, original, width, height, length, rendered, preview, timeline=None):
     exported = media.probe(output)
     if (exported["width"], exported["height"]) != (width, height):
@@ -75,6 +80,7 @@ def _validate(media, output, original, width, height, length, rendered, preview,
         raise RuntimeError("Số khung hình xuất khác với nguồn.")
 
 
+@perf_trace.timed("align.elastic_audio_graph")
 def _elastic_audio(timeline, filters):
     parts = list(timeline.audio_parts())
     inputs = ''.join(f'[source{i}]' for i in range(len(parts)))
@@ -82,6 +88,9 @@ def _elastic_audio(timeline, filters):
     for i, (start, stop, length) in enumerate(parts):
         speed = (stop - start) / length
         chain = [f'atrim=start_sample={start}:end_sample={stop}', 'asetpts=PTS-STARTPTS']
+        if speed < 1 and stop - start < _ATEMPO_WINDOW:
+            # A shorter input can flush without emitting a frame, leaving concat without a PTS.
+            chain.append(f'apad=whole_len={_ATEMPO_WINDOW}')
         while speed < .5:
             chain.append('atempo=0.5')
             speed *= 2
@@ -93,6 +102,7 @@ def _elastic_audio(timeline, filters):
     filters.append(f'{outputs}concat=n={len(parts)}:v=0:a=1[original]' if len(parts) > 1 else '[part0]anull[original]')
 
 
+@perf_trace.timed("export.render_presentation")
 def render_presentation(media, source, metadata, dubbed, destination, presentation,
                         subtitle_path=None, audio_track=None, start=0.0, duration=None,
                         checkpoint=None, on_progress=None, timeline=None):
@@ -221,7 +231,10 @@ def render_presentation(media, source, metadata, dubbed, destination, presentati
         if destination.suffix.lower() in (".mp4", ".mov"):
             args.extend(["-movflags", "+faststart"])
         args.append(str(output))
-        _run(args, directory, length, checkpoint, on_progress)
+        encoder = "libx264" if rendered else "copy"
+        perf_trace.count("export.encoder." + encoder)
+        with perf_trace.span("export.ffmpeg." + encoder):
+            _run(args, directory, length, checkpoint, on_progress)
         checkpoint()
         _validate(media, output, metadata, width, height, length, rendered, preview, timeline)
         checkpoint()

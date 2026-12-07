@@ -1,0 +1,51 @@
+# Synthetic paired EN/ZH sources and Vietnamese reference. Assertions use label:alias/alias separated by |.
+Doctor Lin will not ship 27 batteries to Da Nang on Friday.	林医生星期五不会把27节电池寄到岘港。	Bác sĩ Lin sẽ không gửi 27 cục pin đến Đà Nẵng vào thứ Sáu.	en_name:lin|zh_name:lâm/lin|number:27|negation:không|place:đà nẵng
+Maya will meet Omar at the west gate.	玛雅将在西门和奥马尔见面。	Maya sẽ gặp Omar ở cổng phía tây.	name:maya|name:omar|meaning:cổng|meaning:tây
+Professor Chen left her notebook in Hanoi.	陈教授把笔记本落在河内了。	Giáo sư Chen để quên sổ tay ở Hà Nội.	en_name:chen|zh_name:trần/chen|place:hà nội
+The bus to Hue leaves at 06:45.	去顺化的巴士六点四十五分出发。	Xe buýt đi Huế khởi hành lúc 6 giờ 45 phút.	place:huế|number:06:45/6:45/6 giờ 45/sáu giờ bốn mươi lăm
+UNICEF delivered 300 blankets to the village.	联合国儿童基金会给村子送了300条毯子。	UNICEF đã chuyển 300 chiếc chăn đến làng.	organization:unicef/quỹ nhi đồng liên hợp quốc/quỹ nhi đồng liên hiệp quốc|number:300/ba trăm
+Green Bridge Foundation will open a clinic in Can Tho.	绿桥基金会将在芹苴开一家诊所。	Quỹ Cầu Xanh sẽ mở một phòng khám ở Cần Thơ.	organization:green bridge/cầu xanh|place:cần thơ|meaning:phòng khám
+Charge the Pixel 8 before the meeting.	开会前给Pixel 8充电。	Hãy sạc Pixel 8 trước cuộc họp.	product:pixel 8|meaning:sạc
+Keep the Sony A7 camera in its case.	请把Sony A7相机放在相机包里。	Hãy để máy ảnh Sony A7 trong túi đựng.	product:sony a7|meaning:máy ảnh
+The repair costs 250,000 Vietnamese dong.	维修费用是25万越南盾。	Chi phí sửa chữa là 250.000 đồng Việt Nam.	money:250.000/250,000/250 000/250000/250 nghìn/250 ngàn/hai trăm năm mươi nghìn/hai trăm năm mươi ngàn|term:đồng
+The deposit is 85 US dollars, not 58.	押金是85美元，不是58美元。	Tiền đặt cọc là 85 đô la Mỹ, không phải 58.	number:85/tám mươi lăm|number:58/năm mươi tám|negation:không phải/chứ không|term:đô la/usd
+Return the signed form by 14 June 2027.	请在2027年6月14日前交回签好的表格。	Hãy nộp lại biểu mẫu đã ký chậm nhất ngày 14 tháng 6 năm 2027.	date:14 tháng 6~14/06~14/6~14-6~14-06|number:2027
+The inspection took place on 8 October 2025.	检查是在2025年10月8日进行的。	Đợt kiểm tra diễn ra ngày 8 tháng 10 năm 2025.	date:8 tháng 10~8/10~08/10~8-10~08-10|number:2025
+We need exactly 36 blue tags.	我们正好需要36张蓝色标签。	Chúng ta cần đúng 36 nhãn màu xanh dương.	number:36/ba mươi sáu|meaning:nhãn/thẻ|meaning:xanh
+Pour 125 milliliters of oil into the tank.	把125毫升油倒进油箱。	Đổ 125 mililít dầu vào bình chứa.	number:125/một trăm hai mươi lăm|term:ml/mililít/mi-li-lít|meaning:dầu
+Do not open the emergency door.	不要打开紧急出口的门。	Đừng mở cửa thoát hiểm.	negation:đừng/không được/không nên/cấm/không mở|meaning:thoát hiểm/khẩn cấp
+No one lowered the pressure overnight.	昨晚没有人降低压力。	Đêm qua không ai giảm áp suất.	negation:không ai/chẳng ai/không có ai|term:áp suất/áp lực
+I left your badge on my desk.	我把你的工牌放在我的桌上了。	Tôi để thẻ của bạn trên bàn của tôi.	pronoun:tôi|pronoun:bạn|meaning:bàn
+You can wait here. I will call you first.	你可以在这里等，我先给你打电话。	Bạn có thể đợi ở đây. Tôi sẽ gọi cho bạn trước.	pronoun:bạn|pronoun:tôi|meaning:gọi
+Reset the differential pressure sensor.	重置差压传感器。	Đặt lại cảm biến chênh lệch áp suất.	term:cảm biến|term:chênh lệch áp suất/chênh áp/áp suất chênh lệch
+Replace the damaged thermal fuse.	更换损坏的温度保险丝。	Thay cầu chì nhiệt bị hỏng.	term:cầu chì nhiệt/cầu chì nhiệt độ|meaning:hỏng
+Stand back!	退后！	Lùi lại!	meaning:lùi/lui/tránh ra
+Already done.	已经完成了。	Đã xong rồi.	meaning:xong/hoàn thành
+After the bus stops, use the side door and take the signed envelope to the security desk, where the night guard will check the seal before taking it upstairs.	公交车停稳后，从侧门下车，把签好的信封送到保安台；夜班保安会检查封口，再把它拿到楼上。	Khi xe buýt dừng, hãy đi qua cửa bên và mang gói thư đã ký đến bàn bảo vệ. Bảo vệ ca đêm sẽ kiểm tra niêm phong trước khi mang nó lên lầu.	meaning:cửa bên/cửa hông|meaning:ca đêm/bảo vệ đêm|meaning:niêm phong/dấu niêm|meaning:lầu/tầng trên/lên tầng
+If the technician has not signed the log by noon, leave the spare key inside locker 17, send a message to the office, and keep the old sensor on the shelf for tomorrow's inspection.	如果技术员到中午还没在记录上签字，就把备用钥匙留在17号柜里，给办公室发消息，并把旧传感器留在架上供明天检查。	Nếu đến trưa kỹ thuật viên vẫn chưa ký sổ, hãy để chìa khóa dự phòng trong tủ 17, nhắn cho văn phòng và để cảm biến cũ trên kệ để ngày mai kiểm tra.	number:17|negation:chưa/không ký|term:cảm biến|meaning:văn phòng|meaning:kệ/giá
+Put it in the locked compartment, please.	麻烦把它放进上锁的隔间。	Vui lòng đặt nó vào ngăn đã khóa.	context:khóa|meaning:ngăn/khoang
+Tell her that the second one is broken.	告诉她，第二个坏了。	Hãy nói với cô ấy rằng cái thứ hai bị hỏng.	context:thứ hai|meaning:hỏng|pronoun:cô ấy/bà ấy/chị ấy/em ấy
+Aisha checked the seals twice.	艾莎检查了两次封条。	Aisha kiểm tra niêm phong hai lần.	name:aisha/isha/a sa|number:hai lần/2 lần|term:niêm phong/tem/phong ấn
+Mr. Patel parked at Gate 12 in Singapore.	帕特尔先生把车停在新加坡的12号门旁。	Ông Patel đỗ xe cạnh cổng 12 ở Singapore.	name:patel|number:12|place:singapore
+The Mekong River rose after the storm.	暴风雨过后，湄公河水位上涨了。	Mực nước sông Mê Kông dâng lên sau cơn bão.	place:mê kông/mekong/mê công|meaning:dâng/tăng
+I took the train from Beijing to Shanghai.	我坐火车从北京去了上海。	Tôi đi tàu hỏa từ Bắc Kinh đến Thượng Hải.	place:bắc kinh|place:thượng hải
+The Red Cross has three volunteers on site.	红十字会在现场有三名志愿者。	Hội Chữ thập đỏ có ba tình nguyện viên tại hiện trường.	organization:chữ thập đỏ|number:ba tình/3 tình
+Ask the World Health Organization for its latest report.	向世界卫生组织索取最新报告。	Hãy xin báo cáo mới nhất của Tổ chức Y tế Thế giới.	organization:tổ chức y tế thế giới/who|meaning:báo cáo
+Open the file with LibreOffice Calc.	用LibreOffice Calc打开这个文件。	Hãy mở tệp bằng LibreOffice Calc.	product:libreoffice calc|meaning:mở
+The Galaxy Tab S9 is in the small box.	Galaxy Tab S9在小盒子里。	Galaxy Tab S9 nằm trong hộp nhỏ.	product:galaxy tab s9|meaning:hộp nhỏ
+The voucher is worth 75 euros.	这张代金券价值75欧元。	Phiếu này trị giá 75 euro.	number:75/bảy mươi lăm|money:euro/eur
+Refund 1,200 yen to the customer.	给顾客退款1200日元。	Hoàn lại 1.200 yên cho khách hàng.	number:1.200/1,200/1200/một nghìn hai trăm/một ngàn hai trăm|money:yên/yen|meaning:hoàn/trả lại
+The contract expires on 3 March 2028.	合同于2028年3月3日到期。	Hợp đồng hết hạn ngày 3 tháng 3 năm 2028.	date:3 tháng 3~3/3~03/03~03-03~3-3|number:2028|meaning:hết hạn
+The storm warning began at 21:05.	暴风雨预警从晚上九点零五分开始。	Cảnh báo bão bắt đầu lúc 21 giờ 05 phút.	number:21:05/21 giờ 05/21 giờ 5/9:05/9 giờ 05/9 giờ 5/chín giờ năm|meaning:cảnh báo
+Put 48 screws in the tray.	把48颗螺丝放进托盘。	Đặt 48 con vít vào khay.	number:48/bốn mươi tám|term:vít/ốc|meaning:khay
+There are only 2.5 liters left.	只剩2.5升了。	Chỉ còn 2,5 lít.	number:2,5/2.5/hai phẩy năm|term:lít|meaning:chỉ còn/còn lại
+The spare battery is not charged.	备用电池没有充电。	Pin dự phòng chưa được sạc.	negation:chưa/không|meaning:pin|meaning:sạc
+Do not tighten the valve further.	不要再拧紧阀门了。	Đừng siết van thêm nữa.	negation:không/đừng/cấm|term:van|meaning:siết/vặn
+I told you to bring my glasses, not yours.	我让你拿我的眼镜，不是你的。	Tôi bảo bạn mang kính của tôi, không phải kính của bạn.	pronoun:tôi|pronoun:bạn|negation:không/chứ không|meaning:kính
+When I arrive, please give me your copy.	我到了以后，请把你的那份给我。	Khi tôi đến, vui lòng đưa bản của bạn cho tôi.	pronoun:tôi|pronoun:bạn|meaning:bản
+The coolant filter needs cleaning.	冷却液过滤器需要清洗。	Bộ lọc chất làm mát cần được vệ sinh.	term:bộ lọc/lưới lọc|term:làm mát|meaning:vệ sinh/rửa/làm sạch
+Check the torque wrench before use.	使用前检查扭矩扳手。	Kiểm tra cờ lê lực trước khi sử dụng.	term:cờ lê lực/cờ lê mô-men/cờ lê mô men/cờ lê mô-men xoắn/cờ lê xoắn/cờ lê đo lực|meaning:trước
+Wait outside.	在外面等。	Hãy đợi bên ngoài.	meaning:đợi/chờ|meaning:bên ngoài/ở ngoài
+Almost ready.	快准备好了。	Sắp xong rồi.	meaning:sắp/gần|meaning:xong/sẵn sàng/chuẩn bị
+As soon as the backup generator starts, record the time in the log, turn off the desk fan, and check that the hallway lights are still working before you leave.	备用发电机一启动，就在日志里记下时间，关掉桌上的风扇，并在离开前确认走廊的灯还亮着。	Ngay khi máy phát điện dự phòng khởi động, ghi thời gian vào sổ, tắt quạt bàn và kiểm tra đèn hành lang vẫn hoạt động trước khi rời đi.	term:máy phát điện|meaning:quạt|meaning:hành lang|meaning:trước khi
+Set the larger one aside. We need the smaller one for the inspection.	把大的那个放在一边。检查需要较小的那个。	Đặt cái lớn hơn sang một bên. Chúng ta cần cái nhỏ hơn để kiểm tra.	context:lớn/to hơn|context:nhỏ|meaning:kiểm tra/thanh tra

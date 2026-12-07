@@ -28,11 +28,14 @@ class ASRResumeTests(unittest.TestCase):
         self.path = self.root / '03-transcript' / 'asr.checkpoint.json'
         self.calls = []
         self.models = []
+        self.unloads = []
         self.languages = []
         fixture = self
 
         class Whisper:
-            def __init__(self, *_, **__):
+            def __init__(self, *_, device, **__):
+                self.device = device
+                self.model = SimpleNamespace(unload_model=lambda: fixture.unloads.append(device))
                 fixture.models.append(self)
 
             def transcribe(self, wav, *, language, vad_filter):
@@ -54,9 +57,9 @@ class ASRResumeTests(unittest.TestCase):
         patch.dict(sys.modules, {'faster_whisper': SimpleNamespace(WhisperModel=Whisper)}).start()
         self.addCleanup(patch.stopall)
 
-    def transcribe(self, source_language='auto', **kwargs):
+    def transcribe(self, source_language='auto', *, mode='cpu', **kwargs):
         kwargs.setdefault('checkpoint_path', self.path)
-        return providers.transcribe(self.wav, {'asr_device': 'cpu', 'whisper_model': 'small'}, source_language,
+        return providers.transcribe(self.wav, {'asr_device': mode, 'whisper_model': 'small'}, source_language,
                                     self.root, lambda *_: None, **kwargs)
 
     def test_interrupted_chunks_resume_with_absolute_times_and_final_ids(self):
@@ -69,12 +72,40 @@ class ASRResumeTests(unittest.TestCase):
         result = self.transcribe()
         self.assertEqual(self.calls, [122, 124, 12])
         self.assertEqual(len(self.models), 2)
+        self.assertEqual(self.unloads, ['cpu', 'cpu'])
         self.assertEqual([(item['id'], item['start'], item['end'], item['text']) for item in result],
                          [('1', 1, 2, 'First'), ('2', 119, 121, 'Boundary'), ('3', 123, 124, 'Second')])
         self.assertIn('asr_warning', result[0])
         self.assertEqual(result[0]['asr_metadata']['avg_logprob'], -1.2)
         self.assertEqual(self.transcribe(), result)
         self.assertEqual(len(self.models), 2)  # Complete checkpoints load without a model.
+
+    def test_fresh_chunks_share_one_model_and_complete_checkpoint_is_lazy(self):
+        result = self.transcribe()
+        self.assertEqual(self.calls, [122, 124, 12])
+        self.assertEqual(len(self.models), 1)
+        self.assertEqual(self.unloads, ['cpu'])
+        self.assertEqual(self.transcribe(), result)
+        self.assertEqual(self.calls, [122, 124, 12])
+
+    def test_auto_fallback_resumes_from_committed_cuda_chunks(self):
+        whisper = sys.modules['faster_whisper'].WhisperModel
+        original_transcribe = whisper.transcribe
+
+        def decode(model, *args, **kwargs):
+            rows, info = original_transcribe(model, *args, **kwargs)
+            if model.device == 'cuda' and self.calls[-1] == 124:
+                def fails():
+                    yield next(rows)
+                    raise RuntimeError('Library cublas64_12.dll is not found')
+                return fails(), info
+            return rows, info
+
+        with patch.object(whisper, 'transcribe', decode), patch.object(providers, 'whisper_cuda', return_value=(1, '')):
+            result = self.transcribe(mode='auto')
+        self.assertEqual(self.calls, [122, 124, 124, 12])
+        self.assertEqual(self.unloads, ['cuda', 'cpu'])
+        self.assertEqual([row['text'] for row in result], ['First', 'Boundary', 'Second'])
 
     def test_source_and_model_identity_changes_discard_old_chunks(self):
         self.transcribe()

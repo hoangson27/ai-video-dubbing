@@ -1,5 +1,6 @@
 """One frame-based time map for dubbing, picture, source audio and captions."""
 
+from . import perf_trace
 from .speech_timing import RATE
 
 
@@ -26,6 +27,7 @@ class ElasticTimeline:
             shift += round(added * min(frame - start, stop - start) / (stop - start))
         return frame + shift
 
+    @perf_trace.timed("align.elastic_captions")
     def captions(self, segments):
         return [dict(row, **{field: self.at(round(row[field] * RATE)) / RATE for field in ('start', 'end')})
                 for row in segments]
@@ -40,6 +42,7 @@ class ElasticTimeline:
         if cursor < self.source_frames:
             yield cursor, self.source_frames, self.source_frames - cursor
 
+    @perf_trace.timed("align.elastic_video_filter")
     def video_filter(self):
         terms = [f'{added / RATE:.12f}*clip((T-{start / RATE:.12f})/{(stop - start) / RATE:.12f},0,1)'
                  for start, stop, added in self.spans]

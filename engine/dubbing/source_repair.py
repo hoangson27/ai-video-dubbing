@@ -10,14 +10,16 @@ from difflib import SequenceMatcher
 from itertools import combinations
 from pathlib import Path
 
-from . import providers
+from . import perf_trace, providers
 from .asr_chunks import _boundary_tokens
 from .jobs import digest, fingerprint, read_json, safe_tree, write_json
+from .project_edits import STALE_REPAIR, protected_source
 
 VERSION = 'source-repair-v2'
 _CODES = frozenset(('source_asr', 'source_boundary', 'source_overlap', 'timing_no_slot'))
 _PADDING = .30
 _MAX_WINDOW = 20.
+SOURCE_REVIEW = 'Cửa sổ có đoạn nguồn, bản dịch hoặc bản thu được giữ nguyên. Hãy rà soát cả nhóm.'
 
 
 def _number(value):
@@ -65,6 +67,7 @@ def _owned_source(engine, job):
     return source, params, duration
 
 
+@perf_trace.timed("asr.temp_audio_io")
 def _crop(source, params, start, end, destination, checkpoint):
     with wave.open(str(source), 'rb') as source_audio, wave.open(str(destination), 'wb') as output:
         output.setparams(params)
@@ -158,11 +161,11 @@ def _mapping(members, recognized, words, offset, lower, upper):
 
 def _resegment_boundary(members, recognized, start, lower, upper):
     """Use independent whole-window recognition for overlapping Whisper chunk alternatives."""
-    protected = ('source_manual', 'translation_manual', 'audio_manual', 'manual_takes',
-                 'speech_override', 'speech_edit_history')
+    protected = ('manual_takes', 'speech_override', 'speech_edit_history', 'edits')
     cues = {(row['start'], row['end'], row['text']) for row in members}
     if (not isinstance(recognized, list) or not 0 < len(recognized) <= len(members) or len(members) < 2
-            or any(any(row.get(key) for key in protected) or row.get('voice_gender_override', 'auto') != 'auto'
+            or any(protected_source(row) or any(row.get(key) for key in protected)
+                   or row.get('voice_gender_override', 'auto') != 'auto'
                    for row in members)):
         return []
     linked = [{(alt.get('start'), alt.get('end'), alt.get('text'))
@@ -229,7 +232,8 @@ def _commit_boundary(engine, job, identities, replacement):
     engine.boundary()
 
 
-def repair_source_warnings(engine, job, issues):
+@perf_trace.timed("asr.source_repair")
+def repair_source_warnings(engine, job, issues, *, attempt=None):
     """Attempt supported source issues once per current window identity.
 
     Returns one outcome per requested issue. Completed evidence is reused on
@@ -246,17 +250,9 @@ def repair_source_warnings(engine, job, issues):
         for result in outcomes:
             result['reason'] = 'Dữ liệu mốc/lời nguồn không hợp lệ để tạo cửa sổ nhận dạng.'
         return outcomes
-    try:
-        source, params, duration = _owned_source(engine, job)
-    except (Cancelled, Paused):
-        raise
-    except (OSError, ValueError, RuntimeError, ImportError, wave.Error, EOFError) as error:
-        for result in outcomes:
-            result['reason'] = str(error)
-        return outcomes
-    ordered = sorted(rows, key=lambda row: (row['start'], row['end']))
-    positions = {row['id']: index for index, row in enumerate(ordered)}
-    for members in _groups(ordered):
+    source_info = None
+    revision = job.get('revision', 0)
+    for members in _groups(rows):
         identities = {row['id'] for row in members}
         selected = [index for index, issue in enumerate(issues)
                     if issue.get('segment_id') in identities and issue.get('code') in _CODES]
@@ -264,6 +260,23 @@ def repair_source_warnings(engine, job, issues):
             continue
         try:
             engine.checkpoint()
+            if job.get('revision', 0) != revision:
+                raise ValueError(STALE_REPAIR)
+            if any(protected_source(row) for row in members):
+                raise ValueError(SOURCE_REVIEW)
+            if attempt is not None:
+                for index in selected:
+                    outcomes[index]['reason'] = ''
+                selected = [index for index in selected if attempt(issues[index])]
+                if not selected:
+                    continue
+            if source_info is None:
+                source_info = _owned_source(engine, job)
+            source, params, duration = source_info
+            ordered = sorted(job['segments'], key=lambda row: (row['start'], row['end']))
+            positions = {row['id']: index for index, row in enumerate(ordered)}
+            if any(ordered[positions[row['id']]] is not row for row in members):
+                raise ValueError(STALE_REPAIR)
             first, last = positions[members[0]['id']], positions[members[-1]['id']]
             lower = max(0., ordered[first - 1]['end'] if first else 0.)
             upper = min(duration, ordered[last + 1]['start'] if last + 1 < len(ordered) else duration)
@@ -278,6 +291,26 @@ def repair_source_warnings(engine, job, issues):
             model_path = providers.whisper_model_path(engine.settings, engine.data_dir) / 'model.bin'
             if model_path.is_file():
                 identity['model'] = fingerprint(model_path)
+
+            def current_inputs():
+                return digest(job['id'], job['options'], job.get('settings'), job.get('metadata'),
+                              job.get('artifacts', {}).get('source_audio'), fingerprint(source),
+                              fingerprint(model_path) if model_path.is_file() else None,
+                              [(row['id'], row['start'], row['end']) for row in job['segments']])
+
+            input_key = current_inputs()
+            member_keys = {row['id']: digest(row) for row in members}
+
+            def validate_members():
+                if job.get('revision', 0) != revision or current_inputs() != input_key:
+                    raise ValueError(STALE_REPAIR)
+                for row in members:
+                    current = engine.find_segment(job, row['id'])
+                    if current is not row or digest(current) != member_keys[row['id']]:
+                        raise ValueError(STALE_REPAIR)
+                    if protected_source(current):
+                        raise ValueError(SOURCE_REVIEW)
+
             key = digest(VERSION, identity, before, start, end)
             directory = engine.jobs.directory(job['id']) / '03-transcript'
             receipt = directory / f'source-repair-{key[:24]}.json'
@@ -287,18 +320,23 @@ def repair_source_warnings(engine, job, issues):
                 saved = {}
             recognized = saved.get('recognized') if saved.get('version') == VERSION and saved.get('key') == key else None
             if recognized is None:
+                perf_trace.count('asr.repair_receipt_miss')
                 directory.mkdir(parents=True, exist_ok=True)
                 temporary = directory / f'.source-repair-{uuid.uuid4().hex[:12]}.part.wav'
                 try:
                     _crop(source, params, start, end, temporary, engine.checkpoint)
                     recognized = providers.transcribe(temporary, engine.settings, identity['language'], engine.data_dir,
-                                                       engine.log, checkpoint=engine.checkpoint, detailed=True)
+                                                       engine.log, checkpoint=engine.checkpoint, detailed=True,
+                                                       session=engine.whisper_for_inference())
                     # Persist the complete response before cancellation-sensitive checkpoint/logging.
                     write_json(receipt, {'version': VERSION, 'key': key, 'window': [start, end], 'identity': identity,
                                          'recognized': recognized})
                 finally:
                     temporary.unlink(missing_ok=True)
+            else:
+                perf_trace.count('asr.repair_receipt_hit')
             engine.checkpoint()
+            validate_members()
             resegmented = False
             try:
                 words = _validated_words(recognized, end - start)
@@ -315,15 +353,20 @@ def repair_source_warnings(engine, job, issues):
                         'version': VERSION, 'key': key, 'receipt': f'03-transcript/{receipt.name}',
                     }
                 _commit_boundary(engine, job, identities, replacement)
+                revision += 1
                 plans = []
                 resegmented = True
             for plan in plans:
+                validate_members()
                 row = next(row for row in members if row['id'] == plan['segment_id'])
-                engine.edit_source(job, plan)
+                engine.edit_source(job, plan, automatic=True)
+                revision = job.get('revision', 0)
                 row['asr_metadata'] = dict(plan['asr_metadata'], source_repair={
                     'version': VERSION, 'key': key, 'receipt': f'03-transcript/{receipt.name}'})
                 row.pop('asr_warning', None)
                 row.pop('source_boundary_warning', None)
+                input_key = current_inputs()
+                member_keys = {member['id']: digest(member) for member in members}
                 engine.save_event(job)
                 engine.boundary()
             for index in selected:

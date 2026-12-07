@@ -27,7 +27,7 @@ class WarningResolutionTests(unittest.TestCase):
 
     def save_problem(self):
         self.job['options'].update(auto_resolve_warnings=True, fit_speech_to_cues=True)
-        self.job['segments'][0].update(translation='This is an English sentence.', translation_manual=True)
+        self.job['segments'][0].update(translation='This is an English sentence.', translation_manual=False)
         self.engine.jobs.save(self.job)
 
     def test_auto_repair_applies_translation_without_creating_backup(self):
@@ -64,7 +64,7 @@ class WarningResolutionTests(unittest.TestCase):
         self.save_problem()
         self.job['segments'][1]['asr_warning'] = 'Nhận dạng chưa chắc chắn; nghe lại lời gốc để kiểm tra.'
         self.engine.jobs.save(self.job)
-        def no_evidence(engine, job, issues):
+        def no_evidence(engine, job, issues, *, attempt=None):
             return [dict(issue, status='unresolved', reason='Nhận dạng lại chưa đủ chắc chắn.') for issue in issues]
         with patch('dubbing.source_repair.repair_source_warnings', no_evidence):
             done = self.engine.dispatch({'action': 'resolve_warnings', 'job_id': self.identity})

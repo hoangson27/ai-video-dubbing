@@ -6,8 +6,9 @@ import uuid
 import wave
 from pathlib import Path
 
-from . import providers
+from . import perf_trace, providers
 from .jobs import digest
+from .project_edits import TRANSLATION_REVIEW, protected_translation, translation_repair_key
 
 VERSION = 'warning-resolution-v3'
 SOURCE_CODES = {'source_asr', 'source_boundary', 'source_overlap', 'timing_no_slot'}
@@ -24,9 +25,12 @@ def repair_input_key(job):
     return digest(VERSION, job.get('options'), (job.get('metadata') or {}).get('duration'),
                   [(row.get('id'), row.get('text'), row.get('start'), row.get('end'),
                     row.get('translation'), row.get('translation_stale'), row.get('speech_override'),
-                    row.get('asr_warning')) for row in job.get('segments', [])], job.get('settings'))
+                    row.get('asr_warning'), row.get('source_manual'), row.get('translation_manual'),
+                    row.get('audio_manual'), row.get('manual_take_pending'), row.get('manual_take_revision'))
+                   for row in job.get('segments', [])], job.get('settings'))
 
 
+@perf_trace.timed("align.warning_collection")
 def collect_warning_issues(job, *, check_normalizer=False):
     """Project all actionable codes, including advisory findings; no model calls."""
     from .speech_quality import assess_text
@@ -96,6 +100,9 @@ class WarningWorkflow:
             return None
         self.checkpoint()
         attempt['count'] += 1
+        perf_trace.count("warnings.attempt." + phase)
+        if phase in ("translation", "shorten") and attempt['count'] > 1:
+            perf_trace.count("warnings.translation_retry")
         state['phase'] = phase
         self._warning_save(job)  # The bound survives cancellation and process restarts.
         return attempt
@@ -118,40 +125,43 @@ class WarningWorkflow:
             except (OSError, ValueError, wave.Error, EOFError) as error:
                 row['audio_measurement_error'] = {'code': 'audio_invalid', 'error': str(error)}
 
+    @staticmethod
+    def _warning_outcome(state, outcome):
+        key = outcome['segment_id'], outcome['code']
+        state.setdefault('outcomes', {})[f'{key[0]}:{key[1]}'] = outcome
+        if outcome['status'] == 'unresolved':
+            for item in state['items']:
+                if (item['segment_id'], item['code']) == key:
+                    item.update(status='unresolved', reason=outcome['reason'])
+                    break
+
     def _repair_warning_source(self, job, issues):
         from .source_repair import repair_source_warnings
         state = job['warning_resolution']
-        source = [issue for issue in issues if issue['code'] in SOURCE_CODES
-                  and self._warning_attempt(job, 'source', f"{issue['segment_id']}:{issue['code']}")]
+        source = [issue for issue in issues if issue['code'] in SOURCE_CODES]
         if source:
-            for outcome in repair_source_warnings(self, job, source):
-                state.setdefault('outcomes', {})[f"{outcome['segment_id']}:{outcome['code']}"] = outcome
+            def attempt(issue):
+                return self._warning_attempt(job, 'source', f"{issue['segment_id']}:{issue['code']}")
+
+            for outcome in repair_source_warnings(self, job, source, attempt=attempt):
+                if outcome['reason']:
+                    self._warning_outcome(state, outcome)
             self._warning_save(job)
 
     def _repair_warning_inputs(self, job):
-        from .manual_audio import clear_selected_audio, manual_take_status
         from .speech_edits import refresh_speech_edits, validate_spoken_edit
-        from .stages import invalidate
         state = job['warning_resolution']
-        self._repair_warning_source(job, collect_warning_issues(job))
-        # One translation attempt per cue handles all its translation findings.
-        ids = list(dict.fromkeys(issue['segment_id'] for issue in collect_warning_issues(job)
-                                 if issue['code'] in TEXT_CODES))
-        for identity in ids:
-            attempt = self._warning_attempt(job, 'translation', identity)
-            if not attempt:
-                continue
-            try:
-                self.segment_action(job, {'action': 'retranslate_segment', 'segment_id': identity})
-            except (ValueError, RuntimeError, OSError, providers.OllamaHTTPError) as error:
-                if self._control_error(error):
-                    raise
-                attempt['reason'] = str(error)
-            self._warning_save(job)
-            self.boundary()
+        try:
+            self._repair_warning_source(job, collect_warning_issues(job))
+        finally:
+            self.close_whisper_session()
+        with self.translation_scope(job, repair_group=True):
+            self._repair_warning_translations(job, state)
         refresh_speech_edits(job)
         for row in job['segments']:
             self.checkpoint()
+            if protected_translation(row):
+                continue
             override = row.get('speech_override')
             if isinstance(override, dict) and override.get('status') == 'stale':
                 attempt = self._warning_attempt(job, 'stale_speech', row['id'])
@@ -164,11 +174,32 @@ class WarningWorkflow:
                             raise
                         self.clear_spoken_text(job, {'segment_id': row['id']}, record_history=False)
                         attempt['reason'] = f'Đã dùng bản dịch hiện tại: {error}'
-            if manual_take_status(row, job['options']) in ('unconfirmed', 'invalid') or (
-                    row.get('audio_manual') and row.get('audio_measurement_error')):
-                clear_selected_audio(row, require_confirmation=False)
-                invalidate(job, 'synthesize')
         self._warning_save(job)
+
+    def _repair_warning_translations(self, job, state):
+        from .ollama_session import TranslationSessionInvalidated
+
+        # One translation attempt per cue handles all its translation findings.
+        groups = {}
+        for issue in collect_warning_issues(job):
+            if issue['code'] in TEXT_CODES:
+                groups.setdefault(issue['segment_id'], []).append(issue)
+        for identity, issues in groups.items():
+            if protected_translation(self.find_segment(job, identity)):
+                for issue in issues:
+                    self._warning_outcome(state, dict(issue, status='unresolved', reason=TRANSLATION_REVIEW))
+                continue
+            attempt = self._warning_attempt(job, 'translation', identity)
+            if not attempt:
+                continue
+            try:
+                self.segment_action(job, {'action': 'retranslate_segment', 'segment_id': identity}, automatic=True)
+            except (ValueError, RuntimeError, OSError, providers.OllamaHTTPError) as error:
+                if self._control_error(error) or isinstance(error, TranslationSessionInvalidated):
+                    raise
+                attempt['reason'] = str(error)
+            self._warning_save(job)
+            self.boundary()
 
     def prepare_warning_inputs(self, job, *, source_only=False):
         """Repair source before translation and validate all inputs before TTS."""
@@ -241,7 +272,7 @@ class WarningWorkflow:
         for row in job['segments']:
             findings = (row.get('timing_quality') or {}).get('findings', [])
             overflow = next((finding for finding in findings if finding['code'] == 'timing_overflow'), None)
-            if (not overflow or row.get('audio_manual')
+            if (not overflow or protected_translation(row)
                     or any(finding['code'] in ('source_overlap', 'timing_no_slot') for finding in findings)):
                 continue
             metrics = overflow['metrics']
@@ -256,12 +287,14 @@ class WarningWorkflow:
             try:
                 target = max(1, min(words - 1, int(words * fit_frames / metrics['audio_frames'] * .9 ** attempt['count'])))
                 refresh_speech_edits(job)
+                revision, key = job.get('revision', 0), translation_repair_key(job, row)
                 self.propose_spoken_text(job, {'segment_id': row['id'], 'spoken_budget': target,
                                                'tight_dubbing': attempt['count'] > 1})
+                self.translation_repair_target(job, row['id'], revision, key, automatic=True)
                 proposal = row.get('speech_proposal', {})
                 if proposal.get('status') == 'proposed':
                     if speech is None:
-                        speech = providers.VieNeuSpeech(self.settings, self.data_dir, self.log)
+                        speech = self.speech_provider(signature)
                     with tempfile.TemporaryDirectory(prefix='.timing-candidate-', dir=directory) as staging:
                         trial = Path(staging) / 'candidate.wav'
                         options = dict(job['options'], voice=selected_voice(row, job['options']))
@@ -275,6 +308,7 @@ class WarningWorkflow:
                             blockers = blocked_cues(plan)
                             resolves = row['id'] not in blockers and blockers <= published_blockers
                         if resolves:
+                            self.translation_repair_target(job, row['id'], revision, key, automatic=True)
                             output = directory / f"voice-{uuid.uuid4().hex}.wav"
                             trial.replace(output)
                             try:
@@ -285,6 +319,7 @@ class WarningWorkflow:
                                 if row.get('audio_path') != str(output):
                                     output.unlink(missing_ok=True)
                             measurements[row['id']] = row['audio_measurement']
+                            perf_trace.count("align.trial_wav_reused")
                             changed = True
                         else:
                             attempt['reason'] = 'Lời đọc rút gọn vẫn vượt khung sau khi đo âm thanh.'

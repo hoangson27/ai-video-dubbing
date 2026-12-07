@@ -8,6 +8,8 @@ import wave
 from collections import OrderedDict
 from pathlib import Path
 
+from . import perf_trace, projection_reuse
+
 RATE = 48_000
 MAX_FIT_SPEED = 1.30
 MAX_TAIL_GAP = .75
@@ -23,6 +25,7 @@ def _key(*values):
                                      separators=(',', ':'), allow_nan=False).encode('utf-8')).hexdigest()
 
 
+@perf_trace.timed("audio.measurement")
 def measure_audio(path, audio_key=None):
     """Validate the entire PCM stream and fingerprint audio independently of its path."""
     path = Path(path)
@@ -30,8 +33,10 @@ def measure_audio(path, audio_key=None):
     identity = (str(path.resolve()), stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns, stat.st_ino, stat.st_dev)
     cached = _MEASUREMENT_CACHE.get(identity)
     if cached is not None:
+        perf_trace.count("audio.measurement_hit")
         _MEASUREMENT_CACHE.move_to_end(identity)
         return dict(cached, audio_key=audio_key)
+    perf_trace.count("audio.measurement_miss")
     checksum = hashlib.sha256()
     with path.open('rb') as stream:
         header = stream.read(12)
@@ -85,14 +90,17 @@ def _speech_identity(segment):
     return identity
 
 
-def timing_dependency(segment, next_segment, duration, options=None):
-    options = options or {}
+def _timing_options(options):
     fields = ('voice', 'voice_mode', 'male_voice', 'female_voice', 'speed', 'pronunciations',
               'text_profile', 'target_language', 'fit_speech_to_cues')
     speech_options = {field: options[field] for field in fields if field in options}
     speech_options['fit_speech_to_cues'] = bool(options.get('fit_speech_to_cues'))
+    return speech_options
+
+
+def timing_dependency(segment, next_segment, duration, options=None):
     return _key(TIMING_VERSION, _speech_identity(segment),
-                _speech_identity(next_segment) if next_segment else None, duration, speech_options)
+                _speech_identity(next_segment) if next_segment else None, duration, _timing_options(options or {}))
 
 
 def _valid_measurement(value):
@@ -228,6 +236,7 @@ def _schedule_starts(ordered, measurements, total, max_shift):
     return scheduled if all(a <= b for a, b in zip(scheduled, scheduled[1:])) else starts
 
 
+@perf_trace.timed("align.full_plan")
 def build_plan(segments, duration, measurements, *, options=None, fit_speech_to_cues=False):
     """Plan complete input WAVs; no filesystem, speech preparation or model work."""
     total = round(duration * RATE)
@@ -338,14 +347,45 @@ def _build_plan(ordered, starts, total, duration, measurements, options):
     return refresh_report(report)
 
 
+def _preview_plan(job, segments, duration, measurements):
+    options = job.get('options') or {}
+    scope = projection_reuse.current(job.get('id'))
+    perf_trace.count('align.preview_plan_request')
+    if scope is None or not scope.plans or len(segments) > projection_reuse.MAX_PLAN_CUES:
+        return build_plan(segments, duration, measurements, options=options)
+    with perf_trace.span('align.preview_plan_key'):
+        # Keep value types in the in-memory key, including tuple versus list.
+        key = repr((TIMING_VERSION, duration, _timing_options(options), bool(options.get('auto_resolve_warnings')),
+                    [(_speech_identity(row), measurements.get(row['id'])) for row in segments]))
+    if key == scope.plan_key:
+        perf_trace.count('align.preview_plan_hit')
+        with perf_trace.span('align.preview_plan_copy'):
+            return json.loads(scope.plan_result)
+    perf_trace.count('align.preview_plan_miss')
+    result = build_plan(segments, duration, measurements, options=options)
+    with perf_trace.span('align.preview_plan_copy'):
+        try:
+            snapshot = json.dumps(result, ensure_ascii=False, separators=(',', ':'), allow_nan=False)
+            portable = json.loads(snapshot) == result
+        except (TypeError, ValueError):
+            portable = False
+    if portable:
+        scope.plan_result = snapshot
+        scope.plan_key = key
+        perf_trace.maximum('align.preview_plan_entries_peak', 1)
+        perf_trace.maximum('align.preview_plan_cues_peak', len(segments))
+        perf_trace.maximum('align.preview_plan_chars_peak', len(snapshot))
+    return result
+
+
 def assess_project_timing(job):
     """Project persisted evidence only. Never probe paths or run speech preparation."""
     segments = job.get('segments', [])
     duration = (job.get('metadata') or {}).get('duration', job.get('duration'))
     if not duration:
         duration = max([row.get('end', 0) for row in segments] + [1 / RATE])
-    report = build_plan(segments, duration, {row['id']: row.get('audio_measurement_error') or row.get('audio_measurement') for row in segments},
-                        options=job.get('options', {}))
+    report = _preview_plan(job, segments, duration,
+                           {row['id']: row.get('audio_measurement_error') or row.get('audio_measurement') for row in segments})
     for segment in segments:
         identity = segment['id']
         expected = report['quality'][identity]
